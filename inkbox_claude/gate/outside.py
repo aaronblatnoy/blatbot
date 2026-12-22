@@ -52,6 +52,7 @@ CLOSED_BY = "outside"            # todos.closed_by
 NOTES_MAX = 10
 WAITING = ("pending", "suggested")      # the request states a card of his waits in
 MAIL_KINDS = ("reply", "email", "")     # what an item's own kind may be for a sent message to finish it
+OWN_KINDS = ("rsvp", "review")          # and what it may be for the exact thing done on another connection
 SAYS_MAX = 3000                  # his own words in the message, whole for almost every email
 THREAD_MAX = 30                  # the newest messages of a conversation an event carries
 ANSWERED_MAX = 4                 # how many messages before his are carried whole: the ones he may be answering
@@ -101,11 +102,16 @@ async def sent_mail(pairs: List[Tuple[str, str]], call: Reader, *, days: int = 3
     return out
 
 
+def mails(unit: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The emails an open item is about."""
+    return [r for r in unit["refs"] if r["kind"] == "mail"]
+
+
 def near(open_units: List[Dict[str, Any]], item: Dict[str, Any]) -> bool:
     """Whether any open item could be about this sent message: the same mailbox, and the same conversation or
     subject. Only then is its conversation read."""
     for u in open_units:
-        for ref in u["refs"]:
+        for ref in mails(u):
             if ref["server"] == item["server"] and (
                     item["thread_id"] in {ref["thread_id"], ref["message_id"], *ref["also"]} - {""}
                     or mailthread.subject_key(ref["subject"]) == mailthread.subject_key(item["title"])):
@@ -184,8 +190,8 @@ def _mail_item_ref(source: str, item: Any) -> Optional[Dict[str, Any]]:
     if not server or not mid:
         return None
     who = mailthread.addresses(item.get("detail") or item.get("from") or item.get("sender"))
-    return {"server": server, "message_id": mid, "thread_id": str(item.get("thread_id") or item.get("thread") or ""),
-            "at": mailthread.epoch(item.get("when")), "who": who[0] if who else "",
+    return {"kind": "mail", "server": server, "message_id": mid,
+            "thread_id": str(item.get("thread_id") or item.get("thread") or ""), "at": mailthread.epoch(item.get("when")), "who": who[0] if who else "",
             "subject": str(item.get("subject") or item.get("title") or ""), "to": [], "also": []}
 
 
@@ -199,8 +205,9 @@ def _is_mail_write(tool: str) -> bool:
 
 
 def _refs(req: Any) -> List[Dict[str, Any]]:
-    """The emails a request is about: the one it was prepared from, the ones a suggestion rests on, and the email it
-    holds for his yes."""
+    """What a request is about: the emails (the one it was prepared from, the ones a suggestion rests on, the one it
+    holds for his yes), or the exact thing on another connection (gate/ownacts.py)."""
+    from . import ownacts
     st = _status(req)
     out: List[Dict[str, Any]] = []
     prep = st.get("prepare") if isinstance(st.get("prepare"), dict) else {}
@@ -208,9 +215,12 @@ def _refs(req: Any) -> List[Dict[str, Any]]:
     found = [(source, prep.get("item"))] + [
         (str(f.get("source") or ""), f.get("item")) for f in st.get("from_items") or [] if isinstance(f, dict)]
     for src, item in found:
-        ref = _mail_item_ref(src, item)
-        if ref and ref["message_id"] not in {r["message_id"] for r in out}:
+        ref = _mail_item_ref(src, item) or ownacts.item_ref(src, item, str(prep.get("kind") or ""))
+        if ref and ref not in out:
             out.append(ref)
+    held = ownacts.held_ref(req) if req is not None else None
+    if held:
+        return [held]                       # the write on his card is the thing: only it finishes the card
     c = st.get("confirm") if isinstance(st.get("confirm"), dict) else {}
     args = c.get("args") if isinstance(c.get("args"), dict) else {}
     if _is_mail_write(c.get("tool")):
@@ -218,11 +228,11 @@ def _refs(req: Any) -> List[Dict[str, Any]]:
         to = mailthread.addresses(args.get("to"))
         # The conversation the held email goes into, and the one a draft saved of it started.
         also = [str(x) for x in (args.get("thread_id"), copy.get("message_id")) if x]
-        if len(out) == 1:
+        if len(out) == 1 and out[0]["kind"] == "mail":
             out[0].update(to=to, also=also)
         elif not out:
-            out.append({"server": str(c["tool"]).split("__")[1], "message_id": "", "thread_id": "", "who": "",
-                        "at": float(req.created_at or 0), "subject": str(args.get("subject") or ""), "to": to,
+            out.append({"kind": "mail", "server": str(c["tool"]).split("__")[1], "message_id": "", "thread_id": "",
+                        "who": "", "at": float(req.created_at or 0), "subject": str(args.get("subject") or ""), "to": to,
                         "also": also})
     return out
 
@@ -232,17 +242,21 @@ def _more_than_mail(store: Any, req: Any) -> str:
     others, or its work is not a reply."""
     st = _status(req)
     c = st.get("confirm") if isinstance(st.get("confirm"), dict) else {}
-    if c.get("tool") and not _is_mail_write(c["tool"]):
+    from . import ownacts
+    held = ownacts.held_ref(req)
+    if c.get("tool") and not _is_mail_write(c["tool"]) and held is None:
         return "it holds another write"
+    if held and held.get("deploy"):
+        return "its deploy is still to do"
     prep = st.get("prepare") if isinstance(st.get("prepare"), dict) else {}
-    if str(prep.get("kind") or "") not in MAIL_KINDS or prep.get("action"):
+    if held is None and (str(prep.get("kind") or "") not in MAIL_KINDS + OWN_KINDS or prep.get("action")):
         return "its work is more than the reply"
     for entry in prep.get("carries") or []:
         other = store.get_request(int(entry["id"])) if isinstance(entry, dict) and entry.get("id") else None
         if other is not None and other.state == "pending":
             return "its card carries another write"
     offer = st.get("offer") if isinstance(st.get("offer"), dict) else {}
-    if offer and str(offer.get("kind") or "") not in ("reply", "email"):
+    if held is None and offer and str(offer.get("kind") or "") not in ("reply", "email"):
         return "its work is more than the reply"
     return ""
 
@@ -274,13 +288,14 @@ def _unit(store: Any, *, todo: Optional[Dict[str, Any]] = None, req: Any = None,
 
 
 def units(store: Any) -> List[Dict[str, Any]]:
-    """Every open item that is about an email: open to-dos (through the item they were logged from, or the requests
-    behind them) and asks or suggestions still waiting on him that no to-do stands for."""
-    from . import todos
+    """Every open item that names something he could have done himself (an email, a chat, an event, a pull request, an
+    assignment): open to-dos (through the item they were logged from, or the requests behind them) and asks or
+    suggestions still waiting on him that no to-do stands for."""
+    from . import ownacts, todos
     out: List[Dict[str, Any]] = []
     covered: set = set()
     for e in todos.entries(store, None, limit=2000) if todos.enabled() else []:
-        if e["source"] not in ("feed", "request", "task") or e["state"] == "doing":
+        if e["source"] not in ("feed", "request", "task", "school") or e["state"] == "doing":
             continue                        # work under way is looked at once it stops (again)
         data = e.get("item") or {}
         rid = e.get("card_request_id") or e.get("request_id")
@@ -297,10 +312,14 @@ def units(store: Any) -> List[Dict[str, Any]]:
             continue
         refs = _refs(req)
         more = (_more_than_mail(store, req) if req is not None else "") or crowd
-        if e["source"] == "feed" and not refs:
-            ref = _mail_item_ref(str(data.get("source") or ""), data.get("item"))
+        if e["source"] == "school":
+            ref = ownacts.coursework_ref(e)
+            refs, more = ([ref] if ref else []), ""     # the submission on record is the thing, whatever its card holds
+        elif e["source"] == "feed" and not refs:
+            src, kind = str(data.get("source") or ""), str(data.get("kind") or "")
+            ref = _mail_item_ref(src, data.get("item")) or ownacts.item_ref(src, data.get("item"), kind)
             refs = [ref] if ref else []
-            if str(data.get("kind") or "") not in ("reply", "email"):
+            if kind not in ("reply", "email") + OWN_KINDS and (ref or {}).get("kind") in ("mail", "chat"):
                 more = more or "its work is more than the reply"
         if req is not None:
             covered.add(int(req.id))
@@ -339,7 +358,7 @@ def _match(ref: Dict[str, Any], fact: Dict[str, Any]) -> str:
 def compare_mail(unit: Dict[str, Any], fact: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """None when the sent message is not about this item; else {"how", "open": why it does not settle it ("" when
     nothing stands in the way), "tell": whether that is worth a line on its task}."""
-    hit = next(((r, how) for r in unit["refs"] for how in [_match(r, fact)] if how), None)
+    hit = next(((r, how) for r in mails(unit) for how in [_match(r, fact)] if how), None)
     if hit is None:
         return None
     ref, how = hit
@@ -368,14 +387,26 @@ def compare_mail(unit: Dict[str, Any], fact: Dict[str, Any]) -> Optional[Dict[st
     return {"how": how, "ref": ref, "open": "", "tell": True}
 
 
-RULES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Optional[Dict[str, Any]]]] = {"mail_sent": compare_mail}
+def compare_exact(unit: Dict[str, Any], fact: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A fact found by looking at the one thing the item names (gate/ownacts.py): about the items that name it."""
+    if fact["ref"] not in unit["refs"]:
+        return None
+    return {"how": fact["ref"]["kind"], "ref": fact["ref"], "open": unit["more"], "tell": True}
+
+
+RULES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Optional[Dict[str, Any]]]] = {
+    "mail_sent": compare_mail, "chat_reply": compare_exact, "event": compare_exact, "pr": compare_exact,
+    "submission": compare_exact}
+JUDGED = ("mail_sent", "chat_reply")    # words he wrote: whether they cover the item is always asked. The rest are
+# plain facts, and finish a card that holds just that; for work he asked for himself it is asked too (it may name more).
 
 
 # -- does it cover all of it: one question ---------------------------------------------------------------------------
 
 COVERS_SYSTEM = (
-    "The owner of a to-do list just did something himself: he sent the message below from his own account. One open "
-    "item on his list is about the same conversation. Say whether what he sent finishes that item.\n"
+    "The owner of a to-do list just did something himself: he sent the message below from his own account, or did the "
+    "one thing described. One open item on his list is about the same thing. Say whether what he did finishes that "
+    "item.\n"
     "- \"all\": nothing the item or the message it answers asked of him is still owed. A short reply counts as all "
     "when nothing more was asked (a thank-you to someone who sent him something; a yes to a question), even when a "
     "longer reply had been drafted for him.\n"
@@ -396,8 +427,9 @@ async def covers(unit: Dict[str, Any], fact: Dict[str, Any], ref: Dict[str, Any]
     ask = {"open item": unit["title"], "the work it names": unit["task"][:600],
            **({"what he asked the assistant for": unit["asked"][:1200]} if unit["asked"] else {}),
            "the messages before his, oldest first": before,
-           "what he sent": {"to": fact["to"] + fact["cc"], "subject": fact["subject"], "says": fact["says"],
-                            "files attached": fact.get("files") or []}}
+           **({"what he sent": {"to": fact["to"] + fact["cc"], "subject": fact["subject"], "says": fact["says"],
+                                "files attached": fact.get("files") or []}}
+              if fact["act"] in JUDGED else {"what he did": line_of(fact)})}
     try:
         if model is None:
             from .prepare import ask_model as model
@@ -426,6 +458,11 @@ def _clock(at: float) -> str:
 def line_of(fact: Dict[str, Any]) -> str:
     """What the card and the record say: a plain fact, from which mailbox and when."""
     from . import askcard
+    if fact.get("line"):
+        return str(fact["line"])
+    if fact["act"] == "chat_reply":
+        app = {"telegram": "Telegram", "imessage": "iMessage"}.get(fact["app"], "")
+        return f"Already answered {'on ' + app if app else 'in the chat'}, {_clock(fact['at'])}."
     box = askcard._mail_account({"key": fact["server"] + ":"})
     return f"Already answered from your {box + ' ' if box else ''}email, {_clock(fact['at'])}."
 
@@ -436,9 +473,9 @@ def said(notes: Any) -> str:
     if n is None:
         return ""
     if n.get("outcome") == "settled":
-        return f"he did this himself: {n.get('line')}"
+        return f"done outside the assistant: {n.get('line')}"
     rest = n.get("left") or n.get("why") or ""
-    return f"he already wrote himself: {n.get('line')}" + (f" Still open: {rest}." if rest else "")
+    return f"partly done outside the assistant: {n.get('line')}" + (f" Still open: {rest}." if rest else "")
 
 
 def _entry(fact: Dict[str, Any], outcome: str, why: str = "", left: str = "") -> Dict[str, Any]:
@@ -482,6 +519,10 @@ async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any]) -> b
             return False                    # it is being worked right now, or changed since it was read
     record(store, unit, entry)
     task_id = store.task_id_for_request(rid) if rid else None
+    for ref in unit["refs"]:
+        if ref["kind"] == "coursework":
+            from . import schoolwork
+            schoolwork.mark(store, ref["row"], schoolwork.DONE, reason="already submitted")
     if unit["todo_id"]:
         todos.close_outside(store, unit["todo_id"], CLOSED_BY)
     if rid:
@@ -540,7 +581,8 @@ async def apply(manager: Any, facts: List[Dict[str, Any]], *, model: Optional[Mo
                    "outcome": "open", "why": c["open"], "line": line_of(fact)}
             left = ""
             if not c["open"]:
-                said, left = await covers(u, fact, c["ref"], model=model)
+                said, left = await covers(u, fact, c["ref"], model=model) \
+                    if fact["act"] in JUDGED or u["asked"] else ("all", "")
                 row.update(outcome="settled" if said == "all" else "part" if said == "part" else "open",
                            why={"all": "", "part": left or "it answers only part of it",
                                 "none": "it is about something else"}.get(said, "it could not be judged"))
@@ -572,12 +614,30 @@ async def on_event(manager: Any, meta: Dict[str, Any], *, model: Optional[Model]
                        model=model)
 
 
+async def acts(store: Any, call: Reader) -> List[Dict[str, Any]]:
+    """The watched source of what he did on the other connections: each fact as an item, its facts with it, for the
+    open items it has not been judged for yet (the item's key names them, so a fact seen before an item opened still
+    reaches it). Raises when nothing could be read and something failed, so the poll says so."""
+    from . import feeds, ownacts
+    open_units = units(store)
+    got = await ownacts.look(open_units, call)
+    if got["broken"] and not got["facts"]:
+        raise ValueError("could not be read: " + ", ".join(got["failed"]))
+    out = []
+    for f in got["facts"]:
+        about = [f"{u['key']}:{u['tries'].get(f['id'], 0)}" for u in open_units
+                 if f["ref"] in u["refs"] and f["id"] not in u["seen"]]
+        if about:
+            out.append({**feeds.item(f"{f['id']}|{','.join(about)}", line_of(f), "", ""), "act": f["act"], "fact": f})
+    return out
+
+
 def again(store: Any, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Sent messages already seen that an item opened since is about (he answered while its card was still being
     prepared): they enter the inbox once more. By conversation id only; one already judged for the item is not."""
     late: Dict[str, Dict[str, Any]] = {}
     for u in units(store):
-        for ref in u["refs"]:
+        for ref in mails(u):
             names = {x for x in (ref["thread_id"], ref["message_id"], *ref["also"]) if x}
             for it in items:
                 if it.get("thread_id") in names and it["server"] == ref["server"] and it["key"] not in u["seen"] \
@@ -591,9 +651,10 @@ def again(store: Any, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 async def check(manager: Any, *, call: Optional[Reader] = None, model: Optional[Model] = None, dry: bool = False,
                 only: Optional[set] = None, now: Optional[float] = None) -> Dict[str, Any]:
-    """The open items about emails, held against their mailboxes this moment: what the next answer about open work
+    """The open items held against the connections they came from this moment: what the next answer about open work
     rests on, and the one pass over what was already open when this was added. {"rows": apply's rows, "failed":
-    [mailboxes that could not be read]}."""
+    [mailboxes and kinds of thing that could not be read]}."""
+    from . import ownacts
     if call is None:
         from . import feeds
         call = feeds.call
@@ -604,7 +665,7 @@ async def check(manager: Any, *, call: Optional[Reader] = None, model: Optional[
     failed: List[str] = []
 
     async def box(server: str) -> None:
-        refs = [r for u in open_units for r in u["refs"] if r["server"] == server and r["at"]]
+        refs = [r for u in open_units for r in mails(u) if r["server"] == server and r["at"]]
         if not refs or server not in accounts:
             return
         days = min(CHECK_MAX_DAYS, int((now - min(r["at"] for r in refs)) // 86400) + 2)
@@ -615,7 +676,12 @@ async def check(manager: Any, *, call: Optional[Reader] = None, model: Optional[
         except Exception as exc:  # noqa: BLE001 - said in the answer; nothing is settled from it
             logger.warning("[outside] %s could not be checked (%s)", server, type(exc).__name__)
             failed.append(server)
-    await asyncio.gather(*(box(s) for s in sorted({r["server"] for u in open_units for r in u["refs"]})))
+
+    async def others() -> None:
+        got = await ownacts.look(open_units, call)
+        facts.extend(got["facts"])
+        failed.extend(got["failed"])
+    await asyncio.gather(others(), *(box(s) for s in sorted({r["server"] for u in open_units for r in mails(u)})))
     return {"rows": await apply(manager, facts, model=model, dry=dry, only=only), "failed": failed}
 
 
@@ -681,9 +747,10 @@ async def open_work(args: Dict[str, Any], manager: Any, request: Any) -> str:
     out = [f"Now {_clock(time.time())}."]
     if got is None:
         out.append("His mailboxes were NOT checked just now: read them before saying an email is unsent or unanswered.")
-    for server in (got or {}).get("failed") or []:
-        box = askcard._mail_account({"key": server + ":"}) or server
-        out.append(f"His {box} mailbox could not be read: say so for anything about an email there.")
+    kinds = {"chat": "chats", "event": "calendar", "pr": "pull requests", "coursework": "course site"}
+    for name_ in (got or {}).get("failed") or []:
+        what = kinds.get(name_) or f"{askcard._mail_account({'key': name_ + ':'}) or name_} mailbox"
+        out.append(f"His {what} could not be read: say so for anything about it.")
     for ws in ([name] if asked else todos.names() + [todos.UNSORTED]):
         lines = []
         for e in sorted(todos.entries(manager.store, ws), key=todos._order):
@@ -692,12 +759,12 @@ async def open_work(args: Dict[str, Any], manager: Any, request: Any) -> str:
             himself = said((e.get("item") or {}).get(NOTE))
             if himself:
                 lines.append("  " + himself)
-        done = [f"- {e['title']}: {((e.get('item') or {}).get(NOTE) or [{}])[-1].get('line') or 'he did it himself'}"
+        done = [f"- {e['title']}: {((e.get('item') or {}).get(NOTE) or [{}])[-1].get('line') or 'done outside the assistant'}"
                 for e in todos.entries(manager.store, ws, closed=True, limit=40)
                 if e.get("closed_by") == CLOSED_BY and time.time() - float(e["closed_at"] or 0) < 3 * 86400]
         if lines or done:
             out.append(f"\n{ws or todos.UNSORTED_NAME}\n" + "\n".join(lines or ["- nothing open"])
-                       + ("\nDone by him himself in the last days (never list these as open):\n" + "\n".join(done)
+                       + ("\nDone outside the assistant in the last days (never list these as open):\n" + "\n".join(done)
                           if done else ""))
     return "\n".join(out)
 
@@ -727,7 +794,7 @@ def _main(argv: List[str]) -> int:
         print(f"{r['unit']}\t{r['outcome']}\t{r['how']}\t{r['fact']}\t{_clock(r['at'])}\t{r['title'][:90]}\t{r['why']}")
     for s in got["failed"]:
         print(f"could not be read: {s}")
-    print(f"{len(units(store))} open items about an email")
+    print(f"{len(units(store))} open items that name something he could have done himself")
     return 0
 
 
