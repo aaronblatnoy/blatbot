@@ -236,3 +236,44 @@ def test_an_email_with_no_to_header_is_shown_to_the_account_that_received_it(mon
     kept = emailcard.message(frm="Dana Reyes <dana@example.org>", to="Lee Park <lee@example.net>", body="Hi")
     assert originals.with_recipient(kept, "mail", {"key": "google:m-1"}) is kept    # its own To, untouched
 
+
+
+# -- a chat message: sent to him (a direct chat) or to the group it was said in ------------------------------------
+# The owner, 2026-12-21, shown a notice that a reply to a teammate's direct message "could not be drafted: its card
+# broke a rule: the original does not say who or where it was sent to, and its record names no one". A chat message's
+# item names its chat (the first line of its detail, put there at the source); nothing read it.
+
+def _chat_source(monkeypatch, name="team_chat"):
+    monkeypatch.setattr(prepare, "CHAT_SOURCES", (name, "telegram"))
+    return name
+
+
+def test_a_direct_chat_message_was_sent_to_him(monkeypatch):
+    source = _chat_source(monkeypatch)
+    monkeypatch.setattr(originals, "_owner_name", lambda: "Lee Park")
+    item = {"key": "5550001:31", "title": "Dana Reyes: Can you answer Sam's email", "detail": "Dana Reyes", "when": WHEN}
+    assert originals.sent_to(source, item) == "Lee Park"
+    assert originals.sent_to(source, {**item, "detail": ""}) == "Lee Park"      # a chat with no title is a direct one
+
+
+def test_a_group_chat_message_was_sent_to_its_group(monkeypatch):
+    source = _chat_source(monkeypatch)
+    monkeypatch.setattr(originals, "_owner_name", lambda: "Lee Park")
+    item = {"key": "-100777:9", "title": "Dana Reyes: Who has the venue list", "when": WHEN,
+            "detail": "Venue team\nSam Ortiz: I sent it Friday"}
+    assert originals.sent_to(source, item) == "Venue team"
+    assert originals.sent_to("telegram", item) == "Venue team"
+
+
+def test_a_chat_message_with_no_owner_name_and_no_group_names_no_one(monkeypatch):
+    source = _chat_source(monkeypatch)
+    monkeypatch.setattr(originals, "_owner_name", lambda: "")
+    assert originals.sent_to(source, {"key": "5550001:31", "title": "Dana Reyes: Hi", "detail": "Dana Reyes"}) == ""
+
+
+def test_a_chat_messages_original_gets_its_to(monkeypatch):
+    source = _chat_source(monkeypatch)
+    monkeypatch.setattr(originals, "_owner_name", lambda: "Lee Park")
+    item = {"key": "5550001:31", "title": "Dana Reyes: Can you answer Sam's email", "detail": "Dana Reyes", "when": WHEN}
+    msg = emailcard.message(frm="Dana Reyes", date=WHEN, body="Can you answer Sam's email")
+    assert emailcard.people(originals.with_recipient(msg, source, item)["to"]) == "Lee Park"
