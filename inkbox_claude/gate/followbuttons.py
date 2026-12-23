@@ -87,7 +87,7 @@ async def tap(manager, tap):
             return await dead("Already finished.", "already", _gone(kind, rid, data))
         manager.store.set_setting(used, "1")
         if action == "stop":
-            await manager.stop_request(req)
+            await manager.stop_work(req)
         done = True
     elif kind == "code":
         # A code change that did not reach a PR: the same change started again (codework.retry), once.

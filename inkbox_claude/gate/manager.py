@@ -2488,12 +2488,17 @@ class GateSession:
             return req if req is not None and req.state in ("approved", "running") and not req.schedule_id else None
         running = self.m.store.running_requests_for_thread(self.chat_id)
         if running:
-            return running[0] if len(running) == 1 else None
+            return running[0] if self._one_piece_of_work(running) else None
         if self.is_approver():
             running = [r for r in self.m.store.requests_in_state("running") if not r.schedule_id]
-            if len(running) == 1:
+            if running and self._one_piece_of_work(running):
                 return running[0]
         return None
+
+    def _one_piece_of_work(self, runs: List[Request]) -> bool:
+        """One run, or several of the same task: a stop means all of it. Runs of different tasks are asked about."""
+        tasks = {self.m.store.task_id_for_request(r.id) or f"request {r.id}" for r in runs}
+        return len(tasks) == 1
 
     async def _maybe_stop_running(self, body: str) -> bool:
         """The owner's exact stop words while one of his approved requests runs: stop it now,
@@ -2517,7 +2522,7 @@ class GateSession:
         req = self._running_to_stop(request_id)
         if req is None:
             return False
-        line = await self.m.stop_request(req)
+        line = await (self.m.stop_request(req) if request_id is not None else self.m.stop_work(req))
         await self.send_to_sender(line, role="answer")
         return True
 
@@ -3171,13 +3176,14 @@ class GateSession:
         if len(runs) > 1 and max(1, int(_settings.get("GATE_MAX_PARALLEL_RUNS"))) > 1:
             cancelled = cancellation and float(event.get("kind_conf") or 0) >= 0.8
             exact_stop, _ = wording.parse_stop(body)
-            if (approver or self._is_owner_person()) and (cancelled or exact_stop) and matched is None:
+            if (approver or self._is_owner_person()) and (cancelled or exact_stop) and matched is None and \
+                    not self._one_piece_of_work(runs):
                 return await self.send_to_sender(wording.parallel_stop_choice([r.summary for r in runs]), role="answer")
             if progress and matched is None:
                 return await self.send_to_sender(
                     "\n".join(wording.parallel_progress_line(r.id, r.summary, self._progress_reply(r)) for r in runs), role="ack")
-            if matched is not None and (approver or self._is_owner_person()) and (cancelled or exact_stop):
-                line = await self.m.stop_request(matched)
+            if (approver or self._is_owner_person()) and (cancelled or exact_stop):
+                line = await self.m.stop_work(matched or runs[0])
                 return await self.send_to_sender(line, role="answer")
             if matched is not None and progress:
                 running = matched
@@ -3216,7 +3222,7 @@ class GateSession:
                 conf = float(event.get("kind_conf") or 0.0)
                 if kind == "declined_or_cancelled" and conf >= 0.8:
                     logger.info("[gate %s] judged a cancellation (%.2f); stopping #%s", self.chat_id, conf, running.id)
-                    line = await self.m.stop_request(running)
+                    line = await self.m.stop_work(running)
                     return await self.send_to_sender(line, role="answer")
                 if kind == "declined_or_cancelled" and conf >= 0.5 and running.id not in self.m._stop_asked:
                     self.m._stop_asked.add(running.id)
@@ -4709,8 +4715,9 @@ class GateSessionManager:
         if running_for is not None and mode != "voice":
             # By name ("iMessage to Book Club"), never the chat id (2026-12-07: a stop note showed
             # a raw chat id in place of the name).
-            runguard.record_sent(f"{ownertext.SURFACE.get(mode, mode)} to {self._recipient_label(target, meta or {})}",
-                                 running_for)
+            if not self._reaches_only_owner(target, mode, meta or {}):
+                runguard.record_sent(f"{ownertext.SURFACE.get(mode, mode)} to {self._recipient_label(target, meta or {})}",
+                                     running_for)
         if not record:
             return result      # the caller writes its own line, with the turn's reply_to and role
         if isinstance(result, dict) and result.get("_fell_back"):
@@ -5664,6 +5671,18 @@ class GateSessionManager:
             logger.debug("[gate] #%s could not read its task's first chat: %s", origin.id, exc)
         homes.discard("")
         return any(h in (str(target or ""), str(chat_id or "")) for h in homes)
+
+    def _reaches_only_owner(self, target: str, mode: str, meta: Dict[str, Any]) -> bool:
+        """A message to the owner in his own direct chat: nothing went out to anyone, so a stop does not list it."""
+        if meta.get("group_title") or meta.get("conversation_kind") == "group":
+            return False
+        try:
+            from . import ownerroute
+            mine = {str(t) for t, _m in ownerroute.targets(self).values()}
+            return str(target) in mine or self._is_owner_handle(str(target)) or \
+                self._is_owner_handle(str(meta.get("to") or ""))
+        except Exception:  # noqa: BLE001 - unsure: listed, as before
+            return False
 
     def _recipient_label(self, target: str, meta: Dict[str, Any]) -> str:
         """Who a message goes to, by name only: the group title or the person's name.
@@ -9574,6 +9593,38 @@ class GateSessionManager:
                 else:
                     await told
 
+    # What a stop reaches of a task: work under way, and work waiting on a card or a question of his.
+    STOPPABLE = ("approved", "running", "pending", "suggested")
+
+    async def stop_work(self, req: Request, *, by: str = _OWNER_FIRST.lower()) -> str:
+        """The owner said stop about this work: every live run of its task, in whatever chat it was started, and every
+        card of it that waits for him (settled in place), not only the newest run (2026-12-23). A schedule's own run is
+        left to the schedule's controls, and other tasks are never touched. Returns the one line for him, naming what
+        was stopped and what had already gone to someone else."""
+        from . import askcard, dmfloor
+        tid = self.store.task_id_for_request(req.id)
+        parts = {int(req.id): req}
+        for r in (self.store.requests_for_task(int(tid)) if tid else []):
+            if r.state in self.STOPPABLE and not r.schedule_id:
+                parts.setdefault(int(r.id), r)
+        for r in self.store.requests_in_state("pending"):
+            if int(((r.status or {}).get("held_message") or {}).get("for_request") or 0) in parts:
+                parts.setdefault(int(r.id), r)          # a message one of them wrote, held for his yes
+        # All refused from this instant, before any is wound up: none may act while another is being stopped.
+        for rid in parts:
+            runguard.cancel(rid)
+        sent: List[str] = []
+        for rid, r in parts.items():
+            if self._is_owner_request(r):
+                dmfloor.told(rid)               # the one line answers for all of them
+            await self.stop_request(r, by=by)
+            sent += [s for s in runguard.sent(rid) if s not in sent]
+            if r.state not in ("approved", "running"):
+                await askcard.settle(self, rid, "Stopped.")
+        if len(parts) > 1:
+            logger.info("[gate] the stop of #%s stopped its whole task: %s", req.id, sorted(parts))
+        return wording.stopped_work_line(wording.plain_title(self.store, req), sent)
+
     async def stop_request(self, req: Request, *, by: str = _OWNER_FIRST.lower()) -> str:
         """The owner said stop. Mark it cancelled first (every later send or write for it is
         refused from this instant), cancel the task it runs on, and return the one line
@@ -9610,10 +9661,46 @@ class GateSessionManager:
         logger.warning("[gate] #%s stopped by %s while %s; already sent: %s", req.id, by, req.state, sent or "nothing")
         return wording.stopped_line(req.id, sent)
 
+    # A message of his that belongs to a run waiting on a card or a question of its own: kept on the request (his words
+    # as the run will read them) and handed over the moment it runs again.
+    JOINED = "joined_words"
+
+    def live_work_of(self, task_id: int, sender_is_owner: Any) -> Optional[Request]:
+        """The owner's own work on this task that is under way or paused on a card or question (newest first, running
+        before waiting), or None. Never a schedule's, a feed's, or someone else's request."""
+        rows = [r for r in self.store.requests_for_task(int(task_id))
+                if not r.schedule_id and not (r.status or {}).get("feed_source") and sender_is_owner(r)
+                and (r.state in ("approved", "running")
+                     or (r.state == "pending" and ((r.status or {}).get("deferred") or {}).get("session_id")))]
+        rows.sort(key=lambda r: (r.state != "pending", float(r.created_at or 0)), reverse=True)
+        return rows[0] if rows else None
+
+    def join_paused_run(self, req: Request, note: str) -> bool:
+        """Keep his words for a run that waits for him; False when it no longer waits."""
+        fresh = self.store.get_request(req.id)
+        if fresh is None or fresh.state != "pending":
+            return False
+        self.store.put_status(req.id, self.JOINED, [*((fresh.status or {}).get(self.JOINED) or []), str(note)])
+        return True
+
+    def _give_joined_words(self, rid: int) -> None:
+        fresh = self.store.get_request(rid)
+        notes = ((fresh.status or {}).get(self.JOINED) or []) if fresh is not None else []
+        if not notes:
+            return
+        give = getattr(self.executor, "give_at_open", None)
+        if give is None:
+            return
+        for note in notes:
+            give(rid, note)
+        self.store.put_status(rid, self.JOINED, None)
+        logger.info("[gate] #%s runs again with %d message(s) of his that came while it waited", rid, len(notes))
+
     @results.recorded
     async def _execute(self, req: Request, notify: bool = True, *, continuation: str = "",
                        resume_session: Optional[str] = None) -> str:
         self.store.set_state(req.id, "running")
+        self._give_joined_words(req.id)
         if sha256(req.prompt) == req.prompt_sha256:
             req = self.store.get_request(req.id) or req
         # The revision this run started from, as _fire recorded it on the request's own

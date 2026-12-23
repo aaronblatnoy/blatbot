@@ -653,6 +653,12 @@ class Executor:
         self._held.setdefault(request_id, []).append(str(text))
         return True
 
+    def give_at_open(self, request_id: int, text: str) -> None:
+        """Words for a run that is about to open (again): its next turn once it has. A paused run closed its input when
+        it paused; that says nothing about the run about to open."""
+        if str(text or "").strip():
+            self._held.setdefault(request_id, []).append(str(text))
+
     def drop_held(self, request_id: int) -> List[str]:
         """Whatever was folded in for a request that never opened its input."""
         return self._held.pop(request_id, [])
