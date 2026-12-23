@@ -275,7 +275,7 @@ def card1(m):
 
 def question_card(face, meta):
     assert QUESTION in face
-    assert labels(meta)[:2] == [replystyle.short_label(a) for a in ANSWERS] and not {'Run', 'Skip', 'Edit'} & set(labels(meta))
+    assert labels(meta)[:2] == [replystyle.choice_label(a) for a in ANSWERS] and not {'Run', 'Skip', 'Edit'} & set(labels(meta))
 
 
 def test_an_open_question_is_the_card_at_first_send_and_on_every_resend(tmp_path, monkeypatch):
@@ -302,7 +302,7 @@ def test_an_open_question_is_the_card_at_first_send_and_on_every_resend(tmp_path
     m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER}:91')
     monkeypatch.setattr(telegram, 'edit_message', AsyncMock())
     out = asyncio.run(askcard.rerender(m, req.id))
-    assert QUESTION in out['text'] and [b['text'] for r in out['buttons'] for b in r][:2] == [replystyle.short_label(a) for a in ANSWERS]
+    assert QUESTION in out['text'] and [b['text'] for r in out['buttons'] for b in r][:2] == [replystyle.choice_label(a) for a in ANSWERS]
     assert not {'Run', 'Skip'} & {b['text'] for r in out['buttons'] for b in r}
 
 

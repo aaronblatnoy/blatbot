@@ -2036,12 +2036,27 @@ def text_of_subject(args: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------------------------
 
 def option_rows(rid: int, options: Any) -> list:
-    """Answer buttons for an ask whose answers are knowable (the ask tool's options): one button per answer,
-    two to a row. A tap is the same as typing that answer (_tap)."""
+    """Answer buttons for an ask whose answers are knowable (the ask tool's options): one button per answer, each
+    whole, two short ones to a row. A tap is the same as typing that answer (_tap)."""
     from . import replystyle
-    labels = [replystyle.short_label(o) for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
-    buttons_ = [{"text": label, "callback_data": f"ask:{int(rid)}:o{i}"} for i, label in enumerate(labels)]
-    return [buttons_[i:i + 2] for i in range(0, len(buttons_), 2)]
+    labels = [replystyle.choice_label(o) for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
+    return [[{"text": labels[i], "callback_data": f"ask:{int(rid)}:o{i}"} for i in row]
+            for row in replystyle.choice_rows(labels)]
+
+
+def ending_options(options: Any, ends: Any) -> list:
+    """Which of a question's answers end the work when picked, as the question's writer marked them (`ends`: the
+    answers' own words). Only answers the question really has."""
+    has = {" ".join(str(o).split()).casefold(): str(o) for o in (options if isinstance(options, list) else [])}
+    got = [has.get(" ".join(str(e).split()).casefold()) for e in (ends if isinstance(ends, list) else [])]
+    return [g for g in dict.fromkeys(got) if g]
+
+
+def answer_ends(req: Any, answer: str) -> bool:
+    """Whether this answer, picked or typed as one of the question's own, is one its writer marked as ending the work."""
+    ask = ((getattr(req, "status", None) or {}).get("ask") or {}) if req is not None else {}
+    said = " ".join(str(answer or "").split()).casefold().strip(" .!")
+    return bool(said) and said in {" ".join(str(e).split()).casefold().strip(" .!") for e in ask.get("ends") or []}
 
 
 def options_of(req: Any) -> list:

@@ -158,8 +158,11 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
              many, which version); leave out when nothing was really chosen for him>",
  "ack": "<for work: a short first-person line, under 12 words, saying what is being done, sent only if it takes a
          while. Empty otherwise.>",
- "ask": null or {"question": "<one complete natural sentence>", "choices": ["<2 to 4 short answers>"]},
- "answer": "<for answer_open_ask: the answer to hand to that question: his own words, or yes / no / edit: <change>>"}
+ "ask": null or {"question": "<one complete natural sentence>", "choices": ["<2 to 4 short answers, at most 30 characters each>"],
+                 "ends": ["<those choices, copied exactly, that mean there is nothing to do: 'Nothing', 'Never mind'>"]},
+ "answer": "<for answer_open_ask: the answer to hand to that question: his own words, or yes / no / edit: <change>>",
+ "ends": <for answer_open_ask: true when his answer calls that work off, so nothing is left to do (it was a mistake,
+          never mind, ignore it, drop it); leave out when anything is still to be done>}
 """
 
 
@@ -645,7 +648,8 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
         q = " ".join(str(ask.get("question") or "").split())
         if len(choices) < 2 or len(q.split()) < 4:
             return Verdict(False, "a question without its choices")
-        v.ask = {"question": q, "choices": choices[:4]}
+        from . import askcard
+        v.ask = {"question": q, "choices": choices[:4], "ends": askcard.ending_options(choices[:4], ask.get("ends"))}
     return v
 
 
@@ -914,8 +918,10 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     m.record_request_on_task(req, task, session)
     if verdict.ask:
         status = {"deferred": {"kind": "ask", "id": "understand", "input": {"question": verdict.ask["question"]}},
-                  "ask": {"question": verdict.ask["question"], "options": verdict.ask["choices"], "kind": "input"},
-                  "understood": True}
+                  "ask": {"question": verdict.ask["question"], "options": verdict.ask["choices"], "kind": "input",
+                          "ends": verdict.ask["ends"]},
+                  # The work is named for this question, not for what will be done: never said to him as what is under way.
+                  "asked_first": True, "understood": True}
         await m.handle_ask(req, status)
         return f"asked first on #{req.id}"
     assumed = " ".join(str(d.get("assumed") or "").split())
@@ -989,6 +995,11 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             return f"edited Q{req.id}"
         if askcard.open_question(req):
             m._answer_belongs_to_run(session, req)
+            if d.get("ends") is True or askcard.answer_ends(req, answer):
+                out = await m.end_by_answer(req, answer, actor=_owner(), source=session.mode)
+                if out.get("ok"):
+                    await session.send_to_sender(out["reply"], role="answer")
+                    return f"answered Q{req.id}: it ends there"
             out = await m.decide_request(req.id, "answer", actor=_owner(), source=session.mode, note=answer)
         else:
             low = answer.lower()
