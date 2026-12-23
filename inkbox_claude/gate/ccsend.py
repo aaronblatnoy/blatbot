@@ -542,6 +542,17 @@ def mac_connected(now: Optional[float] = None) -> bool:
         return False
 
 
+def mac_says() -> Dict[str, Any]:
+    """What the connected Mac last said about itself with its heartbeat ({} when it is not connected or says nothing)."""
+    if not mac_connected():
+        return {}
+    try:
+        data = json.loads(heartbeat_file().read_text() or "{}")
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _write_json(path: Path, data: Dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False))
@@ -688,7 +699,12 @@ def serve() -> int:
             except ValueError:
                 continue
             if o.get("type") == "ping":
-                hb.touch()
+                # What the Mac says about itself is written with each beat, so a copy that says nothing (an older one)
+                # leaves nothing of what another said before it.
+                try:
+                    _write_json(hb, {"control": o.get("control") if isinstance(o.get("control"), dict) else {}})
+                except OSError:
+                    hb.touch()
             elif o.get("type") == "result" and re.fullmatch(r"[0-9a-f]{32}", str(o.get("id") or "")):
                 # The whole answer: a file or Messages request (macfiles.py, macmessages.py) carries its text back too.
                 res = {k: v for k, v in o.items() if k not in ("type", "id")}
@@ -720,6 +736,18 @@ def serve() -> int:
     return 0
 
 
+def _control_known() -> Dict[str, Any]:
+    """What this Mac's copy of macctl.py knows (macctl.knows); {} for a copy that cannot say."""
+    try:
+        try:
+            from . import macctl   # type: ignore[attr-defined]
+        except ImportError:
+            import macctl  # type: ignore[no-redef]
+        return dict(macctl.knows())
+    except Exception:   # an older copy, or one that does not load: it says nothing
+        return {}
+
+
 def client(host: str = f"{_SERVER_NAME}") -> int:
     """The Mac's side: keep one ssh connection to the server, deliver what arrives, answer each one."""
     remote = "cd ~/blatbot/app && exec python3 inkbox_claude/gate/ccsend.py serve"
@@ -747,7 +775,7 @@ def client(host: str = f"{_SERVER_NAME}") -> int:
 
         def pinger() -> None:
             while not done.is_set():
-                say({"type": "ping", "at": _now_iso()})
+                say({"type": "ping", "at": _now_iso(), "control": _control_known()})
                 done.wait(PING_EVERY_S)
 
         def handle(req: Dict[str, Any]) -> None:

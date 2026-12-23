@@ -208,6 +208,29 @@ _OWN_REACHES = frozenset({"mcp__inkbox__inkbox_place_call", "mcp__inkbox__inkbox
 _OWN_RUNS = frozenset({"mcp__host__mac_shell"})
 _OWN_READS = frozenset({"mcp__host__rows_where"})
 
+# Own tools whose class is what will really be enforced on the call, not one guess for the whole tool. A command on the
+# owner's Mac carries the level the Mac's kernel holds it to (`reach`, put there by gate/macreach.py, never trusted from
+# the run: the same level is what is sent). No level, or the widest, is a hard write.
+_OWN_ROWS: Dict[str, Dict[str, Any]] = {
+    "mcp__host__mac_shell": {
+        "cls": HARD, "kind": "run", "why": "mac_shell can change files anywhere in the owner's home on his Mac",
+        "rules": [
+            {"id": "opens", "when": {"arg": "action", "in": ["open"]}, "class": WRITE, "kind": "own",
+             "why": "opens a file or an app in the background on the owner's Mac; nothing is changed"},
+            {"id": "looks_only", "when": {"arg": "reach", "in": ["look"]}, "class": READ, "kind": "",
+             "why": "the Mac's kernel lets it change nothing but its own temp folder"},
+            {"id": "own_folder", "when": {"arg": "reach", "in": ["folder"]}, "class": WRITE, "kind": "own",
+             "why": "the Mac's kernel lets it write only in the folder this task made"},
+        ]},
+}
+
+
+def _own_row(tool: str) -> Dict[str, Any]:
+    row = _OWN_ROWS[tool]
+    return {"tool": tool, "server": toolclass.server_of(tool), "cls": row["cls"], "kind": row["kind"], "send": False,
+            "rules": [{**r, "when": dict(r["when"]), "send": False} for r in row["rules"]], "why": row["why"],
+            "sure": True, "set_by": toolclass.SEEDED, "set_at": time.time()}
+
 
 # ---------------------------------------------------------------------------------------------
 # the proposal for one tool: its class, and the argument rules that reproduce today's decisions
@@ -266,6 +289,8 @@ def propose(tool: str) -> Dict[str, Any]:
     wherever an argument changed today's answer (an action, the recipients, guests, a branch, a script's content)."""
     from . import callclass
     tool = str(tool or "")
+    if tool in _OWN_ROWS:
+        return _own_row(tool)
     base = today(tool, {})
     rules: List[Dict[str, Any]] = []
     default = base

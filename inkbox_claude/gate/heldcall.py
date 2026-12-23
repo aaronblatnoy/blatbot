@@ -201,6 +201,26 @@ def _followup(tool: str, args: Dict[str, Any], store: Any) -> Dict[str, Any]:
     return {"kind": "followup", "action": action[:1].lower() + action[1:], "lines": lines, "button": action}
 
 
+def _mac_command(args: Dict[str, Any]) -> Dict[str, Any]:
+    """A command on the owner's Mac, or a file or app opened there: what it does in the run's own plain words
+    (`what`), then the command once, whole, and the folder it runs in."""
+    from . import cardrules, ownertext
+    if str(args.get("action") or "").strip().lower() == "open":
+        thing = ownertext.one_line(str(args.get("path") or args.get("app") or "")).strip()
+        said = f"Open {thing.rstrip('/').rsplit('/', 1)[-1]}" if thing else "Open a file"
+        lines = [f"File: {thing}"] if args.get("path") else []
+        return {"kind": "command", "action": said[:1].lower() + said[1:] + " on your Mac", "lines": lines, "button": "Open"}
+    said = ownertext.one_line(str(args.get("what") or "")).strip().rstrip(".")
+    words = said.split()
+    if not 2 <= len(words) <= cardrules.HEADER_MAX_WORDS or re.search(r"[_/`$]|mac_?shell", said, re.I):
+        said = "Run a command on your Mac"
+    lines = [f"Command: {cardrules.unescape(str(args.get('command') or '')).strip()}"]
+    where = ownertext.one_line(str(args.get("cwd") or "")).strip()
+    if where and where != "~":
+        lines.append(f"Folder: {where}")
+    return {"kind": "command", "action": said[:1].lower() + said[1:], "lines": lines, "button": "Run"}
+
+
 # -- what a call with no describer of its own will do ------------------------------------------------------------
 #
 # The owner, 2026-12-18, about a card that printed a held deploy's inputs ("Tag or uuid: <four identifiers>",
@@ -347,6 +367,8 @@ def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None, req: 
         return _followup(tool, args, store)
     if tool == toolchat.CHANGE_TOOL:
         return toolchat.describe(args)
+    if tool == hosttools.MAC_SHELL_TOOL:
+        return _mac_command(args)
     from . import cardtemplates
     verb, obj = cardtemplates.action_and_object(tool)
     d = call_said(tool, args, req)
@@ -422,8 +444,8 @@ def whole_text(tool: str, args: Optional[Dict[str, Any]], req: Any = None) -> st
     if is_script(tool, args):
         return str(args.get("code") or "").strip()
     from . import hosttools
-    if tool in hosttools.OWN_FOLLOWUP_TOOLS:
-        return ""
+    if tool in hosttools.OWN_FOLLOWUP_TOOLS or tool == hosttools.MAC_SHELL_TOOL:
+        return ""               # the card already says it whole
     d = call_said(tool, args, req, whole=True)
     return "\n".join([d["sentence"]] + d["things"] + d["inputs"])
 

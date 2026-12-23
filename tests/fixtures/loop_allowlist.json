@@ -227,11 +227,11 @@
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide -> <definition>": {
-      "body": "083168e17eb1071aaf6b6049f2193077363a751806451540522ee0fd227a288c",
+      "body": "2b79550f43b42eeeabdb199ccdd80ab32ff7c362782ea77ca919b7eb6068694a",
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_step -> <definition>": {
-      "body": "fed7ccb88b4925bf6acf0e7628cd5f2edc0a3253dae8b0401b5e36a884223bd9",
+      "body": "62da68ad06817293f33613e8bd20414e870cfa01ce64fe2e38b695bb99e5d80d",
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_unjudged -> <definition>": {

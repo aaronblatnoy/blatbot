@@ -1045,7 +1045,7 @@ class Executor:
 
         async def can_use(tool_name: str, input_data: Dict[str, Any], context: Any):
             nonlocal held_send
-            from . import runguard
+            from . import macreach, runguard
             if runguard.is_cancelled(req.id):
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "stopped"})
                 return PermissionResultDeny(message=runguard.refusal(req.id), interrupt=True)
@@ -1192,7 +1192,7 @@ class Executor:
             if tool_name in hosttools.OWN_GOAL_CHANGES and not permhook.owner_own(req, self.manager, bool(from_owner)):
                 from . import goaltools as _goaltools
                 return PermissionResultDeny(message=_goaltools.REFUSAL)
-            if (is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS
+            if (is_destructive(tool_name, macreach.effective(req, tool_name, input_data or {}, self.manager)) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS
                     or tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD or tool_name in hosttools.OWN_GOAL_CHANGES):
                 nonlocal held_destructive
                 held_destructive, message = destructive_policy(req, tool_name, input_data or {})
@@ -1730,8 +1730,9 @@ class Executor:
                 confirm = ((fresh.status or {}).get("confirm") or {}) if fresh is not None else {}
                 if confirm.get("kind") == "agent" and confirm.get("tool") == workactions.START_AGENT:
                     out.update(confirm=dict(confirm), held=True, ok=False, outcome="held")
-                from . import carry
+                from . import carry, macreach
                 carry.keep(self.manager, req, out)      # the request's yes and its carried steps
+                macreach.keep(self.manager, req, out)   # the folders it made on the owner's Mac
             return out
 
         def _finalize_exception(exc: Exception) -> Dict[str, Any]:

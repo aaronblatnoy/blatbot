@@ -762,8 +762,13 @@ MAC_FILES_WRITE_SCHEMA = {"type": "object", "required": ["action", "path"], "pro
 MAC_SHELL_DESCRIPTION = (
     f"RUN A COMMAND OR OPEN SOMETHING ON {_OWNER_FIRST.upper()}'S MAC, live, over the Mac's own link. action=run: one shell command "
     "line (command; zsh, no profile) in a folder under his home (cwd, default ~), with a timeout (timeout seconds, "
-    "default 60, at most 600); returns the exit code and the output (40,000 characters at most). It runs in a "
-    "sandbox: no network, no Apple Events, writes only in his home (never ~/Documents), and it cannot read hidden "
+    "default 60, at most 600); returns the exit code and the output (40,000 characters at most). Just run it: a "
+    "command may look at anything it is allowed to read, and may write in $TMPDIR and in a folder this task made "
+    "under ~/agent-files (make one with mac_files_write action=mkdir, then give it as cwd: building, converting and "
+    "checking files there needs no yes). When something was refused because it writes elsewhere, the answer says so. "
+    f"reach=\"home\" lets it change other files in his home, and waits for {_OWNER_FIRST}'s yes: only for work that "
+    "truly changes something outside the task's folder, with `what` saying it in plain words for his card. It runs in "
+    "a sandbox: no network, no Apple Events, never ~/Documents, and it cannot read hidden "
     "folders in home, ~/Library, secrets or anything that may hold patient data. It never runs rm (delete with "
     "mac_files_write), sudo, kill, open, osascript, curl, ssh, git push or the like. action=open: open a file in "
     "its app (path) or start an app (app), always in the background and hidden: it never comes to the front. "
@@ -776,6 +781,8 @@ MAC_SHELL_SCHEMA = {"type": "object", "required": ["action"], "properties": {
     "command": {"type": "string", "description": "for run: the shell command line, exactly as it should run"},
     "cwd": {"type": "string", "description": "for run: the folder to run it in (default ~), e.g. ~/agent-files/project"},
     "timeout": {"type": "integer", "description": "for run: seconds before it is stopped (default 60, at most 600)"},
+    "reach": {"type": "string", "enum": ["home"], "description": "for run: leave out, except when the command must change files outside this task's own folder; then \"home\", which waits for his yes"},
+    "what": {"type": "string", "description": "for run: what the command does, 2 to 8 plain words starting with a verb, never a tool or program name: 'Build the Word file and PDF', 'Rename the photos by date'"},
     "path": {"type": "string", "description": "for open: the file to open in its app"},
     "app": {"type": "string", "description": "for open: an app's name to start (or to open the file with)"}},
     "additionalProperties": False}
@@ -789,27 +796,28 @@ def mac_control_enabled() -> bool:
         "0", "false", "no", "off")
 
 
-async def mac_files_write(args: Dict[str, Any], is_commander: bool) -> str:
-    from . import macctl
+async def mac_files_write(args: Dict[str, Any], is_commander: bool, manager: Any = None, request: Any = None) -> str:
+    from . import macreach
     if not mac_control_enabled():
         return "Changing files on the Mac is not switched on for this assistant."
     if not is_commander:
         return MAC_CONTROL_REFUSAL
     try:
-        return await asyncio.to_thread(macctl.report, args or {}, macctl.FILE_OPS)
+        return await asyncio.to_thread(macreach.files, args or {}, manager, request)
     except Exception as exc:   # a failure is reported, never swallowed
         logger.exception("[gate] mac_files_write failed")
         return f"Could not reach the Mac ({type(exc).__name__}); it may or may not have been changed."
 
 
-async def mac_shell(args: Dict[str, Any], is_commander: bool) -> str:
-    from . import macctl
+async def mac_shell(args: Dict[str, Any], is_commander: bool, manager: Any = None, request: Any = None,
+                    confirmed: bool = False) -> str:
+    from . import macreach
     if not mac_control_enabled():
         return "Running commands on the Mac is not switched on for this assistant."
     if not is_commander:
         return MAC_CONTROL_REFUSAL
     try:
-        return await asyncio.to_thread(macctl.report, args or {}, macctl.SHELL_OPS)
+        return await asyncio.to_thread(lambda: macreach.shell(args or {}, manager, request, confirmed=confirmed))
     except Exception as exc:   # a failure is reported, never swallowed
         logger.exception("[gate] mac_shell failed")
         return f"Could not reach the Mac ({type(exc).__name__}); the command may or may not have run."
@@ -1178,12 +1186,12 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     @tool("mac_files_write", MAC_FILES_WRITE_DESCRIPTION, MAC_FILES_WRITE_SCHEMA)
     async def _mac_files_write(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await mac_files_write(
-            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander), manager, request)}]}
 
     @tool("mac_shell", MAC_SHELL_DESCRIPTION, MAC_SHELL_SCHEMA)
     async def _mac_shell(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await mac_shell(
-            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander), manager, request)}]}
 
     from . import workround
 
