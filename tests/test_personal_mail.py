@@ -81,6 +81,22 @@ def test_a_sender_the_memory_knows_well_counts_as_known(tmp_path, monkeypatch):
     assert _facts(m, _raw(), item, memory_facts=arrive._known_facts()).get("written_to_him") is True
 
 
+@pytest.mark.parametrize("addr", ["costs@acme.example.net", "costs@aws.example.net"])
+def test_a_company_the_memory_knows_well_is_not_a_person_writing(tmp_path, monkeypatch, addr):
+    m, _ = _manager(tmp_path, monkeypatch)
+    item = {**MAIL, "title": "Your project is projected to exceed its limit", "detail": f"Acme Web Services <{addr}>"}
+    assert "written_to_him" not in _facts(m, _raw(), item, memory_facts=500)
+
+
+@pytest.mark.parametrize("title,notice", [
+    ("Updated invitation: Team sync @ Thu Dec 17", True), ("Canceled event: Team sync", True),
+    ("Invitation: Team sync @ Mon", True), ("Accepted: Team sync", True),
+    ("Dana/Robin - Discuss options", False), ("Re: the invitation list", False)])
+def test_a_calendar_notice_is_not_a_letter(tmp_path, monkeypatch, title, notice):
+    m, _ = _manager(tmp_path, monkeypatch)
+    assert ("written_to_him" not in _facts(m, _raw(), {**MAIL, "title": title})) is notice
+
+
 def test_a_muted_suggestion_kind_does_not_drop_it(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     _mute_work(m)

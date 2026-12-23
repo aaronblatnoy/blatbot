@@ -1404,11 +1404,24 @@ def mail_text(raw: Any) -> MailText:
     return out
 
 
+_CALENDAR_NOTICE = re.compile(r"^\s*(?:(?:updated|cancell?ed)\s+)?(?:invitation|event)(?:\s+from [^:]*)?\s*:|"
+                              r"^\s*(?:accepted|declined|tentative(?:ly accepted)?)\s*:", re.I)
+
+
+def _an_organization(name: str, addr: str) -> bool:
+    """Whether a sender's name is its own domain's name, by a word or by its initials ("Acme Web Services" at
+    acme.example or aws.example): a company, not a person."""
+    domain = addr.rpartition("@")[2].lower()
+    words = re.findall(r"[a-z]+", str(name or "").lower())
+    return any(len(w) >= 4 and w in domain for w in words) or (
+        len(words) >= 3 and "".join(w[0] for w in words) in domain.split("."))
+
+
 def written_to_him(store: Any, source: str, item: Dict[str, Any], content: Any, known: Dict[str, str],
                    memory_facts: Optional[int], text: str) -> bool:
     """Whether an email was written to him by a person he knows: one of his own addresses is on its To line (a copy is
-    not enough), its sender is on his people records or well known to the memory graph, and it is no automatic sender,
-    list or notice. Code only."""
+    not enough), its sender is on his people records, or is a person the memory graph knows well (it knows companies too), and it
+    is no automatic sender, list, notice or calendar notice. Code only."""
     from . import arrive, originals, peopleindex, prepare
     to = getattr(content, "to", None)
     if source not in prepare.MAIL_SOURCES or not to or not set(to) & originals.owner_addresses(store):
@@ -1416,7 +1429,10 @@ def written_to_him(store: Any, source: str, item: Dict[str, Any], content: Any, 
     addr = _sender_address(item)
     if not addr or peopleindex.is_automated_email(addr) or arrive._automated_sender(addr):
         return False
-    if not known and (memory_facts is None or int(memory_facts) < arrive._known_facts()):
+    if not known and (memory_facts is None or int(memory_facts) < arrive._known_facts()
+                      or _an_organization(prepare.item_who(item, source), addr)):
+        return False
+    if _CALENDAR_NOTICE.search(str(item.get("subject") or item.get("title") or "")):
         return False
     return not reads_as_mass(text, known=True) and not _BULK_WORDS.search(getattr(content, "whole", ""))
 
