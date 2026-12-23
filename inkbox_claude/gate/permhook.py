@@ -246,6 +246,26 @@ def _record_read_grant(req: Any, scope: str, manager: Any) -> None:
         pass
 
 
+def background_read(req: Any, name: str, args: Dict[str, Any], allowed_set: set, *, from_owner: bool, manager: Any,
+                    owner_handle: Any, protected: Any) -> bool:
+    """A read of a connection this run has open, in the gateway's own work for him (an arriving item, a feed, a schedule,
+    a timer, a goal): it runs, whichever of that connection's scopes the run was given. Never someone else's request,
+    whose access is their role's, never the assistant's own host tools, and never an access he refused for this task."""
+    server = callclass.server_of(name)
+    if not server or server in ("host", "inkbox") or name in VAULT_TOOLS:
+        return False
+    status = getattr(req, "status", None) or {}
+    try:
+        his = "prepare" in status or bool(status.get("feed_source")) or (
+            proactive(req) and (bool(from_owner) or hosttools.owner_asked_request(manager, req)))
+        if not his or status.get("role_run") or scope_for_tool(name) in set(status.get("access_refused") or []):
+            return False
+        return any(callclass.server_of(t) == server for t in allowed_set) and unmarked_read(
+            name, args, owner_handle=owner_handle, protected=protected)
+    except Exception:  # noqa: BLE001 - whose work it is unknown: decided as before
+        return False
+
+
 def owner_read_outside_scope(req: Any, name: str, args: Dict[str, Any], allowed_set: set, *, from_owner: bool,
                              manager: Any, owner_handle: Any, protected: Any) -> Optional[tuple[str, str, str]]:
     """The owner's own read of a tool his run was not given: never asked about. Its scope is granted to the run and
@@ -482,12 +502,6 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
         from . import savedtexts
         return "deny", savedtexts.SHARE_REFUSAL, "commander_only"
-    from . import ownernamed
-    if ownernamed.is_mail_tool(name):
-        # He named one mailbox: no other is searched in its place (gate/ownernamed.py).
-        other = ownernamed.mailbox_refusal(req, name, bool(from_owner) or hosttools.owner_asked_request(manager, req))
-        if other:
-            return "deny", other, "mailbox"
     if "prepare" in (req.status or {}):
         from . import prepare, workactions
         fresh = manager.store.get_request(req.id) if manager is not None else None
@@ -520,7 +534,8 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                                                       owner_handle=owner_handle, protected=protected)
             if requested is not None:
                 return requested
-        if name not in allowed_set:
+        if name not in allowed_set and not background_read(req, name, args, allowed_set, from_owner=from_owner,
+                                                           manager=manager, owner_handle=owner_handle, protected=protected):
             return "deny", "That tool is outside this prepared task's scope. End with nothing_to_send.", "scope"
         if req.status.get("feed_source") == prepare.GOAL_SOURCE:
             # A goal check is quiet and narrow, enforced here rather than by its prompt: it
@@ -632,6 +647,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                                               owner_handle=owner_handle, protected=protected)
         if owner_read is not None:
             return owner_read
+        if background_read(req, name, args, allowed_set, from_owner=from_owner, manager=manager,
+                           owner_handle=owner_handle, protected=protected):
+            return "allow", "", ""
         scope = scope_for_tool(name)
         refused = set((req.status or {}).get("access_refused") or [])
         if scope and scope in refused:

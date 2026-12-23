@@ -11,7 +11,7 @@ Rules, all in code:
   callers check that; this module only reads words and scopes.
 * add_to_run(): the scopes his answer to a run's question, or his follow-up to a running request,
   names are added to that run at once, recorded in status["owner_named_scopes"] so the run is
-  continued with them (manager) and so mailbox_refusal() knows which mailbox he meant.
+  continued with them (manager) and so mailbox_line() knows which mailbox he meant.
 * signin_refusal(): a run may not ask him to sign in to, log in to, connect or grant a system the
   bot already has a connection for. The question is refused and the run is told to use the
   connection (request_access if it does not hold it yet). A system the bot has no connection for
@@ -20,8 +20,10 @@ Rules, all in code:
   whether to read something, or ask him to look something up in a system the bot is connected to. The
   run does the read (permhook grants his own reads in the run). A question about a change or a send is
   still asked.
-* mailbox_refusal(): a run told to search one mailbox never searches another in its place. If
-  the named one is unavailable it says so in one line.
+* mailbox_line(): his own run is told which mailbox he named, to look there first and to name the mailbox an answer
+  came from. It is never a refusal: a read of any of his connections runs, in every kind of run (2026-12-19). Until
+  2026-12-23 it was one, read from the gateway's own prompt and the email inside it, and an app he has mail tools in
+  counted as a mailbox: a run preparing a reply was refused the very mailbox the email had arrived in.
 """
 
 from __future__ import annotations
@@ -33,8 +35,7 @@ _SIGN_IN = re.compile(
     r"\b(?:sign(?:ing|ed)?[\s-]*(?:in|into|on)|log(?:ging|ged)?[\s-]*(?:in|into|on)|login|re-?connect|connect|"
     r"authori[sz]e|re-?auth\w*|grant\s+(?:me\s+)?access|give\s+(?:me\s+)?access|share\s+access|"
     r"open\s+(?:it\s+)?in\s+(?:a|your)\s+browser|link\s+(?:your|the)\s+account)\b", re.I)
-_MAIL_TOOL = re.compile(r"(?:^|_)(?:gmail|email|emails|mail|inbox)(?:_|$)", re.I)
-_READ_VERB = re.compile(r"^(?:search|get|list|read|query|fetch|find)_", re.I)
+_MAILBOX_SEARCH = re.compile(r"^search_(?:\w+_)?(?:gmail|emails?|mail|inbox)(?:_|$)", re.I)
 
 
 def _scopes() -> Any:
@@ -205,51 +206,28 @@ def read_ask_refusal(question: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Never searching another mailbox in place of the one he named
+# The mailbox he named
 # ---------------------------------------------------------------------------
 
 
-def _mail_servers(names: Iterable[str]) -> Set[str]:
-    sc = _scopes()
-    out: Set[str] = set()
-    for n in names:
-        for t in (sc.SCOPES.get(n) or {}).get("tools") or []:
-            parts = str(t).split("__", 2)
-            if len(parts) == 3 and _MAIL_TOOL.search(parts[2]):
-                out.add(parts[1])
-    return out
-
-
-def is_mail_tool(tool: str) -> bool:
-    """A tool that searches or reads a mailbox (sending is held and judged elsewhere)."""
-    parts = str(tool or "").split("__", 2)
-    return (len(parts) == 3 and parts[0] == "mcp" and bool(_MAIL_TOOL.search(parts[2]))
-            and bool(_READ_VERB.match(parts[2].split("_", 1)[-1] if parts[1] == "inkbox" else parts[2])))
-
-
-def named_mailboxes(req: Any) -> Set[str]:
-    """The servers of the mailboxes his own words for this request named (his first message, his
-    answers and follow-ups), or an empty set when he named none."""
+def named_mailboxes(req: Any) -> List[str]:
+    """The names of the mailboxes his own words for this request named (his message, his answers and follow-ups): a
+    connection whose own mail search it has, never an app that only mentions mail."""
     status = getattr(req, "status", None) or {}
     names = list(status.get("owner_named_scopes") or [])
     names += named_scopes(str(getattr(req, "original_message", "") or ""))
-    return _mail_servers(names)
-
-
-def mailbox_refusal(req: Any, tool: str, owner_request: bool) -> str:
-    """Refusal for a mail tool on a different mailbox than the one he named; "" when allowed."""
-    if not owner_request or not is_mail_tool(tool):
-        return ""
-    wanted = named_mailboxes(req)
-    server = str(tool).split("__", 2)[1]
-    if not wanted or server in wanted:
-        return ""
     sc = _scopes()
-    status = getattr(req, "status", None) or {}
-    names = list(status.get("owner_named_scopes") or []) + named_scopes(str(getattr(req, "original_message", "") or ""))
-    label = ", ".join(dict.fromkeys(sc.LABELS.get(n, n) for n in names if _mail_servers([n]))) or "the mailbox he named"
-    return ("Not that mailbox. He asked for " + label + ". Search only that one, never another in its place. "
-            "If it is unavailable, say so in one line in your result.")
+    return list(dict.fromkeys(sc.LABELS.get(n, n) for n in names if any(
+        _MAILBOX_SEARCH.search(t.split("__", 2)[-1]) for t in (sc.SCOPES.get(n) or {}).get("tools") or [])))
+
+
+def mailbox_line(req: Any) -> str:
+    """For his own request's prompt: the mailbox he named, or "" when he named none."""
+    named = named_mailboxes(req)
+    if not named:
+        return ""
+    return (f"MAILBOX: he named {', '.join(named)}. Look there first. If it cannot be read, or an answer came from another "
+            "mailbox, say so in one line, naming the mailbox.")
 
 
 def owner_named_line(names: List[str]) -> Optional[str]:

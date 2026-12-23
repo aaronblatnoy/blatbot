@@ -1360,6 +1360,10 @@ class Executor:
             system_append = (EXECUTOR_SYSTEM_OUTCOMES if run_outcomes else EXECUTOR_SYSTEM) + f"\nNow: {now_line()}. Resolve 'today', 'tomorrow', weekday names and relative dates from this.\n"
             if permhook.owner_task(req, self.manager, bool(from_owner)):
                 system_append += OWNER_STEPS_GUIDANCE + "\n" + proof.RULE
+                from . import ownernamed
+                mailbox = ownernamed.mailbox_line(req)
+                if mailbox:
+                    system_append += "\n" + mailbox
             if run_outcomes:
                 from . import buildreq
                 system_append += "\n" + buildreq.PARTIAL_FAILURE_RULE
