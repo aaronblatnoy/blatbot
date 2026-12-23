@@ -553,7 +553,8 @@ def test_the_gateway_opens_answers_only_after_the_restart_recovery():
     init, run = inspect.getsource(InkboxGateway.__init__), inspect.getsource(InkboxGateway.run)
     assert 'self._answers_open = False' in init
     assert run.index('recover_interrupted()') < run.index('self._answers_open = True') < run.index('open_answers()')
-    assert 'answers_open=getattr(self, "_answers_open", True)' in run
+    assert 'self._new_inbox()' in run
+    assert 'answers_open=getattr(self, "_answers_open", True)' in inspect.getsource(InkboxGateway._new_inbox)
 
 
 def test_a_press_the_inbox_cannot_start_is_taken_in_place_once(m, monkeypatch):

@@ -992,14 +992,8 @@ class InkboxGateway:
                 from gate.referent import MailConnection
             self.sessions.mail_drafts = MailConnection(self.sessions)
             try:
-                from .gate.inbox import Inbox
                 if self._inbox_enabled():
-                    self.inbox = Inbox(self.sessions.store, self._inbox_session,
-                                       self._inbox_record_id, self._inbox_mode_command,
-                                       self.sessions.handle_timer_event, self._inbox_external_event,
-                                       session_handler=self._inbox_session_event,
-                                       answer_handler=getattr(self.sessions, "handle_answer_event", None),
-                                       answers_open=getattr(self, "_answers_open", True))
+                    self.inbox = self._new_inbox()
                     # Reclassify interrupted events before checking stranded requests.
                     # Workers start only after that check, so a replay cannot race it.
                     self.sessions.store.recover_inbox_events(self._inbox_record_id)
@@ -2046,16 +2040,21 @@ class InkboxGateway:
 
     def _ensure_inbox(self) -> Any:
         if self.inbox is None:
-            from .gate.inbox import Inbox
-            self.inbox = Inbox(self.sessions.store, self._inbox_session,
-                               self._inbox_record_id, self._inbox_mode_command,
-                               self.sessions.handle_timer_event, self._inbox_external_event,
-                               goal_handler=getattr(self.sessions, "handle_goal_event", None),
-                               session_handler=self._inbox_session_event,
-                               answer_handler=getattr(self.sessions, "handle_answer_event", None),
-                               answers_open=getattr(self, "_answers_open", True))
+            self.inbox = self._new_inbox()
             self.inbox.recover()
         return self.inbox
+
+    def _new_inbox(self) -> Any:
+        """The event inbox with a handler for every kind of event. Built in this one place: at start-up it was once
+        built apart, without the goals' handler, and every goal event after a restart failed (2026-12-15 to 12-23)."""
+        from .gate.inbox import Inbox
+        return Inbox(self.sessions.store, self._inbox_session,
+                     self._inbox_record_id, self._inbox_mode_command,
+                     self.sessions.handle_timer_event, self._inbox_external_event,
+                     goal_handler=getattr(self.sessions, "handle_goal_event", None),
+                     session_handler=self._inbox_session_event,
+                     answer_handler=getattr(self.sessions, "handle_answer_event", None),
+                     answers_open=getattr(self, "_answers_open", True))
 
     def _queue_external_event(self, chat_id: str, source_event_id: str,
                               body: str, meta: Dict[str, Any]) -> bool:

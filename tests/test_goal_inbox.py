@@ -263,3 +263,33 @@ def test_the_console_names_goal_events(tmp_path):
         decidegraph.STEPS['goal_events']['does']
     store._db.close()
 
+
+
+# -- a restart: every kind of event has its handler, and no step is left behind -------------------------
+
+def test_the_gateway_builds_its_inbox_in_one_place_with_every_handler():
+    """Built apart at start-up without the goals' handler, every goal event waiting at a restart failed."""
+    import ast
+    import inspect
+    from pathlib import Path
+    from inkbox_claude import gateway
+    tree = ast.parse(Path(gateway.__file__).read_text())
+    built = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'Inbox']
+    assert len(built) == 1
+    handlers = {p for p in inspect.signature(Inbox.__init__).parameters if p.endswith('_handler')}
+    names = list(inspect.signature(Inbox.__init__).parameters)[1:]
+    given = set(names[:len(built[0].args)]) | {k.arg for k in built[0].keywords}
+    assert handlers and handlers <= given
+
+
+def test_a_step_whose_event_ended_without_starting_it_goes_back_at_start_up(ev, inbox):
+    m = ev
+    g, _ = started(m, None)
+    lost, queued = (r for r in [v[0] for v in events_of(m, g).values()][:2])
+    assert lost.state == queued.state == 'approved'
+    m.store.insert_inbox_event(chat_id=OWNER_THREAD, source='goal', source_event_id='still-waiting', mode='goal', body='',
+                               meta={'request_id': queued.id, 'goal_id': g['id']}, kind='goal')
+    run(GateSessionManager.recover_interrupted(m))
+    assert m.store.get_request(lost.id).state == 'failed'
+    assert next(a for a in acts_of(m, g).values() if a['id'] == lost.status['goal_event']['activity']['id'])['state'] == 'todo'
+    assert m.store.get_request(queued.id).state == 'approved'         # its own event is still in the inbox

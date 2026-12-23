@@ -5211,7 +5211,12 @@ class GateSessionManager:
                 from . import prepare
                 await prepare.recover(self, req)
             running = [r for r in running if "prepare" not in (r.status or {})]
-            for req in [r for r in running if (r.status or {}).get("goal_event")]:
+            # A goal's step made ready whose inbox event has ended without starting it (the event failed): nothing else
+            # would ever start it, so it goes back to its goal like one cut off mid-run.
+            left = [r for r in self.store.requests_in_state("approved")
+                    if (r.status or {}).get("goal_event") and "prepare" not in (r.status or {})
+                    and r.id not in queued_timer_requests]
+            for req in [r for r in running if (r.status or {}).get("goal_event")] + left:
                 # A goal's step cut off by a restart (its inbox event only started it): put back quietly for its
                 # goal's next look, never told to him as a failed request of his.
                 await goalwork.interrupted(self, req)
