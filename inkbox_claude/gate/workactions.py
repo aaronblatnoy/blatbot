@@ -29,17 +29,20 @@ START_AGENT_DESCRIPTION = (
     "With repo it runs the normal dev workflow with a checked PR; without repo it makes files. "
     "After calling, end with nothing_to_send; nothing starts before approval. Give model only when the "
     "owner named one for this agent (fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2); "
-    "otherwise leave it out and the agent runs on the main model.")
+    "otherwise leave it out and the agent runs on the main model. Give effort only when he named one. Both are settings "
+    "the agent is started with: never write them into the brief.")
 # The same tool in the owner's own ask (own_launch): it starts at once.
 START_OWN_AGENT_DESCRIPTION = (
     "Start an agent for a concrete task he asked for. It starts at once: his own message is the go-ahead, so there is "
     "no card and nothing waits for his yes. With repo a coding agent makes the change and opens a PR (only the merge is "
     "held for him); without repo it makes files (a deck, a document), which are sent to him when they are ready. Give "
     "the complete brief, with everything already read that it needs. Give model only when he named one for this agent "
-    "(fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2). After calling, end with one short line that "
+    "(fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2), and effort only when he named one; both are "
+    "settings the agent is started with, never lines of the brief. After calling, end with one short line that "
     "you are on it.")
 START_AGENT_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
-    "brief": {"type": "string"}, "repo": {"type": "string"}, "model": {"type": "string"}},
+    "brief": {"type": "string"}, "repo": {"type": "string"}, "model": {"type": "string"},
+    "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}},
     "additionalProperties": False}
 
 
@@ -107,7 +110,7 @@ def _brief_problem(args: dict) -> str:
     """Why a launch with no brief is refused (the run makes the call again with it), or ""."""
     if str(args.get("brief") or "").strip():
         return ""
-    wrong = sorted(k for k in args if k not in ("brief", "repo", "model"))
+    wrong = sorted(k for k in args if k not in ("brief", "repo", "model", "effort"))
     return ("start_agent takes the whole brief as brief" + (f", not {', '.join(wrong)}" if wrong else "") +
             ". Make the call again with brief.")
 
@@ -142,7 +145,9 @@ async def start_agent(args: dict, manager: Any, req: Any, *, from_owner: bool = 
                 and other.state in ("approved", "running") and (held.get("args") or {}).get("brief") == brief):
             return "That agent is already running. End with one short line that you are on it."
     from . import agentmodel
-    call = {"brief": brief, "model": agentmodel.decide(manager, fresh, args.get("model"))}
+    effort = agentmodel.effort_for(manager, fresh, args.get("effort"))
+    call = {"brief": brief, "model": agentmodel.decide(manager, fresh, args.get("model")),
+            **({"effort": effort} if effort else {})}
     # The launch is a request of its own on the same task: this run ends and answers as usual, a restart starts an
     # approved launch once (manager.recover_interrupted), and its files reach him through the approved-launch path.
     child, _ = store.create_request_once(
@@ -196,6 +201,9 @@ def hold_agent(manager: Any, req: Any, args: dict) -> str:
     # The model this agent runs on is decided here, in code (gate/agentmodel.py), and shown on the card.
     from . import agentmodel
     args["model"] = agentmodel.decide(manager, fresh, args.get("model"))
+    effort = agentmodel.effort_for(manager, fresh, args.pop("effort", ""))
+    if effort:
+        args["effort"] = effort
     saved = dict(fresh.status or {})
     if not saved.get("confirm"):
         saved["confirm"] = {"tool": START_AGENT, "args": args, "kind": "agent", "about": []}
@@ -514,7 +522,8 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
     brief = str(args.get("brief") or "").strip()
     repo = str(args.get("repo") or "").strip()
     # The model decided when the call was held; a call held before models were chosen runs on the main model.
-    model = agentmodel.normalize(args.get("model")) or agentmodel.default_model()
+    model = agentmodel.exact(manager, req, agentmodel.normalize(args.get("model")) or agentmodel.default_model())
+    effort = agentmodel.normalize_effort(args.get("effort")) or agentmodel.effort_for(manager, req)
     if not brief or not agent_available(repo or False):
         return {"ok": False, "error": "The agent system is unavailable."}
     if repo:
@@ -527,7 +536,7 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         ask = devwork.match(f"dev {res.slug}: {brief}")
         if ask is None:
             return {"ok": False, "error": "Invalid repository or task."}
-        ask.model = model
+        ask.model, ask.effort = model, effort
         # The generated repo prefix must not count as permission to touch that product's repos.
         original = (req.status or {}).get("prepare", {}).get("item") or {}
         owner_text = req.original_message or ""
@@ -546,7 +555,7 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
                     "limit": {**result.limit, "via": "agent"}}
         line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
         return {"ok": result.ok, "summary": line, "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}
-    work = workers.prepare(brief, model=model)
+    work = workers.prepare(brief, model=model, **({"effort": effort} if effort else {}))
     saved = {**(req.status or {}), "agent_work": work.as_dict()}
     manager.store.set_state(req.id, "running", status=saved)
     result = await workers.start("", work_id=work.id)

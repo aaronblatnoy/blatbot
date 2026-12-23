@@ -438,7 +438,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     task = change if not note else f"{change}\n\nRevise the open PR with this note from {_OWNER_FIRST}:\n{note}"
     from . import agentmodel
     ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message or ""),
-                         model=agentmodel.decide(manager, fresh))
+                         model=agentmodel.decide(manager, fresh), effort=agentmodel.effort_for(manager, fresh))
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
     _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
                        "run_id": run_id, "session": session, "hop": hop, "kept": kept, "kept_path": kept_path})

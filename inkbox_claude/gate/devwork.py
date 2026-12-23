@@ -69,6 +69,7 @@ class DevAsk:
     text: str
     hint: str = ""       # the repo as the asker wrote it (a bare name, owner/name or an address)
     model: str = ""      # the model he named for this agent (gate/agentmodel.py); "" means the bot's main model
+    effort: str = ""     # the effort he named for it (agentmodel.EFFORTS); "" means the agent CLI's own default
 
     @property
     def slug(self) -> str:
@@ -550,6 +551,7 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
     # instance sets one, else the bot's main model: never the CLI's own default.
     model = (agentmodel.normalize(ask.model) or agentmodel.from_words(ask.text)
              or agentmodel.normalize(os.getenv("GATE_DEV_MODEL")) or agentmodel.default_model())
+    effort = agentmodel.normalize_effort(ask.effort) or agentmodel.effort_from_words(ask.text)
     async with _lock:
         log_dir = base_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -584,7 +586,7 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
                 from . import profilehold
                 meta = await agentmux.start(
                     name=session, cwd=str(wt), prompt=prompt, env={**_env(), **proof_env(req_id)}, model=model,
-                    mode=mode, default=default,
+                    mode=mode, default=default, **({"effort": effort} if effort else {}),
                     info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
                           "mirror": str(mirror), "wt": str(wt), "branch": branch, "model": model,
                           "proof_dir": str(shots)},

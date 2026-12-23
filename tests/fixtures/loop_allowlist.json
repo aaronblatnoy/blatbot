@@ -119,7 +119,7 @@
       "count": 1
     },
     "inkbox_claude/gate/agentmodel.py::decide -> <definition>": {
-      "body": "747c678d03b81744bb2e19d15d2341c46f764ddfe6340bf87eb3176e90da9add",
+      "body": "0549dc4ed9f9888ffe1cd6b11c0c00bac11b24365e69a98fee153d99782fee32",
       "count": 1
     },
     "inkbox_claude/gate/arrive.py::decide -> <definition>": {

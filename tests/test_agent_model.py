@@ -46,7 +46,10 @@ def main_model(monkeypatch, tmp_path):
     ('run an agent using claude-fable-5-2 on the repo', 'claude-fable-5-2'),
     ('launch an agent, model: fable', 'fable'),
     ('have fable build the export page', 'fable'),
-    ('launch an agent on Claude Opus 5.5', 'opus'),
+    ('launch an agent on Claude Opus 5.5', 'claude-opus-5-5'),
+    ('Make a deck for the harbour project. Use opus 5.6 xhigh', 'claude-opus-5-6'),
+    ('compare opus 5.6 and sonnet 5.1 in a report', ''),
+    ('use opus 5 times on this', 'opus'),
     ('launch an agent to fix the cart', ''),
     ('fix the fable pricing page', ''),
     ('compare opus and sonnet in a report', ''),
@@ -55,6 +58,73 @@ def main_model(monkeypatch, tmp_path):
 ])
 def test_his_words_name_the_model_or_none(words, model):
     assert agentmodel.from_words(words) == model
+
+
+@pytest.mark.parametrize('words,effort', [
+    ('Make a deck for the harbour project. Use opus 5.6 xhigh', 'xhigh'),
+    ('launch an agent on opus, high effort', 'high'),
+    ('launch an agent with sonnet at max', 'max'),
+    ('run it at extra high effort', 'xhigh'),
+    ('effort: low please', 'low'),
+    ('fix the high priority bug', ''),
+    ('use opus for the high-res export', ''),
+    ('use opus, the low prices page is broken', ''),
+    ('low effort for the first, max effort for the second', ''),
+])
+def test_his_words_name_the_effort_or_none(words, effort):
+    assert agentmodel.effort_from_words(words) == effort
+
+
+HIS = 'Make a deck for the harbour project. Use opus 5.6 xhigh'
+
+
+def test_his_model_and_effort_reach_a_file_agent_as_settings(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    req = _owner_request(manager, HIS)
+    prepared = []
+    monkeypatch.setattr(workers, 'start', AsyncMock(return_value=workers.WorkResult('job', 'done', ['deck.pptx'])))
+    real = workers.prepare
+    monkeypatch.setattr(workers, 'prepare', lambda *a, **k: prepared.append(real(*a, **k)) or prepared[-1])
+    # The run passes neither, or something he did not say: his words decide.
+    workactions.hold_agent(manager, req, {'brief': 'Make the deck.', 'model': 'haiku', 'effort': 'low'})
+    args = manager.store.get_request(req.id).status['confirm']['args']
+    assert args == {'brief': 'Make the deck.', 'model': 'claude-opus-5-6', 'effort': 'xhigh'}
+    asyncio.run(workactions.perform_agent(manager, req, args))
+    row = workers._read(prepared[0].id)
+    monkeypatch.setattr(workers, '_docpython', lambda: workers.Path('/usr/bin/python3'))
+    argv = workers._command(row)
+    assert argv[argv.index('--model') + 1] == 'claude-opus-5-6' and argv[argv.index('--effort') + 1] == 'xhigh'
+    assert 'xhigh' not in row['brief']
+
+
+def test_his_model_and_effort_reach_a_code_agent_as_settings(manager, tmp_path):
+    folder = tmp_path / 'session'
+    meta = {'name': 'example', 'dir': str(folder), 'cwd': str(tmp_path), 'session_id': 'x', 'effort': 'xhigh'}
+    assert '--model claude-opus-5-6 --effort xhigh ' in agentmux._script(meta, {}, 'claude-opus-5-6')
+    assert '--effort' not in agentmux._script({**meta, 'effort': ''}, {}, 'opus')
+
+
+def test_a_call_stored_with_only_the_family_still_runs_as_he_asked(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    seen = []
+    monkeypatch.setattr(workers, 'start', AsyncMock(return_value=workers.WorkResult('job', 'done', ['deck.pptx'])))
+    monkeypatch.setattr(workers, 'prepare', lambda brief, **k: seen.append(k) or workers.WorkResult('job'))
+    stored = {'brief': 'Make the deck.', 'model': 'opus'}
+    asyncio.run(workactions.perform_agent(manager, _owner_request(manager, HIS), stored))
+    asyncio.run(workactions.perform_agent(manager, _owner_request(manager, 'launch an agent to make it'), stored))
+    fable = {**stored, 'model': 'fable'}        # another family (his tap on "Run on Fable"): never changed back
+    asyncio.run(workactions.perform_agent(manager, _owner_request(manager, HIS), fable))
+    assert seen == [{'model': 'claude-opus-5-6', 'effort': 'xhigh'}, {'model': 'opus'},
+                    {'model': 'fable', 'effort': 'xhigh'}]
+
+
+def test_an_effort_he_did_not_name_is_not_set(manager):
+    owner_is(manager, OWNER)
+    plain = _owner_request(manager, 'launch an agent to fix the cart')
+    assert agentmodel.effort_for(manager, plain, 'max') == ''
+    theirs = _owner_request(manager, HIS)
+    manager._asked_by_owner = lambda r: False
+    assert agentmodel.effort_for(manager, theirs, 'xhigh') == '' and agentmodel.decide(manager, theirs) == 'opus'
 
 
 def test_a_full_id_is_kept_whole_and_labelled_as_it_is():

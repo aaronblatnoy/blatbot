@@ -287,6 +287,8 @@ def _script(meta: Dict[str, Any], env: Dict[str, str], model: str) -> str:
              "--mcp-config", str(folder / "mcp.json"), "--strict-mcp-config"]
     if model:
         argv += ["--model", model]
+    if meta.get("effort"):
+        argv += ["--effort", str(meta["effort"])]
     return ("#!/bin/sh\n"
             f"# {meta['name']}: {meta.get('title', '')[:120]!r}\n"
             f"cd {shlex.quote(meta['cwd'])} || exit 1\n"
@@ -564,7 +566,7 @@ def _start_sync(meta: Dict[str, Any], prompt: str, env: Dict[str, str], model: s
     _tmux("set-option", "-w", "-t", f"={meta['name']}:", "remain-on-exit", "on")
 
 
-async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model: str = "", mode: str = "pr",
+async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model: str = "", effort: str = "", mode: str = "pr",
                 default: str = "main", info: Optional[Dict[str, Any]] = None,
                 connections: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Start the agent in tmux session `name` (from reserve()) and return once its first prompt is
@@ -579,6 +581,8 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
             "session_id": str(uuid.uuid4()), "started_at": time.time(), "state": "starting", "kind": "code"}
     if model:
         meta["model"] = model
+    if effort:
+        meta["effort"] = effort
     from . import profilehold
     if connections is None:
         connections = profilehold.connections_for(" ".join([str((info or {}).get("title") or ""),
