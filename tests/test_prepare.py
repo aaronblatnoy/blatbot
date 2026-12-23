@@ -146,7 +146,7 @@ def test_with_prepare_off_nothing_is_prepared_and_no_run_starts(manager, monkeyp
 def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
     for n in range(3):
         req, _ = make_request(manager, f'item-{n}')
-        prepare.record(manager.store, req.id, 'declined' if n == 0 else 'lapsed')
+        prepare.record(manager.store, req.id, 'declined')
     assert ('mail', 'reply') in prepare.avoided(manager.store)
     model = rows_model([{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}])
     monkeypatch.setattr(prepare, 'ask_model', model)

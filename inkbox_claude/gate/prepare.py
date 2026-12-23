@@ -124,16 +124,24 @@ def health(store: Any) -> dict:
         (time.time() - 86400,))}
 
 
+# What he did with prepared work, as the kind-level mute reads it. A lapse says nothing either way (he may not have
+# seen it), nor does "done" (the preparing run ended); an answer he sent himself ("outside", gate/outside.py) shows
+# that the item was worth bringing to him.
+WANTED = ("taken", "drafted", "outside")
+REFUSED = ("declined",)
+
+
 def avoided(store: Any) -> set[tuple[str, str]]:
+    """The (source, kind) pairs he refused three times or more in 30 days and wanted none of."""
     rows = suggestions._rows(store,
         "SELECT source,kind,outcome,COUNT(*) AS n FROM prepared_actions WHERE decided_at>? "
-        "AND outcome IN ('taken','declined','lapsed') GROUP BY source,kind,outcome", (time.time() - 30 * 86400,))
+        f"AND outcome IN ({','.join(repr(o) for o in WANTED + REFUSED)}) GROUP BY source,kind,outcome", (time.time() - 30 * 86400,))
     counts: dict = {}
     for row in rows:
         pair = (row["source"], row["kind"])
         taken, unwanted = counts.get(pair, (0, 0))
-        counts[pair] = (taken + (row["n"] if row["outcome"] == "taken" else 0),
-                        unwanted + (row["n"] if row["outcome"] != "taken" else 0))
+        counts[pair] = (taken + (row["n"] if row["outcome"] in WANTED else 0),
+                        unwanted + (row["n"] if row["outcome"] in REFUSED else 0))
     return {pair for pair, (taken, unwanted) in counts.items() if not taken and unwanted >= 3}
 
 

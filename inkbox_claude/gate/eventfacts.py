@@ -25,7 +25,9 @@ event without facts. Facts a producer built itself (the watcher's item facts) ar
 is missing. It never raises: when a builder fails, the event still gets the common shape from what the row holds.
 
 Privacy: facts carry no more than the deciding step was already given: the opening of content (FACT_SAYS_MAX
-characters, scrubbed), never a whole body, never attachments. One exception: an email the owner himself sent
+characters, scrubbed), never a whole body, never attachments. Two exceptions: an email a person he knows wrote to him
+(suggestions.written_to_him) carries its own words whole and the names of its attachments, because what it asks may be
+further down than its opening (they go to the one decision only, never to Jev); and an email the owner himself sent
 (gate/outside.py) carries his words and the few messages he was answering, because the deciding step has to see all that
 was asked of him; only when an open item is about that conversation.
 """

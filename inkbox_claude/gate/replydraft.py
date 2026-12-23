@@ -517,7 +517,7 @@ def email_of_facts(facts: Dict[str, Any], body: str = "") -> Dict[str, Any]:
     """The email a direct draft is written from, out of an arriving item's facts (and its body when it was read)."""
     f = facts if isinstance(facts, dict) else {}
     out = {k: f.get(k) for k in ("from", "from_address", "who_they_are", "when", "subject", "mailbox") if f.get(k)}
-    out["words"] = str(body or f.get("says") or "")[:12000]
+    out["words"] = str(f.get("body") or body or f.get("says") or "")[:12000]
     if f.get("proposed_draft"):
         out["proposed_reply"] = str(f["proposed_draft"])[:4000]
     return out
