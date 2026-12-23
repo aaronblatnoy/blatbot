@@ -1770,6 +1770,12 @@ class GateSession:
             return
         if self.mode != "voice" and await self._maybe_stop_running(body):
             return
+        if self.is_approver() and self.mode != "voice" and not self.in_group():
+            from . import otherbots
+            meant = otherbots.line_for(body)
+            if meant:
+                await self.send_to_sender(meant, role="answer")
+                return
         if self.is_approver() and self.mode != "voice":
             # The owner's own message in his own chat, read in one step with the whole conversation
             # (gate/understand.py), when GATE_UNDERSTAND is on; shadow only logs beside the steps below.
@@ -7716,6 +7722,13 @@ class GateSessionManager:
                       "no" if d in _NO or d in ("no", "stop", "decline") else " ".join(str(decision or "").split()))
             if not answer:
                 return {"ok": False, "error": f"{self.ask_label(req)} needs an answer", "state": req.state}
+            from . import askcard, dmfloor, groupask
+            if askcard.answer_ends(req, answer):
+                out = await self.end_by_answer(req, answer, actor=actor, source=source)
+                if out.get("ok") and not (req.status or {}).get(groupask.POSTED_KEY):
+                    await self.send_to_approver(out["reply"])
+                return out
+            dmfloor.answered_question(req.id)
             status = dict(req.status or {})
             status["deferred_decision"] = {"id": deferred["id"], "allow": True, "answer": answer}
             self.task_note(req, "approved", f"{_OWNER_FIRST} answered: {answer}", state="running")
@@ -7871,6 +7884,29 @@ class GateSessionManager:
             await self.send_approval_text(new_req, revised=True)
             return {"ok": True, "state": "pending", "error": ""}
         return {"ok": False, "error": f"unknown decision {decision!r}", "state": req.state}
+
+    CALLED_OFF = "Okay, ignored."
+
+    async def end_by_answer(self, req: Request, answer: str, *, actor: str, source: str) -> Dict[str, Any]:
+        """His answer to a run's question calls the work off (one of its answers marked as ending it, or his own words
+        read as that): no run, no acknowledgement; the question's card settled in place, the task closed the way every
+        no closes one (gate/ignoretask.py). `reply` is the one short line for him, sent by the caller where he wrote."""
+        fresh = self.store.get_request(req.id) or req
+        if fresh.state != "pending":
+            return {"ok": False, "error": self.already_text(fresh), "state": fresh.state}
+        from . import askcard, dmfloor
+        status = dict(fresh.status or {})
+        status.pop("deferred", None)                    # nothing is left to resume
+        status["called_off"] = answer
+        if self._is_owner_request(fresh):
+            dmfloor.told(req.id)
+        self.store.set_state(req.id, "rejected", status=status)
+        self.store.set_thread(req.chat_id, "idle")
+        self.store.cancel_auto_followups(req.id)
+        ignoretask.record(self, fresh, actor=actor, source=source)
+        await askcard.settle(self, req.id, answer)
+        logger.info("[gate] #%s his answer called it off; nothing runs", req.id)
+        return {"ok": True, "state": "rejected", "error": "", "reply": self.CALLED_OFF}
 
     async def _answer_pointed(self, pointed: Dict[str, int], decision: str) -> bool:
         """A yes or no given on the ask itself (a tapback, or a bare yes/no as an inline
@@ -9082,7 +9118,9 @@ class GateSessionManager:
         if fresh is None or fresh.state != "running":
             return
         line, session.deferred_ack = session.deferred_ack, None
-        if not line and own:
+        if not line and own and not (fresh.status or {}).get("asked_first"):
+            # Work that began with a question to him is named for the question ("Clarify the ..."), not for what will
+            # be done now that he answered: nothing is said rather than that (2026-12-23).
             name = wording.work_name(req.summary or "", 10)
             line = f"On it: {name}." if name else "On it."
         if len(said) > 4000:

@@ -119,6 +119,38 @@ def short_label(text: str) -> str:
     return label if label and len(label) <= 22 else "Continue"
 
 
+_CLAUSE_RE = re.compile(r"\s*(?:[,;]|\s[-–—]\s|\s(?:and|or|so|because|then|but|while)\s)")
+
+
+def choice_label(text: str) -> str:
+    """An answer's button: the answer whole when it fits (OFFER_LABEL_MAX); a longer one is its first clause, never a
+    phrase stopped in its middle (2026-12-23: "Show the last 2", "Nothing, sent by"). The whole answer stays in the
+    payload."""
+    label = re.split(r"[(:]|\.\.\.|…", plain(str(text)), 1)[0].strip(" ?.!,;")
+    label = re.sub(r"^(?:please |I['’]ll |I will |start the |build the |create the )", "", label, flags=re.I)
+    if len(label) > OFFER_LABEL_MAX:
+        label = re.sub(r"^the ", "", label, flags=re.I)
+    if len(label) > OFFER_LABEL_MAX:
+        first = _CLAUSE_RE.split(label, 1)[0].strip()
+        label = first if 0 < len(first) <= OFFER_LABEL_MAX else short_label(label)
+    words = label.split()
+    while len(words) > 1 and words[-1].lower().strip(".,") in _DANGLING:
+        words.pop()
+    label = " ".join(words)
+    return label[:1].upper() + label[1:] if label else "Continue"
+
+
+def choice_rows(labels: List[str]) -> List[List[int]]:
+    """How answer buttons share rows, as their indexes: two short ones to a row; one that needs the width is alone."""
+    rows: List[List[int]] = []
+    for i, label in enumerate(labels):
+        if rows and len(rows[-1]) == 1 and max(len(label), len(labels[rows[-1][0]])) <= ROW_LABEL_CHARS:
+            rows[-1].append(i)
+        else:
+            rows.append([i])
+    return rows
+
+
 def offer_label(action: str, *, single: bool = True) -> str:
     """The button label for an action: the whole action in his words, or "" when it cannot be one.
 

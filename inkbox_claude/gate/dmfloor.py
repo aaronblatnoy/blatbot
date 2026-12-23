@@ -58,6 +58,7 @@ LATER_S = 4.0
 # Keys of a send's meta that tie it to a request.
 _REQUEST_KEYS = ("_request_id", "ask_request_id", "action_request_id", "failure_request_id")
 
+_since: Dict[int, float] = {}        # when he last answered a request's question (answered_question)
 _answered: Set[int] = set()          # requests the floor already spoke for (in this process)
 # Held calls his message approved that were still being carried out when his turn ended: the turn's answer is their
 # outcome (after_held_call), so the floor waits for it instead of saying "I'll come back to you". By request id: the
@@ -182,9 +183,13 @@ def said_for_request(manager: Any, req: Any) -> bool:
     (a reply to the message it came from), a send tied to it, or (someone else's chat, where everything said is
     about their own messages) any send to them in that time."""
     store = manager.store
-    if req.inbound_id and any(r != "ack" for r in store.responses_to(int(req.inbound_id))):
+    answered = _since.get(int(req.id), 0.0)
+    if req.inbound_id and not answered and any(r != "ack" for r in store.responses_to(int(req.inbound_id))):
         return True
     owner = bool(manager._is_owner_request(req)) if hasattr(manager, "_is_owner_request") else False
+    if answered and owner:
+        return any(_meta(row).get("_role") != "ack" and not _meta(row).get("_dm_floor") for row in _rows(
+            manager, _targets(manager, str(req.chat_id), True), answered))
     if not owner and any(r.get("role") not in ("ack", "floor") for r in _written(
             manager, _targets(manager, str(req.chat_id), False) | {_record_of(manager, req)},
             float(req.created_at or 0) - 1)):
@@ -471,6 +476,12 @@ async def after_held_call(manager: Any, rid: int) -> str:
         return ""
 
 
+def answered_question(rid: int) -> None:
+    """He answered this request's question and its run goes on: what was said to him before that (the question itself)
+    is not its end, so a run that then ends with nothing to say is still told."""
+    _since[int(rid)] = time.time()
+
+
 def told(rid: int) -> None:
     """A request whose end is being told right now by another line (a stop's own): the floor adds nothing."""
     _answered.add(int(rid))
@@ -562,6 +573,7 @@ async def _later(manager: Any, rid: int) -> None:
 def reset() -> None:
     """Forget which requests were answered and which held calls are owed an answer (tests)."""
     _answered.clear()
+    _since.clear()
     _owed.clear()
     _carrying.clear()
 

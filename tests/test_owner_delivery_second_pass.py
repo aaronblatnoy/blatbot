@@ -212,7 +212,8 @@ def test_option_labels_whole_words_and_full_choice_preserved():
     options = ['Start the MVP slice (buyer database and tabs)', 'Full specification and everything else', 'Not now']
     labels = [b['text'] for row in askcard.option_rows(12, options) for b in row]
     assert labels[0] == 'MVP slice'
-    assert all(len(x) <= 22 and '…' not in x and '...' not in x for x in labels)
+    assert labels[1:] == ['Full specification and everything else', 'Not now']     # whole, never cut in the middle
+    assert all(len(x) <= replystyle.OFFER_LABEL_MAX and '…' not in x and '...' not in x for x in labels)
     assert askcard.options_of(SimpleNamespace(status={'ask': {'options': options}})) == options
 
 

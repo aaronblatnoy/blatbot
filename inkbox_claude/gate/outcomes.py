@@ -134,7 +134,10 @@ ASK_SCHEMA = {"type": "object", "required": ["question", "kind"], "properties": 
     "kind": {"type": "string", "enum": ["permission", "input"]},
     "options": {"type": "array", "maxItems": 4, "items": {"type": "string"},
                 "description": "kind input only: the possible answers when they are knowable (names, short "
-                               "choices); each becomes a button he can tap"}}}
+                               "choices); each becomes a button he can tap, shown whole: at most 30 characters"},
+    "ends": {"type": "array", "maxItems": 4, "items": {"type": "string"},
+             "description": "which of the options call the work off (\"Drop it\", \"Never mind\"), copied exactly: "
+                            "picking one ends this request, and nothing more is done"}}}
 
 
 def misnamed_question(args: Dict[str, Any]) -> str:

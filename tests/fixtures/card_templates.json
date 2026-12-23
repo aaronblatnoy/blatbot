@@ -172,7 +172,7 @@
  "question": {
   "telegram": "Which sign-in should I use on the tracker login page?",
   "buttons": [
-   "team account",
+   "The team account",
    "My own account"
   ]
  },

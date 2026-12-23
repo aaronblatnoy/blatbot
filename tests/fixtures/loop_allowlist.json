@@ -207,7 +207,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "c713bf3bcbf2f74d63db7a31725d81d2801e424b646f5a78e0420f194dcfcf13",
+      "body": "f15e68d907ef8b54530785430b38bf29dac8f0640234f5a1f22eccdd6f3a8383",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {

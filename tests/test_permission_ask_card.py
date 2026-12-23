@@ -89,7 +89,7 @@ def test_no_ask_kind_reaches_him_as_a_bare_headline(kind, tmp_path, monkeypatch)
     if ask.get("question"):
         assert " ".join(ask["question"].split()) in " ".join(got["telegram"].split()), got["telegram"]
     for option in ask.get("options") or []:
-        assert replystyle.short_label(option) in got["buttons"], (option, got["buttons"])
+        assert replystyle.choice_label(option) in got["buttons"], (option, got["buttons"])
     if got["console"]["takes_words"]:
         # A question: the question is the card's words and its answers (when it has any) are its buttons.
         assert got["console"]["question"] and got["console"]["question"] in got["telegram"].replace("\n", " ")
