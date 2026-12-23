@@ -850,7 +850,7 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
                 dropped.append((c, f"its family is not wanted ({unwanted['family']})"))
                 continue
             waved = v.get("waved_off") or (d.get("work_first") or {}).get("waved_off")
-            if waved and not d["facts"].get("written_to_him"):
+            if waved and not (d.get("facts") or {}).get("written_to_him"):
                 # A kind he waved off (prepare.avoided) decides whether a card goes at all; a direct ask always gets
                 # one, prepared as if nothing had been waved off; so does an email a person he knows wrote to him
                 # (what he did with other drafts from that mailbox says nothing about this one).
