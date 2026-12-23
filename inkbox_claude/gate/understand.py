@@ -115,8 +115,8 @@ How to read:
    - "answer_open_ask": his message answers a question or card listed under OPEN (by its words or its choices).
      A message that asks for something new is not an answer just because a question is open. A card he tapped Edit
      on ("Changes?" under OPEN) is answered by a message that says what to change in it.
-   - "change_running": an addition or correction to work listed as running.
-   - "stop_running": he wants running work stopped.
+   - "change_running": an addition or correction to work listed as running or paused; refers_to is its R number.
+   - "stop_running": he wants that work stopped; refers_to is its R number.
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
    - "information": he tells you something to keep in mind; nothing to do.
    - "nothing": only a message that expects no words back: thanks, a reaction, an acknowledgement, banter that
@@ -152,6 +152,8 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
              and where their things are, what to do, the defaults chosen. At most 3 sentences.>",
  "reply": "<for answer, information or nothing: the words to send him, short and plain, 'you' for him, no emojis, no
            em dashes. Empty otherwise.>",
+ "separate": <for work on a task T.. whose own work is running or waiting for him: true only when this is another
+              piece of work, to be done beside it; leave out when it adds to, corrects or feeds that work>,
  "assumed": "<one short line to him naming a choice you made that he might want otherwise (which ones, how
              many, which version); leave out when nothing was really chosen for him>",
  "ack": "<for work: a short first-person line, under 12 words, saying what is being done, sent only if it takes a
@@ -509,6 +511,40 @@ def clean_name(name: Any, body: str, record: Any) -> str:
     return "" if wording.is_question_title(n) else n[:90]
 
 
+def _held_command(session: Any, rid: Any) -> bool:
+    """Whether what waits for his yes is a command on his Mac: words about the work go to the work, never into it."""
+    from . import hosttools
+    try:
+        req = session.m.store.get_request(int(rid))
+        return ((req.status or {}).get("deferred") or {}).get("name") == hosttools.MAC_SHELL_TOOL
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _live_work_named(session: Any, record: Any, ref: Any) -> Optional[int]:
+    """The request at work (running, or paused until he answers) that a reference means: the run itself, its card, its
+    task, or a message sent or received about it. None when nothing it names is still at work."""
+    rid = _ref(ref, "R")
+    if rid is not None and rid in {r["request_id"] for r in record.running}:
+        return rid
+    task = _ref(ref, "T")
+    if task is None:
+        name = str(ref or "").strip().upper().replace("#", "")
+        rid = _ref(ref, "Q") or rid or next((i.request_id for i in [*record.here, *record.background]
+                                             if name and i.ref.upper() == name and i.request_id), None)
+        if rid is None:
+            return None
+    try:
+        m = session.m
+        if task is None:
+            task = m.store.task_id_for_request(int(rid))
+        live = m.live_work_of(int(task), session._owners_request) if task else None
+    except Exception:  # noqa: BLE001 - unreadable: it names nothing, and the message goes the ordinary way
+        logger.warning("[understand] the work %r names could not be read", ref, exc_info=True)
+        return None
+    return int(live.id) if live is not None else None
+
+
 def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
     """Checks the decision against what code allows. A refusal sends the message to the chain."""
     from . import ownernamed, workscope
@@ -542,19 +578,21 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
         if not str(d.get("name") or "").strip():
             d["name"] = "Comment on the proof"
     # The same intent named by the other kind of ref: an "answer" to running work is a change to it, and a change
-    # aimed at an open question is its answer.
+    # aimed at an open question is its answer. One request may be named by either number (R as work, Q as its question).
+    open_ids = {a["request_id"] for a in record.open_asks}
     if wants == "answer_open_ask" and _ref(ref, "R") in {r["request_id"] for r in record.running}:
         wants = d["wants"] = "change_running"
-    elif wants == "change_running" and _ref(ref, "Q") in {a["request_id"] for a in record.open_asks}:
+    elif wants == "change_running" and (_ref(ref, "Q") or _ref(ref, "R")) in open_ids \
+            and not _held_command(session, _ref(ref, "Q") or _ref(ref, "R")):
         wants = d["wants"] = "answer_open_ask"
     if wants == "answer_open_ask":
-        rid = _ref(ref, "Q")
-        if rid is None or rid not in {a["request_id"] for a in record.open_asks}:
+        rid = _ref(ref, "Q") or _ref(ref, "R")
+        if rid is None or rid not in open_ids:
             return Verdict(False, f"names no open ask ({ref!r})")
         v.target = rid
     if wants in ("change_running", "stop_running"):
-        rid = _ref(ref, "R")
-        if rid is None or rid not in {r["request_id"] for r in record.running}:
+        rid = _live_work_named(session, record, ref)
+        if rid is None:
             return Verdict(False, f"names no running request ({ref!r})")
         v.target = rid
     named = set(ownernamed.named_scopes(body)) if body else set()
@@ -804,12 +842,47 @@ def _prior(session: Any) -> List[Dict[str, Any]]:
     return session.owner_context() + history[:-1]
 
 
+async def _join_live_work(session: Any, body: str, verdict: Verdict, task_ref: int, req: Any = None) -> str:
+    """His message about a task whose own work is under way, or paused on a card or question, goes into that work, in
+    whatever chat it was started: a second run beside it would do the same job twice and leave him two to stop
+    (2026-12-23). "" when there is none, or it can no longer take the message: a run is then started as before."""
+    from . import ownernamed, wording
+    m = session.m
+    try:
+        req = req or m.live_work_of(task_ref, session._owners_request)
+        if req is None:
+            return ""
+        reads = [s for s in verdict.reads if s not in (req.scopes or [])]
+        if reads:
+            ownernamed.add_to_run(m.store, req, reads)
+            req = m.store.get_request(req.id) or req
+        if req.state == "pending":
+            if not m.join_paused_run(req, wording.steer_note(session._sender_name() or _owner(), body)):
+                return ""
+            task = m.store.get_task(int(task_ref))
+            if task:
+                session._ensure_inbound_on_task(task, body)
+            m.store.claim_run_message(session.inbound_id, req.id)
+            await session.send_to_sender(wording.STEER_ACK, role="ack")
+        elif not await session._steer_into_run(req, body, body, by_owner=True):
+            return ""
+    except Exception:  # noqa: BLE001 - it could not be handed over: its own run, as before
+        logger.warning("[understand] his message could not join the work on T%s", task_ref, exc_info=True)
+        return ""
+    session._understand_acted = True
+    return f"added to R{req.id} (T{task_ref})"
+
+
 async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, record: Any, *,
                       task_ref: Optional[int] = None) -> str:
     from . import graphmem, sentcontext
     from .router import RouterOutput
     m = session.m
     d = call.decision or {}
+    if task_ref and not verdict.ask and d.get("separate") is not True:
+        joined = await _join_live_work(session, body, verdict, task_ref)
+        if joined:
+            return joined
     out = RouterOutput(task=f"T{task_ref}" if task_ref else "new", task_title=verdict.name)
     task = m.resolve_task(session, out, message=body)
     session._ensure_inbound_on_task(task, body)
@@ -933,9 +1006,12 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             return ""
         if wants == "stop_running":
             session._understand_acted = True
-            line = await m.stop_request(req)
+            line = await m.stop_work(req)
             await session.send_to_sender(line, role="answer")
             return f"stopped R{req.id}"
+        task = m.store.task_id_for_request(req.id)
+        if task and (req.state == "pending" or req.chat_id != session.chat_id):
+            return await _join_live_work(session, body, verdict, int(task), req)     # paused, or asked for elsewhere
         reads = [s for s in verdict.reads if s not in (req.scopes or [])]
         if reads:
             ownernamed.add_to_run(m.store, req, reads)
@@ -956,6 +1032,8 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
     t = _ref(ref, "T")
     if t is not None and any(x["id"] == t for x in record.tasks):
         task_ref = t
+    elif wants == "work" and (live := _live_work_named(session, record, ref)) is not None:
+        task_ref = m.store.task_id_for_request(live)        # asked for in another chat, and still at work
     if wants == "feedback":
         kept = await _proof_feedback(session, body, ref, record)
         if kept == "delivered":

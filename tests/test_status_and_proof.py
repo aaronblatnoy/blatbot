@@ -253,7 +253,7 @@ def test_status_stop_controls_work_independently(tmp_path, monkeypatch):
     edit = AsyncMock()
     monkeypatch.setattr(telegram, 'edit_message', edit)
     stopped = []
-    async def stop(req):
+    async def stop(req, *, by="robin"):
         stopped.append(req.id)
         manager.store.cancel_request(req.id)
     monkeypatch.setattr(manager, 'stop_request', stop)

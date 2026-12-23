@@ -608,6 +608,14 @@ def stopped_line(request_id: int, sent: List[str]) -> str:
     return f"Stopped. Nothing had been sent."
 
 
+def stopped_work_line(title: str, sent: List[str]) -> str:
+    """The one line for a stop: what was stopped, and what had already gone to someone else."""
+    name = re.sub(r"^(@\w+[\s,:]+)+", "", " ".join(str(title or "").split())).strip(" .")    # not the handle he called it by
+    head = f"Stopped: {name[:1].lower() + name[1:] if name[1:2].islower() else name}." if name else "Stopped."
+    sent = _sent_names(sent)
+    return f"{head} Already sent before the stop: {'; '.join(sent)}." if sent else f"{head} Nothing had been sent."
+
+
 def ask_stop_line(request_id: int) -> str:
     return "Stop this work?"
 

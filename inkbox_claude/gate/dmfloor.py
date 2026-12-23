@@ -471,6 +471,11 @@ async def after_held_call(manager: Any, rid: int) -> str:
         return ""
 
 
+def told(rid: int) -> None:
+    """A request whose end is being told right now by another line (a stop's own): the floor adds nothing."""
+    _answered.add(int(rid))
+
+
 def _ended_kind(req: Any) -> str:
     status = req.status or {}
     if req.state == "rejected":

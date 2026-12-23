@@ -187,6 +187,8 @@ class Record:
             out.append("=== WORK RUNNING OR QUEUED FOR HIM ===")
             for r in self.running:
                 line = f"{r['ref']} · {r['name']} · {r['state']} · started {_ago(self.now, r['started'])}"
+                if r.get("where"):
+                    line += f" · asked for in {r['where']}"
                 if r.get("task"):
                     line += f" · task {r['task']}"
                 if r.get("step"):
@@ -195,7 +197,7 @@ class Record:
         if self.tasks:
             out.append("=== HIS TASKS TOUCHED LATELY (newest first) ===")
             out += [f"T{t['id']} · {t['title']} · {t['state']} · last touched {_ago(self.now, t['updated'])}"
-                    for t in self.tasks]
+                    + (f" · {t['work']}" if t.get("work") else "") for t in self.tasks]
         if self.inbox:
             out.append("=== ALSO IN HIS EVENT INBOX, NOT HANDLED YET ===")
             out += [f"E{e['id']} · {e['kind']} · {_ago(self.now, e['at'])} · {e['text']}" for e in self.inbox]
@@ -623,7 +625,7 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
     _open_asks(rec, store, chats, here_targets, open_rids)
     rec.requests = request_states(session, [i.request_id for i in rec.here if i.request_id]
                                   + [a["request_id"] for a in rec.open_asks])
-    _running(rec, store, chats)
+    _running(rec, store, chats, session)
     _tasks(rec, store, str(session.record_id))
     _inbox(rec, store, str(session.record_id), (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids") or [])
     return rec
@@ -686,11 +688,28 @@ def _open_asks(rec: Record, store: Any, chats: List[str], here_targets: set, ope
             "task": _task_label(store, req.id), "card_here": req.id in open_rids})
 
 
-def _running(rec: Record, store: Any, chats: List[str]) -> None:
+def _running(rec: Record, store: Any, chats: List[str], session: Any = None) -> None:
+    """What runs for him. In his direct chat that is his own work from every chat, with what is paused part-way on a
+    card elsewhere: he asks in a group, and says "stop" or "use the other one" here (2026-12-23)."""
     from . import ownertext, wording
     try:
-        rows = [r for state in ("running", "approved") for r in store.requests_in_state(state)
-                if r.chat_id in chats and not r.schedule_id and not (r.status or {}).get("feed_source")]
+        everywhere = session is not None and not session.in_group()
+    except Exception:  # noqa: BLE001 - unknown is a group: only its own work is shown
+        everywhere = False
+    asked = {a["request_id"] for a in rec.open_asks}
+
+    def listed(r: Any) -> bool:
+        status = r.status or {}
+        if r.schedule_id or status.get("feed_source"):
+            return False
+        if r.chat_id in chats:
+            return r.state != "pending"                 # paused here: its card is listed among the open ones
+        if not everywhere or not session._owners_request(r):
+            return False
+        return r.state != "pending" or (r.id not in asked and bool((status.get("deferred") or {}).get("session_id"))
+                                        and rec.now - float(r.updated_at or 0) <= WINDOW_S)
+    try:
+        rows = [r for state in ("running", "approved", "pending") for r in store.requests_in_state(state) if listed(r)]
     except Exception:  # noqa: BLE001
         logger.exception("[record] running work could not be read")
         return
@@ -703,9 +722,18 @@ def _running(rec: Record, store: Any, chats: List[str]) -> None:
             step = ""
         rec.running.append({"ref": f"R{req.id}", "request_id": req.id,
                             "name": ownertext.one_line(req.summary or "", 120),
-                            "state": "running" if req.state == "running" else "queued to run",
+                            "state": {"running": "running", "pending": "paused until he answers its card"}.get(
+                                req.state, "queued to run"),
+                            "where": "" if req.chat_id in chats else (_group_title(store, req.chat_id) or "another chat"),
                             "started": float(req.created_at or 0), "task": _task_label(store, req.id),
                             "step": ownertext.one_line(str(step), 160), "scopes": list(req.scopes or [])})
+
+
+def _group_title(store: Any, chat_id: str) -> str:
+    try:
+        return str(store.group_title(chat_id) or "")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _tasks(rec: Record, store: Any, record_id: str) -> None:
@@ -722,7 +750,19 @@ def _tasks(rec: Record, store: Any, record_id: str) -> None:
             t = None
         if t:
             rec.tasks.append({"id": int(t["id"]), "title": ownertext.one_line(t.get("title") or "", 120),
-                              "state": str(t.get("state") or ""), "updated": float(t.get("updated_at") or 0)})
+                              "state": str(t.get("state") or ""), "updated": float(t.get("updated_at") or 0),
+                              "work": _work_under_way(store, int(t["id"]))})
+
+
+def _work_under_way(store: Any, tid: int) -> str:
+    """Whether this task's own work is running now, or paused until he answers, in whatever chat it was started."""
+    try:
+        states = {("running" if r.state in ("running", "approved") else "waiting") for r in store.requests_for_task(tid)
+                  if not r.schedule_id and (r.state in ("running", "approved")
+                                            or (r.state == "pending" and (r.status or {}).get("deferred")))}
+    except Exception:  # noqa: BLE001
+        return ""
+    return "its work is running now" if "running" in states else "its work waits for his answer" if states else ""
 
 
 def _inbox(rec: Record, store: Any, lane: str, exclude: List[Any]) -> None:
