@@ -119,6 +119,8 @@ SYSTEM = (
     "rules call tell. Say in why, in one short line, what he should know.\n"
     "- nothing: record it, tell nobody (newsletters, receipts, automated notices, banter, anything not his); "
     "what the rules call skip.\n"
+    "An email whose facts carry body was written to him by someone he knows, and body is the whole of it: read all of "
+    "it, not only says (its opening), because what it asks is often further down; attachments names its files.\n"
     "direct_ask: true when a person asks HIM for something in it (work, an answer, a file, a decision). A direct "
     "ask is never nothing and never only info: it is a card. In a chat only work handed to him counts (the "
     "owner answers his own texts).\n"
@@ -829,6 +831,8 @@ def offer_of(source: str, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "covers": [d["ref"]]})
             if d.get("direct"):
                 one["direct"] = True
+            if d["facts"].get("written_to_him"):
+                one["written_to_him"] = True
             return suggestions.fit_offer(source, d["item"], d["facts"], one)
         except ValueError as exc:
             logger.info("[arrive] %s: its offer broke the structure (%s)", d["ref"], exc)
@@ -860,9 +864,10 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float, lim
                 dropped.append((c, f"its family is not wanted ({unwanted['family']})"))
                 continue
             waved = v.get("waved_off") or (d.get("work_first") or {}).get("waved_off")
-            if waved:
+            if waved and not (d.get("facts") or {}).get("written_to_him"):
                 # A kind he waved off (prepare.avoided) decides whether a card goes at all; a direct ask always gets
-                # one, prepared as if nothing had been waved off.
+                # one, prepared as if nothing had been waved off; so does an email a person he knows wrote to him
+                # (what he did with other drafts from that mailbox says nothing about this one).
                 dropped.append((c, str(waved)))
                 continue
         if c["offer"] is None:

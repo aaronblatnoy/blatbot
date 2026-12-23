@@ -1192,7 +1192,8 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
     him for something directly, any deadline in it, the triage's reading of it when there is one, whether the
     sender is in his own organization (same_organization; an item that carries direct: true, a watched source whose
     every item is his, always asks him directly), and, when it was looked up (memory_counts), how many
-    facts the memory graph holds on the sender (memory_facts; absent means not known either way)."""
+    facts the memory graph holds on the sender (memory_facts; absent means not known either way). An email a person he
+    knows wrote to him (`written_to_him`) also carries its whole `body` and the names of its `attachments`."""
     from . import prepare
     known = known_as(store, item)
     subject = ownertext.one_line(ownertext.scrub(str(item.get("subject") or item.get("title") or "")), 200)
@@ -1257,6 +1258,11 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
     if mail.get("subject"):
         subject = mail.pop("subject")
     sender = mail.pop("from") if "from" in mail else (known.get("name") or prepare.item_who(item, source))
+    letter: Dict[str, Any] = {}
+    if written_to_him(store, source, item, content, known, memory_facts, f"{subject} {says}"):
+        # The whole of it, for the one decision (gate/arrive.py): what it asks may be further down than its opening.
+        letter = {"written_to_him": True, "body": getattr(content, "whole", ""),
+                  **({"attachments": list(content.files)} if getattr(content, "files", None) else {})}
     return {"key": ref, "source": source, "from": sender,
             "who_they_are": known.get("note") or known.get("role") or "",
             "when": when, "subject": subject, "says": says,
@@ -1264,7 +1270,7 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
                         else due.group(0) if due else str(item.get("due") or "")),
             "reading": reading, "same_organization": same_organization(source, item), **meeting,
             **({"from_address": str(item["from_address"])} if item.get("from_address") else {}),
-            **({"memory_facts": int(memory_facts)} if memory_facts is not None else {}), **mail}
+            **({"memory_facts": int(memory_facts)} if memory_facts is not None else {}), **letter, **mail}
 
 
 def deal_mail_facts(store: Any, source: str, item: Dict[str, Any]) -> Dict[str, Any]:
@@ -1362,6 +1368,75 @@ _HEADER_LINE = re.compile(r"^\s*(?:message id|id|thread id|subject|from|to|cc|bc
                           r"snippet|attachments?|content type)\s*:", re.I)
 
 
+class MailText(str):
+    """A mail read's opening words (the string itself), with the rest of what the read gave: `whole` (its own words,
+    whole, quoted lines dropped), `to` (the addresses on its To line; None when the read showed none) and `files` (the
+    names of what is attached)."""
+    whole: str = ""
+    to: Optional[List[str]] = None
+    files: List[str] = []
+
+
+BODY_MAX = 12000                # characters of an email's own words the decision reads when it was written to him
+_TO_LINE = re.compile(r"^To:[ \t]*(.+(?:\n[ \t]+.+)*)", re.M | re.I)
+_FILES_HEAD = re.compile(r"(?im)^[\s\-=]*attachments?[\s\-=]*:?[\s\-=]*$")
+_FILE_LINE = re.compile(r"^\s*\d+\.\s+(.+?)\s*(?:\([^()]*\))?\s*$", re.M)
+
+
+def mail_text(raw: Any) -> MailText:
+    """One mail read's answer as MailText. An answer in any other form gives its opening words alone."""
+    out = MailText(body_opening(raw))
+    text = str(raw or "")
+    m = re.search(r"(?im)^[\s\-=]*(?:body|content|message body)[\s\-=]*:?[\s\-=]*$", text)
+    if not m:
+        return out
+    head, body = text[:m.start()], text[m.end():]
+    to = _TO_LINE.search(head)
+    if to:
+        from email.utils import getaddresses
+        out.to = [a.strip().lower() for _, a in getaddresses([to.group(1)]) if "@" in a]
+    files = _FILES_HEAD.search(body)
+    if files:
+        out.files = [ownertext.one_line(ownertext.scrub(n), 120) for n in _FILE_LINE.findall(body[files.end():])][:20]
+        body = body[:files.start()]
+    lines = [ln.rstrip() for ln in body.splitlines() if not ln.lstrip().startswith(">")]
+    out.whole = re.sub(r"\n{3,}", "\n\n", ownertext.scrub("\n".join(lines))).strip()[:BODY_MAX]
+    return out
+
+
+_CALENDAR_NOTICE = re.compile(r"^\s*(?:(?:updated|cancell?ed)\s+)?(?:invitation|event)(?:\s+from [^:]*)?\s*:|"
+                              r"^\s*(?:accepted|declined|tentative(?:ly accepted)?)\s*:", re.I)
+
+
+def _an_organization(name: str, addr: str) -> bool:
+    """Whether a sender's name is its own domain's name, by a word or by its initials ("Acme Web Services" at
+    acme.example or aws.example): a company, not a person."""
+    domain = addr.rpartition("@")[2].lower()
+    words = re.findall(r"[a-z]+", str(name or "").lower())
+    return any(len(w) >= 4 and w in domain for w in words) or (
+        len(words) >= 3 and "".join(w[0] for w in words) in domain.split("."))
+
+
+def written_to_him(store: Any, source: str, item: Dict[str, Any], content: Any, known: Dict[str, str],
+                   memory_facts: Optional[int], text: str) -> bool:
+    """Whether an email was written to him by a person he knows: one of his own addresses is on its To line (a copy is
+    not enough), its sender is on his people records, or is a person the memory graph knows well (it knows companies too), and it
+    is no automatic sender, list, notice or calendar notice. Code only."""
+    from . import arrive, originals, peopleindex, prepare
+    to = getattr(content, "to", None)
+    if source not in prepare.MAIL_SOURCES or not to or not set(to) & originals.owner_addresses(store):
+        return False
+    addr = _sender_address(item)
+    if not addr or peopleindex.is_automated_email(addr) or arrive._automated_sender(addr):
+        return False
+    if not known and (memory_facts is None or int(memory_facts) < arrive._known_facts()
+                      or _an_organization(prepare.item_who(item, source), addr)):
+        return False
+    if _CALENDAR_NOTICE.search(str(item.get("subject") or item.get("title") or "")):
+        return False
+    return not reads_as_mass(text, known=True) and not _BULK_WORDS.search(getattr(content, "whole", ""))
+
+
 def body_opening(raw: Any) -> str:
     """The opening words of a message body from a mail read's answer: headers and quoted lines dropped."""
     text = str(raw or "")
@@ -1401,7 +1476,7 @@ async def read_content(source: str, item: Dict[str, Any]) -> str:
     if not account:
         return ""
     raw = await feeds.call(tool, {"message_ids": [mid], "user_google_email": account, "format": "full"})
-    return body_opening(raw)
+    return mail_text(raw)
 
 
 # -- the model call -------------------------------------------------------------
@@ -1677,7 +1752,7 @@ def screen(store: Any, items: List[Dict[str, Any]], blocks: Dict[str, List[str]]
             dropped.append((item, "would speak in a group chat"))
         elif direct:
             kept.append(item)
-        elif kind in avoid:
+        elif kind in avoid and not item.get("written_to_him"):
             dropped.append((item, f"{_OWNER_FIRST} has not wanted {kind} suggestions lately"))
         elif kind == "retry" and not (cited & allowed_ids):
             dropped.append((item, "a retry of a request that is not a checked retry candidate"))

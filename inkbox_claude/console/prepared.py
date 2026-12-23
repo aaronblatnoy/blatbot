@@ -186,7 +186,9 @@ def feed_rows(store: Any, manager: Any) -> List[Dict[str, Any]]:
 
 
 def downgrades(store: Any) -> List[Dict[str, Any]]:
-    """Pairs learning has stopped preparing: three or more unwanted, none taken, in 30 days."""
+    """Pairs learning has stopped preparing (prepare.avoided, the one rule), with what became of them in 30 days."""
+    from ..gate import prepare
+    muted = prepare.avoided(store)
     rows = suggestions._rows(
         store, "SELECT source,kind,outcome,COUNT(*) AS n FROM prepared_actions WHERE decided_at>? "
         "AND outcome IN ('taken','declined','lapsed') GROUP BY source,kind,outcome", (time.time() - 30 * 86400,))
@@ -195,8 +197,7 @@ def downgrades(store: Any) -> List[Dict[str, Any]]:
         pairs.setdefault((r["source"], r["kind"]), {})[r["outcome"]] = int(r["n"])
     out = []
     for (source, kind), counts in sorted(pairs.items()):
-        unwanted = counts.get("declined", 0) + counts.get("lapsed", 0)
-        if not counts.get("taken") and unwanted >= 3:
+        if (source, kind) in muted:
             meta = SOURCES.get(source, {"title": source, "logo": ""})
             out.append({"source": source, "source_title": meta["title"], "source_logo": meta["logo"],
                         "kind": kind, "declined": counts.get("declined", 0), "lapsed": counts.get("lapsed", 0)})
