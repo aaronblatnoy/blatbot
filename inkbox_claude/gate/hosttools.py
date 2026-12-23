@@ -1521,12 +1521,15 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
                 args or {}, manager, request, from_owner=code_owner)}]}
         tools.append(_change_code)
     if workactions.START_AGENT in offered_work:
-        @tool("start_agent", workactions.START_AGENT_DESCRIPTION, workactions.START_AGENT_SCHEMA)
+        own_launch = workactions.own_launch(request, manager, code_owner)
+
+        @tool("start_agent", workactions.START_OWN_AGENT_DESCRIPTION if own_launch else
+              workactions.START_AGENT_DESCRIPTION, workactions.START_AGENT_SCHEMA)
         async def _start_agent(args: Dict[str, Any]) -> Dict[str, Any]:
-            # The manager alone performs an exact confirmed call. SDK invocation is
-            # never itself evidence of owner confirmation, including resumed calls.
-            return {"content": [{"type": "text", "text": await workactions.unconfirmed_agent(
-                args, manager, request)}]}
+            # Starts only for the owner's own ask. For any other request the manager alone performs an exact
+            # confirmed call: SDK invocation is never itself evidence of owner confirmation, resumed calls included.
+            return {"content": [{"type": "text", "text": await workactions.start_agent(
+                args or {}, manager, request, from_owner=code_owner)}]}
         tools.append(_start_agent)
     from . import ccsessions
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for the other instance

@@ -49,6 +49,7 @@ from . import draftcopy
 from . import sendpress
 from . import closingline
 from . import ignoretask
+from . import workactions
 
 # What a run paused on a mail draft call is told when the gateway made that draft at once
 # (GateSessionManager._hold_mail): done, so it never makes a second one.
@@ -6958,6 +6959,9 @@ class GateSessionManager:
             bypass_dedupe=True)     # its words are the proposal's own, which is not this request
         if not created:
             return ""
+        if workactions.came_from_proactive(fresh):
+            self.store.set_state(new.id, new.state, status={workactions.FROM_PROACTIVE: True})
+            new = self.store.get_request(new.id) or new
         self._prepare_run_session(new, self.get(fresh.chat_id))
         asyncio.create_task(self.execute(new))
         return f"follow-up #{new.id}"
@@ -6991,6 +6995,17 @@ class GateSessionManager:
                 self.store.set_thread(w.chat_id, "idle")
         except Exception:  # noqa: BLE001 - the run's own answer is out either way
             logger.exception("[gate] closing the ask #%s answered failed", req.id)
+
+    def _reopen_unasked(self, req: Request) -> Request:
+        """A held call that was left waiting with no message of its own held: nothing ever asked him about it, and
+        "waiting" takes no answer, so no surface could release it (2026-12-23, an agent start). It is pending, which
+        is what it always was: his answer now decides that one stored call."""
+        status = req.status or {}
+        if req.state == "waiting" and (status.get("confirm") or {}).get("tool") and not status.get("held_sends"):
+            self.store.set_state(req.id, "pending")
+            logger.warning("[gate] #%s waited on a held call nobody was asked about; open for his answer", req.id)
+            return self.store.get_request(req.id) or req
+        return req
 
     def already_text(self, req: Request) -> str:
         """What an answer to an ask that is no longer open says: the state it is in, the
@@ -7605,6 +7620,7 @@ class GateSessionManager:
             line = await self.stop_request(req, by=actor)
             await self.send_to_approver(line)
             return {"ok": True, "state": "rejected", "error": ""}
+        req = self._reopen_unasked(req)
         if req.state not in ("pending",):
             # Someone already answered this one. Say so rather than acting again.
             return {"ok": False, "error": self.already_text(req), "state": req.state}
@@ -9361,6 +9377,9 @@ class GateSessionManager:
                 kept["prepare"] = {k: p[k] for k in ("item", "task", "kind") if k in p}
             self.store.set_state(new_req.id, new_req.state, status=kept)
             new_req = self.store.get_request(new_req.id)
+        elif workactions.came_from_proactive(req):
+            self.store.set_state(new_req.id, new_req.state, status={workactions.FROM_PROACTIVE: True})
+            new_req = self.store.get_request(new_req.id)
         return new_req
 
     @results.recorded
@@ -9888,7 +9907,7 @@ class GateSessionManager:
                 return await self.execute(fresh, notify=notify,
                                           continuation=next_prompt,
                                           resume_session=saved_session)
-        if status.get("outcome") == "held" and not req.schedule_id:
+        if status.get("outcome") == "held" and not status.get("confirm") and not req.schedule_id:
             # The run's message to someone else is held for the owner's yes and he has been
             # shown it with its own "#id yes / no". That prompt is the only thing he gets:
             # the run is not a failure, it waits, and his yes sends it and finishes it.
