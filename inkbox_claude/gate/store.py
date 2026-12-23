@@ -712,7 +712,9 @@ ROUTE_KEPT_KEYS = ("owner_chat",)
 # The waiting ask a request answers again (manager.close_waiting_it_answered reads it when its run ends): kept the
 # same way, so the run's own status at the end never drops it.
 SETTLES_KEPT_KEYS = ("settles_waiting",)
-KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS
+# The arriving item an offer on the held card is about (limithold.HELD_FROM): the card names it after it was run too.
+HELD_KEPT_KEYS = ("held_from",)
+KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS + HELD_KEPT_KEYS
 
 
 class TaskRequired(RuntimeError):

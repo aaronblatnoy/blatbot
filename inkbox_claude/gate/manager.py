@@ -3822,6 +3822,12 @@ class GateSession:
         logger.warning("[gate %s] rewrite still not grounded (p=%.2f); refusing to pass it off",
                        self.chat_id, p2)
         _log_answer_path(request_id, "refused", started)
+        from . import limithold
+        limited = limithold.limited(self.m)
+        if limited:
+            held, line = await self._hold_refused_fallback(request_id)
+            if held:
+                return line
         if approver:
             # For the verified owner: hand over what the run actually produced, and say
             # plainly that it did not answer the question.
@@ -3830,8 +3836,8 @@ class GateSession:
                 return body
             # Too long to hand over raw, and dumping tool output is not an answer either.
             return ("I could not put an answer together from what came back, and I am not going to "
-                    "guess at one. The full result is on the task. Tell me to try again and I will "
-                    "run it fresh.")
+                    "guess at one. The full result is on the task."
+                    + ("" if limited else " Tell me to try again and I will run it fresh."))
         if self._is_owner_person():
             # Looks like the owner (his number, or a contact record that resolves to him)
             # but not verified -- is_approver() stays False and no scope or power widens.
@@ -3843,6 +3849,28 @@ class GateSession:
         # note this call was given, in full, on his own thread).
         return (f"I do not have an answer ready for that right now. I have let {_OWNER_FIRST} "
                 "know, and he will follow up if there is more to share.")
+
+    async def _hold_refused_fallback(self, request_id: Optional[int]) -> Tuple[bool, Optional[str]]:
+        """The fallback caller stood in while the usage limit is in force and its answer did not hold: the request is
+        held for the limit like any other (gate/limithold.py). (held, what a live call hears). In his own chat he
+        reads the hold line unless the window's one notice went out since he asked; nobody else is told anything."""
+        from . import limithold
+        req = self.m.store.get_request(int(request_id)) if request_id else None
+        status = dict((req.status if req is not None else None) or {})
+        if req is None or not status.get("quota_fallback"):
+            return False, None
+        told = await limithold.hold(self.m, req, {**status, limithold.FALLBACK_REFUSED: True}, self)
+        if told is None:
+            return False, None          # it wrote something, or is no ordinary request: never run again
+        line = told or limithold.notice_line((self.m.executor.quota_state() or {}).get("reset_time"))
+        if self.mode == "voice":
+            return True, line
+        asked = min(float((self.reply_meta or {}).get("_inbox_arrived_at") or req.created_at), float(req.created_at))
+        if (not told and self.is_approver() and not self.in_group()
+                and float(getattr(self.m, "_limit_told_at", 0) or 0) < asked):
+            # Not recorded as the answer: his question is still open, and its answer comes when the limit lifts.
+            await self.send_to_sender(line, role=f"held:{req.id}")
+        return True, None
 
     async def handle_followup(self, body: str, inbound_id: Optional[int] = None,
                               request_id: Optional[int] = None) -> bool:
@@ -3967,7 +3995,14 @@ class GateSession:
                 logger.warning("[gate %s] inbound #%s already answered; result of a request not delivered again",
                                self.chat_id, self.inbound_id)
                 return True
-            return await self._route_and_act("", system_note=note)
+            sent = await self._route_and_act("", system_note=note)
+            if not sent:
+                from . import limithold
+                rid = _request_id_from_note(note)
+                req = self.m.store.get_request(rid) if rid else None
+                if req is not None and limithold.is_held(req):
+                    return True         # its answer did not hold and it waits for the limit: nothing more to deliver
+            return sent
 
 
 ACK_MAX_WORDS = 20
@@ -4215,6 +4250,8 @@ class GateSessionManager:
         # one of those calls still checks is_commander itself before doing anything.
         self.executor = Executor(mcp_server=mcp_server, cwd=exec_cwd, model=cfg.claude_model or "opus",
                                  protected=protected, manager=self)
+        from . import limithold
+        limithold.bind(self)        # the direct model calls report the usage limit here
         # GATE_EXECUTOR=jev runs requests through the typed-judgment agent
         # (Jev picks tools, code fills arguments, DeepSeek writes prose only when
         # needed); Claude Code stays as the fallback unless GATE_EXECUTOR_FALLBACK=none.
@@ -8968,7 +9005,9 @@ class GateSessionManager:
     async def _run_quota_fallback(self, req: Request, context: str,
                                   quota_status: Dict[str, Any]) -> Dict[str, Any]:
         """Use the always-constructed Jev caller while Claude Code is cooling down."""
-        if os.getenv("TYPESAFE_API_KEY") and getattr(self, "caller", None) is not None:
+        if (os.getenv("TYPESAFE_API_KEY") and getattr(self, "caller", None) is not None
+                and not (req.status or {}).get("fallback_refused")):
+            # (A request whose fallback answer was already refused waits for Claude: gate/limithold.py.)
             try:
                 status = await self.caller.run(req, context=context)
                 if status.get("ok") or status.get("tool_calls"):
@@ -9659,6 +9698,12 @@ class GateSessionManager:
         held_agent = ((fresh_work.status if fresh_work else {}) or {}).get("confirm") or {}
         if held_agent.get("tool") == "mcp__host__start_agent":
             status = {**(fresh_work.status or {}), **status, "confirm": held_agent}
+        from . import limithold
+        if (status.get("quota_fallback") and status.get("ok")) or (
+                status.get("quota_error") and not limithold.eligible(req, status)):
+            # The run met the limit and nothing below holds it: the owner still gets the window's one line.
+            await limithold.tell(self, {"reset_time": (self.executor.quota_state() or {}).get("reset_time")
+                                        if hasattr(self.executor, "quota_state") else None})
         if "prepare" in (req.status or {}):
             from . import prepare
             await prepare.finish(self, req, status)
@@ -9744,17 +9789,20 @@ class GateSessionManager:
         if schedule_revision is not None:
             status["schedule_revision"] = schedule_revision
             status["usage_retry"] = usage_retry
-        if ok and not status.get("quota_error"):
+        if ok and not status.get("quota_error") and not status.get("quota_fallback") and status.get("engine") != "jev":
+            # (Only an answer from Claude says so: one from the fallback caller cleared the limit it stood in for.)
             # A run succeeded: the usage limit is over, and what it held goes now, oldest first.
             note = getattr(self.executor, "note_success", None)
             if callable(note) and getattr(self.executor, "_quota_until", None) is not None:
                 note()
-            from . import limithold
-            if limithold.held_requests(self.store):
+            if limithold.anything_waiting(self.store):
                 asyncio.create_task(limithold.kick(self))
-        elif not ok and (status.get("quota_error") or wording.is_usage_limit_failure(status)):
-            # A request that fails on the usage limit is held, not failed and not dropped (gate/limithold.py).
-            from . import limithold
+        elif not ok and (status.get("quota_error") or status.get("quota_fallback")
+                         or wording.is_usage_limit_failure(status)):
+            # A request that fails on the usage limit is held, not failed and not dropped (gate/limithold.py); so is
+            # one whose fallback caller could not finish it.
+            if status.get("quota_fallback"):
+                status[limithold.FALLBACK_REFUSED] = True
             held_line = await limithold.hold(self, req, status, session)
             if held_line is not None:
                 return "" if notify else held_line
@@ -10116,8 +10164,10 @@ class GateSessionManager:
             logger.info("[arrive] a %s event without facts (written before events carried them); built on pickup",
                         meta.get("source"))
             given = None
+        held = {"held_since": float(meta["held_since"])} if meta.get("held_since") else {}
         await arrive.handle(self, str(meta["source"]), list(meta.get("items") or []),
-                            origin=meta.get("origin") or {"kind": "feed", "source": str(meta["source"])}, facts=given)
+                            origin=meta.get("origin") or {"kind": "feed", "source": str(meta["source"])}, facts=given,
+                            **held)
 
     async def handle_timer_event(self, event: Dict[str, Any]) -> Optional[str]:
         """Returns "open" when the event's work stays open for someone outside Blatbot (a proof review)."""

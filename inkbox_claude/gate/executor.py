@@ -194,8 +194,9 @@ async def vision_answer(paths: List[str], *, question: str, context: str = "", m
     options = ClaudeAgentOptions(model=model, system_prompt=VISION_SYSTEM, allowed_tools=[], tools=[],
                                  max_turns=1, setting_sources=[], strict_mcp_config=True,
                                  max_buffer_size=64 * 1024 * 1024)
+    from .limithold import watched
     out: List[str] = []
-    async for msg in query(prompt=prompt, options=options):
+    async for msg in watched(query(prompt=prompt, options=options)):
         if isinstance(msg, AssistantMessage):
             out.extend(b.text for b in msg.content if isinstance(b, TextBlock))
     return "\n".join(out).strip()
@@ -231,6 +232,13 @@ def is_quota_error(text: str) -> bool:
     return (("hit your" in low and "limit" in low)
             or "rate limit" in low
             or "overloaded" in low)
+
+
+def is_usage_limit_error(text: str) -> bool:
+    """Whether the account itself is out of usage ("You've hit your weekly limit"), and nothing milder: a momentary
+    rate limit or an overloaded service is not this (is_quota_error counts those too, for a run)."""
+    low = str(text or "").lower()
+    return "hit your" in low and "limit" in low
 
 
 def quota_reset_time(text: str) -> Optional[str]:

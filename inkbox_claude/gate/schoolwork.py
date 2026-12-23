@@ -543,11 +543,12 @@ async def _ask(system: str, prompt: str) -> str:
     if ASK is not None:
         return await ASK(system, prompt)
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, TextBlock, query
+    from .limithold import watched
     options = ClaudeAgentOptions(model=str(settings.get("SCHOOL_MODEL") or "opus"), system_prompt=system,
                                  tools=[], allowed_tools=[], max_turns=1, setting_sources=[],
                                  strict_mcp_config=True, extra_args={"no-session-persistence": None})
     parts = []
-    async for msg in query(prompt=prompt, options=options):
+    async for msg in watched(query(prompt=prompt, options=options)):
         if isinstance(msg, AssistantMessage):
             parts.extend(block.text for block in msg.content if isinstance(block, TextBlock))
     return "\n".join(parts).strip()

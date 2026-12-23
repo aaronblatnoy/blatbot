@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, List, Optional
+import weakref
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +46,121 @@ CARD_KEY = "limit_card"          # in a request's status: it is on a card, waiti
 CARD_IDS = "limit_card_ids"      # in the card's outbox meta: the requests it lists, in order
 _CLEARED = ("hold_reason", "held_at", "held_reset", "session_id", "session_saved_at", "raw", "summary",
             "final_status", "error", "quota_probe", "quota_error", "reset_time", "blocked", "ok", CARD_KEY)
+FALLBACK_REFUSED = "fallback_refused"   # in a request's status: the fallback caller's answer did not hold; it waits for Claude
+HELD_FROM = "held_from"          # in a request's status: the arriving item it is an offer about (who, where, when, title)
+# What a finished run leaves on its request: taken off when the request goes back to waiting (hold).
+_RESULT_KEYS = ("tool_calls", "tool_results", "wrote", "partial", "steps", "engine", "jev_calls", "prose_calls", "seconds",
+                "probs", "stop", "result_line", "note", "denied", "held", "started_at", "finished_at", "cost_usd",
+                "quota_fallback", "quota_error", "reset_time")
+
+
+# -- the one place a Claude call that meets the usage limit is recognised --------------------------------------
+
+class UsageLimited(RuntimeError):
+    """A Claude call was refused because the account is out of usage. `reset`: when it lifts, as the error said."""
+
+    def __init__(self, text: str):
+        from .executor import quota_reset_time
+        super().__init__(text)
+        self.reset = quota_reset_time(text)
+
+
+_manager: Any = None            # a weak reference to the gate manager whose account these calls use
+_telling: set = set()
+
+
+def bind(manager: Any) -> None:
+    """The manager the direct model calls (which hold none) report the limit to."""
+    global _manager
+    _manager = weakref.ref(manager)
+
+
+def limited(manager: Any) -> bool:
+    """Whether the usage limit is in force now."""
+    try:
+        return (manager.executor.quota_state() or {}).get("state") == "exhausted"
+    except Exception:  # noqa: BLE001 - no state to read: nothing says it is
+        return False
+
+
+def limit_of(exc: BaseException) -> Optional[UsageLimited]:
+    """The usage limit behind a failed call, recorded (met), or None when it failed for any other reason."""
+    from .executor import is_usage_limit_error
+    if isinstance(exc, UsageLimited):
+        return exc              # recorded where it was raised (watched)
+    if not is_usage_limit_error(str(exc)):
+        return None
+    met(str(exc))
+    return UsageLimited(str(exc))
+
+
+def met(text: str) -> None:
+    """A direct call met the limit: the executor's quota state holds it, and the owner gets the window's one line."""
+    import asyncio
+    from .executor import quota_reset_time
+    manager = _manager() if _manager is not None else None
+    if manager is None:
+        return
+    reset = quota_reset_time(text)
+    try:
+        manager.executor.note_quota_hit(time.time(), reset)
+        task = asyncio.get_running_loop().create_task(tell(manager, {"reset_time": reset}))
+    except Exception as exc:  # noqa: BLE001 - the call's own failure still reaches its caller
+        logger.warning("[limit] the usage limit could not be recorded (%s)", type(exc).__name__)
+        return
+    _telling.add(task)
+    task.add_done_callback(_telling.discard)
+
+
+async def watched(messages: AsyncIterator[Any]) -> AsyncIterator[Any]:
+    """The messages of one direct Claude call, unchanged. When the call meets the usage limit it is recorded and
+    raised as UsageLimited; every other failure passes through as it was."""
+    try:
+        async for msg in messages:
+            yield msg
+    except Exception as exc:
+        hit = limit_of(exc)
+        if hit is None or hit is exc:
+            raise
+        logger.info("[limit] a Claude call met the usage limit (resets %s)", hit.reset or "at a time it did not say")
+        raise hit from exc
+
+
+async def tell(manager: Any, status: Dict[str, Any]) -> str:
+    """The window's one line to the owner (_tell_once), for a call that holds no request. Never raises."""
+    try:
+        return await _tell_once(manager, status, status.get("reset_time") or _reset_of(status))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[limit] the owner could not be told of the usage limit (%s)", type(exc).__name__)
+        return ""
+
+
+def wrote(status: Dict[str, Any]) -> bool:
+    """Whether a run made, or tried to make, any write: such a request is never held and never run again."""
+    if status.get("wrote"):
+        return True
+    from . import toolclass
+    from .jevagent import is_write_tool
+    steps = [s for s in status.get("steps") or [] if isinstance(s, dict) and s.get("tool")]
+    calls = [(str(s["tool"]), s.get("args") if isinstance(s.get("args"), dict) else {}) for s in steps] or \
+        [(str(t), {}) for t in status.get("tool_calls") or []]
+    return any(is_write_tool(tool) or not toolclass.class_of(tool, args).read for tool, args in calls)
 
 
 def eligible(req: Any, status: Dict[str, Any]) -> bool:
     """Only an ordinary request is held. A schedule's own run keeps its retry, a prepared draft keeps its
-    card, a follow-up belongs to its timer, and a run that was already answered by the fallback caller is done."""
+    card, a follow-up belongs to its timer, and a run the fallback caller answered is done, unless that answer was
+    refused (FALLBACK_REFUSED) and the caller wrote nothing."""
     st = req.status or {}
-    return not (req.schedule_id or "prepare" in st or st.get("followup_id") or status.get("quota_fallback") or status.get("timed_out"))
+    if status.get("quota_fallback") and (not status.get(FALLBACK_REFUSED) or wrote(status)):
+        return False
+    return not (req.schedule_id or "prepare" in st or st.get("followup_id") or status.get("timed_out"))
+
+
+def on_claude(req: Any) -> bool:
+    """Whether a finished request was answered by Claude: only that shows that the account answers again."""
+    st = req.status or {}
+    return not st.get("quota_fallback") and st.get("engine") != "jev"
 
 
 def is_held(req: Any) -> bool:
@@ -188,6 +297,11 @@ async def hold(manager: Any, req: Any, status: Dict[str, Any], session: Any = No
               held_reset=reset or "")
     for key in ("error", "final_status", "summary", "ok", "raw", CARD_KEY, "released_alone", "limit_run_by_owner"):
         st.pop(key, None)
+    if status.get("quota_fallback"):
+        # The fallback caller had its try: the request waits for Claude, and its next run does not ask the caller again.
+        for key in _RESULT_KEYS:
+            st.pop(key, None)
+        st[FALLBACK_REFUSED] = True
     store.set_state(req.id, "pending", status=st)
     store.set_thread(req.chat_id, "idle")
     manager.task_note(req, "request", "Held until the usage limit lifts.", state="open")
@@ -227,6 +341,7 @@ async def _tell_once(manager: Any, status: Dict[str, Any], reset: Optional[str] 
     if told == window:
         return ""
     store.set_setting(TOLD_KEY, window)
+    manager._limit_told_at = time.time()
     try:
         reset = reset or (manager.executor.quota_state() or {}).get("reset_time")
     except Exception:  # noqa: BLE001
@@ -274,13 +389,17 @@ async def release(manager: Any, *, force: bool = False) -> int:
             ran += 1
             try:
                 await manager.execute(manager.store.get_request(fresh.id) or fresh, notify=True)
-                if (manager.store.get_request(fresh.id) or fresh).state == "done":
+                after = manager.store.get_request(fresh.id) or fresh
+                if after.state == "done" and on_claude(after):
                     manager.executor.clear_quota()
             except Exception:  # noqa: BLE001
                 logger.exception("[gate] held request #%s failed to run", fresh.id)
         if not limited and manager.executor.quota_state().get("state") == "ok":
+            from . import arrive
+            arrive.release_held(manager)            # the items that waited, back into the inbox to be decided
             rest = [r for r in waiting(manager.store) if not runs_alone(manager, r)]
-            if rest:
+            # One card for everything: it waits for the items still being decided, which may add to it.
+            if rest and not arrive.held_open(manager.store):
                 await send_card(manager, rest)
     finally:
         manager._limit_releasing = False
@@ -291,10 +410,16 @@ async def release(manager: Any, *, force: bool = False) -> int:
     return ran
 
 
+def anything_waiting(store: Any) -> bool:
+    """A held request, or an arriving item, that the lift still has to decide."""
+    from . import arrive
+    return bool(waiting(store)) or bool(arrive.held_rows(store))
+
+
 async def tick(manager: Any) -> int:
     """Every 30 s: when the limit has lifted and requests are held, run the ones that may run on their own and
     put the rest on the owner's card. While it stands, probe it at most every ten minutes."""
-    if not waiting(manager.store):
+    if not anything_waiting(manager.store):
         return 0
     if manager.executor.quota_state().get("state") != "ok":
         probe = getattr(manager.executor, "begin_quota_probe", None)
@@ -323,7 +448,7 @@ async def probe_oldest(manager: Any) -> int:
     try:
         await manager.execute(manager.store.get_request(req.id), notify=True)
         fresh = manager.store.get_request(req.id)
-        if fresh.state == "done":
+        if fresh.state == "done" and on_claude(fresh):
             manager.executor.clear_quota()
     except Exception:
         logger.exception("[gate] quota probe failed")
@@ -409,7 +534,15 @@ async def kick(manager: Any) -> None:
 
 # -- the held-requests card ---------------------------------------------------------------------------------
 
+def _held_from(req: Any) -> Dict[str, Any]:
+    """The arriving item a request is an offer about: who, where, when, title ({} for a request someone asked)."""
+    got = (getattr(req, "status", None) or {}).get(HELD_FROM)
+    return got if isinstance(got, dict) else {}
+
+
 def _who(manager: Any, req: Any) -> str:
+    if _held_from(req).get("who"):
+        return str(_held_from(req)["who"])
     fn = getattr(manager, "_ask_who", None)
     if callable(fn):
         try:
@@ -426,6 +559,8 @@ def _who(manager: Any, req: Any) -> str:
 
 
 def _where(manager: Any, req: Any) -> str:
+    if _held_from(req):
+        return str(_held_from(req).get("where") or "")
     group = _group(manager, req)
     if group:
         return group
@@ -453,10 +588,11 @@ def card_text(manager: Any, reqs: List[Any]) -> str:
     parts = [askcard._b(headline)]
     for n, req in enumerate(reqs, 1):
         fresh = manager.store.get_request(req.id) if req is not None else None
-        what = cardtemplates.request_headline(fresh or req)
+        frm = _held_from(fresh or req)
+        what = frm.get("title") or cardtemplates.request_headline(fresh or req)
         mark = _mark(fresh)
         line = " · ".join(x for x in (_who(manager, req), _where(manager, req),
-                                      askcard.short_when(getattr(req, "created_at", 0) or 0)) if x)
+                                      askcard.short_when(frm.get("when") or getattr(req, "created_at", 0) or 0)) if x)
         head = f"{n}. {mark + ' ' if mark else ''}{what}"
         parts.append(head + "\n" + ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {line}"))
     return "\n\n".join(parts)
@@ -508,6 +644,11 @@ async def run_one(manager: Any, rid: int) -> bool:
     clear = getattr(manager.executor, "clear_quota", None)
     if callable(clear) and manager.executor.quota_state().get("state") != "ok":
         clear()
+    from . import suggestions
+    offer = suggestions.get(manager.store, fresh.id) if (fresh.status or {}).get("suggestion_id") else None
+    if offer is not None and offer.get("status") in ("pending", "expired"):
+        # An offer about an item that waited: his Run is its yes, answered the one way an offer is (suggestions.decide).
+        return bool((await suggestions.decide(manager, fresh.id, "yes")).get("ok"))
     manager.store.set_state(fresh.id, "approved", status=_released_status(fresh, limit_run_by_owner=True))
     manager.task_note(fresh, "approved", "Run after the usage limit, on the owner's tap.", state="running")
     try:
@@ -517,11 +658,18 @@ async def run_one(manager: Any, rid: int) -> bool:
     return True
 
 
+def _dismiss_offer(manager: Any, req: Any) -> None:
+    if (req.status or {}).get("suggestion_id"):
+        from . import suggestions
+        suggestions._set_status(manager.store, int(req.id), "dismissed", from_states=("pending", "expired"))
+
+
 def drop_one(manager: Any, rid: int) -> bool:
     """Drop on the card: that one request ends as rejected; nothing is run or sent."""
     fresh = manager.store.get_request(int(rid))
     if fresh is None or not is_held(fresh):
         return False
+    _dismiss_offer(manager, fresh)
     manager.store.set_state(fresh.id, "rejected")
     manager.task_note(fresh, "rejected", f"Dropped while the usage limit held it: {fresh.summary}", state="done")
     return True
@@ -563,6 +711,7 @@ def drop(manager: Any) -> int:
     """The owner's "drop them": every held request ends as rejected; nothing is run or sent."""
     n = 0
     for held in held_requests(manager.store):
+        _dismiss_offer(manager, held)
         manager.store.set_state(held.id, "rejected")
         manager.task_note(held, "rejected", f"Dropped while the usage limit held it: {held.summary}", state="done")
         n += 1
