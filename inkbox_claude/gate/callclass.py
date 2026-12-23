@@ -730,6 +730,12 @@ def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,
     if _is_http_tool(short, args):
         return classify_http(args, allowed_hosts=allowed_hosts)
 
+    action = str(args.get("action") or args.get("operation") or args.get("method") or "").lower()
+    if read_only_hint and not action and not _changes_by_name(toks):
+        # Its server says it only reads and its name has no word for a change: a name that only names a thing ("roles",
+        # "account_stages", "calendar") is not a sign of one (2026-12-23: such reads were seeded as hard writes).
+        return Verdict(READ, "hint", f"{short} is marked read-only by {server or 'its server'}")
+
     # Reaching another person: words put in front of someone, or guests on an event.
     if is_outbound_message(tool, args):
         recips = recipients_of(args)
@@ -741,7 +747,6 @@ def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,
     if _push_to_default(short, args):
         return Verdict(HELD, "release", "it writes to the default branch")
 
-    action = str(args.get("action") or args.get("operation") or args.get("method") or "").lower()
     kind = _name_kind(toks + tokens(action), server)
     if kind:
         return Verdict(HELD, kind, f"{short} {HELD_KINDS[kind]}")
@@ -769,6 +774,19 @@ def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,
         # kind: the server's own readOnlyHint decides (the only place a hint can make a read).
         return Verdict(READ, "hint", f"{short} is marked read-only by {server or 'its server'}")
     return Verdict(STEP, "write", f"{short} changes something", sure=bool(_verb(toks)))
+
+
+# Words that say a change as well as a thing ("a post", "the record", "a file"): alone they decide nothing here.
+_ALSO_NOUNS = frozenset({"file", "record", "log", "test", "trace", "batch", "post", "comment", "label", "draft", "note",
+                         "schedule", "message", "invite", "share", "export", "download", "set", "run", "start", "stop"})
+
+
+def _changes_by_name(toks: List[str]) -> bool:
+    """Whether the name says a change: its verb is one, or any word in it can only be one."""
+    words = set(toks)
+    changing = CHANGE_VERBS | _STRONG_CHANGE | _DELETE | _RELEASE
+    return _verb(toks) in changing or bool(words & (changing - _ALSO_NOUNS)) or \
+        (bool(toks) and toks[0] in _STRONG_CHANGE) or bool(words & {"send", "submit", "code", "logout"})
 
 
 def _destructive_word_only_inside_a_noun(short: str, toks: List[str], args: Dict[str, Any]) -> bool:

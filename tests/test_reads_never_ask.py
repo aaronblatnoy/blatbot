@@ -202,11 +202,14 @@ def test_proactive_work_is_unchanged(registry, store, status):
 def test_a_write_by_the_owner_on_a_marked_destructive_tool_still_asks(registry, store):
     registry[HUB_NOTE] = DESTRUCTIVE
     registry[HUB_REMOVE] = DESTRUCTIVE
-    # In a group the marks apply to his changes, as before.
+    # A change of his own runs in a group as in his chat (2026-12-23: a card is for a hard write only; the group used to
+    # hold it); the same change asked by someone else there is held by the mark.
     m = Manager(store, owner=True, group=True)
     req = make_request(store, ["hubx_read", "hubx_write"], chat_id="group-1")
     allowed = allowed_for(["hubx_read", "hubx_write"])
-    assert decide(req, HUB_NOTE, {"text": "x"}, m, from_owner=False, allowed=allowed)[0] == "defer"
+    assert decide(req, HUB_NOTE, {"text": "x"}, m, from_owner=False, allowed=allowed)[0] == "allow"
+    assert decide(req, HUB_NOTE, {"text": "x"}, Manager(store, owner=False, group=True), from_owner=False,
+                  allowed=allowed)[0] == "defer"
     # A delete asks in his own chat too.
     m = Manager(store, owner=True)
     req = make_request(store, ["hubx_read", "hubx_write"])

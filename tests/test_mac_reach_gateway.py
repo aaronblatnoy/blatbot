@@ -284,3 +284,35 @@ def test_the_card_says_what_it_does_and_the_command_once():
     for bad in ("", "mac_shell", "Use mac_shell", "x" * 5):
         assert "mac shell" not in heldcall.header(req, SHELL, {**args, "what": bad}).lower()
         assert "run a command on your mac" in heldcall.header(req, SHELL, {**args, "what": bad}).lower()
+
+
+# --- a document, from the ask to the send ----------------------------------------------------------------------------
+
+def test_a_document_is_built_with_no_card_until_it_would_leave_his_machines(store, mac):
+    """He asks for a letter as a Word file, in a group: every step of the work runs; only sending it to someone asks."""
+    m = manager_of(store)
+    req = a_request(store)
+    mac.answers["mkdir"] = {"ok": True, "text": "Made it.", "made": MADE}
+    steps = [
+        (SHELL, LOOKS), ("mcp__host__mac_files", {"action": "find", "query": "letter"}),
+        (FILES, {"action": "mkdir", "path": "~/agent-files/letter"}),
+        (FILES, {"action": "write", "path": "~/agent-files/letter/build.py", "content": "..."}),
+        (SHELL, run_args("python3 build.py", "~/agent-files/letter")), (SHELL, BUILDS),
+        (FILES, {"action": "copy", "path": "~/agent-files/letter/Letter.pdf", "to": "~/Desktop/Letter.pdf"}),
+        (SHELL, {"action": "open", "path": "~/agent-files/letter/Letter.docx"}),
+    ]
+    for tool, args in steps:
+        allowed = {t for t, _ in steps}
+        got = permhook.decide(req, tool, args, allowed, from_owner=False, protected=[], manager=m, confirm_sends=True,
+                              owner_handle=lambda *a: False)
+        assert got == ("allow", "", ""), (tool, args, got)
+        if tool == FILES:
+            macreach.files(args, m, req)
+        elif tool == SHELL:
+            macreach.shell(args, m, req)
+        req = store.get_request(req.id)
+    assert [a["reach"] for op, a in mac.sent if op == "run_in"] == ["look", "folder", "folder"]
+    send = "mcp__inkbox__inkbox_send_email"
+    got = permhook.decide(req, send, {"to": ["agent@example.com"], "subject": "Letter", "body": "Attached."}, {send},
+                          from_owner=False, protected=[], manager=m, confirm_sends=True, owner_handle=lambda *a: False)
+    assert got[0] == "defer" and got[2] == "send"

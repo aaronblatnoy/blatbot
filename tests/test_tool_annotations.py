@@ -116,7 +116,7 @@ def test_a_destructive_hint_holds_a_call_whose_name_reads_in_others_and_backgrou
     assert toolclass.class_of("mcp__crm__list_people").kind == "marked"
     assert decide("mcp__crm__list_people", {}, from_owner=False)[0] == "defer"
     assert decide("mcp__crm__list_people", {}, schedule_id=3)[0] == "defer"
-    # The owner's own request in a group: marks still hold its changes (below), but never a read
+    # The owner's own request in a group: never held for a read
     # (2026-12-15: "any read i want you should never ask for permission"; tests/test_reads_never_ask.py).
     assert decide("mcp__crm__list_people", {}, group=True) == ("allow", "", "")
     # The owner's own request runs as it did before marks were read (2026-12-14: "Only others' and background").
@@ -127,8 +127,9 @@ def test_a_destructive_hint_never_holds_a_step_in_the_owners_own_task(hints):
     hints["mcp__crm__update_note"] = DESTRUCTIVE
     assert callclass.classify("mcp__crm__update_note", {}, hints={}).cls == STEP
     assert decide("mcp__crm__update_note", {}) == ("allow", "", "")
-    # Asked in a group, it is work done for the people there: held.
-    assert decide("mcp__crm__update_note", {}, group=True)[0] == "defer"
+    # Asked in a group it is still his own work: a card is for a hard write only (2026-12-23). Until then it was held.
+    assert decide("mcp__crm__update_note", {}, group=True) == ("allow", "", "")
+    assert decide("mcp__crm__update_note", {}, group=True, from_owner=False)[0] == "defer"      # someone else's there
 
 
 @pytest.mark.parametrize("status", [{"suggestion_id": 4}, {"followup_id": 2}, {"goal_id": 1}, {"goal_proposal": 1}])
