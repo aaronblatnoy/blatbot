@@ -506,9 +506,10 @@ class ToolBox:
         if name == "mcp__host__mac_files":
             return await hosttools.mac_files(args, self._is_commander)
         if name == hosttools.MAC_FILES_WRITE_TOOL:
-            return await hosttools.mac_files_write(args, self._is_commander)
+            return await hosttools.mac_files_write(args, self._is_commander, self._manager, self._request)
         if name == hosttools.MAC_SHELL_TOOL:
-            return await hosttools.mac_shell(args, self._is_commander)
+            return await hosttools.mac_shell(args, self._is_commander, self._manager, self._request,
+                                             confirmed=getattr(self, "_confirmed", False) is True)
         if name == "mcp__host__mac_messages":
             return await hosttools.mac_messages(args, self._is_commander)
         if name == "mcp__host__change_mac_work":

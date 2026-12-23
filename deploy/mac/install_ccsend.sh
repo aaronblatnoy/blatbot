@@ -18,13 +18,35 @@ LABEL="${MAC_LABEL_PREFIX:-com.blatbot}.blatbot-ccsend"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 PY="${CCSEND_PYTHON:-$(command -v python3)}"
 CLAUDE_BIN="$(command -v claude || echo /opt/homebrew/bin/claude)"
-mkdir -p "$DIR"
-cp "$HERE/../../inkbox_claude/gate/ccsessions.py" "$DIR/ccsessions.py"
-cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"
-cp "$HERE/../../inkbox_claude/gate/macfiles.py" "$DIR/macfiles.py"   # Blatbot reading this Mac's files (read-only)
-cp "$HERE/../../inkbox_claude/gate/ccwork.py" "$DIR/ccwork.py"   # a session's turns, a file it made (fetched with previews), continuing it
-cp "$HERE/../../inkbox_claude/gate/macmessages.py" "$DIR/macmessages.py"   # this Mac's Messages (reads; a send only after the owner's yes)
-cp "$HERE/../../inkbox_claude/gate/macctl.py" "$DIR/macctl.py"   # changing this Mac: files, a sandboxed command, opening in the background
+SRC="$HERE/../../inkbox_claude"
+# The files the link runs, beside each other in $DIR, and the one module they share (instance.py: the owner's own
+# words, among them the names of places that may hold patient data, read from the private folder at run time).
+#   ccsessions, ccsend: his sessions and the link itself        macfiles: reading this Mac's files (read-only)
+#   ccwork: a session's turns, a file it made, continuing it    macmessages: this Mac's Messages
+#   macctl: changing this Mac: files, a sandboxed command, opening in the background
+NEW="$(mktemp -d)"
+trap 'rm -rf "$NEW"' EXIT
+for m in ccsessions ccsend macfiles ccwork macmessages macctl; do cp "$SRC/gate/$m.py" "$NEW/$m.py"; done
+mkdir -p "$NEW/inkbox_claude"
+cp "$SRC/instance.py" "$NEW/inkbox_claude/instance.py"
+: > "$NEW/inkbox_claude/__init__.py"
+# Checked before anything is replaced: every file loads with the python and the bare environment the link has, and no
+# private word that refuses a place was lost (a private file that is there but unread would quietly refuse less).
+env -i HOME="$HOME" PATH=/usr/bin:/bin ${GATE_INSTANCE_DIR:+GATE_INSTANCE_DIR="$GATE_INSTANCE_DIR"} "$PY" - "$NEW" <<'CHECK'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import ccsend, ccsessions, ccwork, macctl, macfiles, macmessages  # noqa: F401
+from inkbox_claude import instance
+folder = instance.instance_dir()
+for module, key, words in (("macfiles", "phi_words", macfiles._PHI_PRIVATE), ("macctl", "phi_any", macctl._PHI_PRIVATE)):
+    there = (folder / "private" / f"{module}.yaml").exists() or (folder / "instance.json").exists()
+    if there and not words:
+        sys.exit(f"not installed: the private words of {module} ({key}) could not be read, so it would refuse less than before")
+CHECK
+mkdir -p "$DIR/inkbox_claude"
+cp "$NEW"/*.py "$DIR/"
+cp "$NEW"/inkbox_claude/*.py "$DIR/inkbox_claude/"
 # Messages is off unless this install says MESSAGES=1: the switch file is the Mac's own consent, apart from the gateway's.
 if [ "${MESSAGES:-0}" = "1" ]; then touch "$DIR/messages.on"; else rm -f "$DIR/messages.on"; fi
 # Changes (macctl.py) are off unless this install says CONTROL=1: the Mac's own consent, apart from the gateway's.

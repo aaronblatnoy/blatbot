@@ -332,6 +332,9 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     passed back unchanged, for the caller to judge as for any request."""
     kwargs = dict(from_owner=from_owner, protected=protected, manager=manager, confirm_sends=confirm_sends,
                   owner_handle=owner_handle, read_dirs=read_dirs)
+    from . import macreach
+    # A command on the owner's Mac is classed by how far the Mac's kernel will let it reach (gate/macreach.py).
+    args = macreach.effective(req, name, args or {}, manager)
     if name not in HARNESS_TOOLS and email_send(req, name, args, manager, owner_handle, protected):
         # An email goes out only after his press of Send on its own card (gate/sendpress.py): held here before any
         # other rule (a setting, a carried yes, an always rule, his own task, a goal, an approved proof) could let it
@@ -1068,7 +1071,8 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
     # "Only others' and background"). Saving an email draft in a task he started himself is never held.
     verdict = callclass.Verdict(callclass.HELD, "marked", c.why) if mark_holds else callclass.verdict_of(c)
     # One yes covers this request's browser steps; every page a step goes to is noted, reads included.
-    carried = False if own else carry.check(manager, req, name, args, verdict)
+    from . import macreach
+    carried = False if own and not macreach.asks_home(name, args) else carry.check(manager, req, name, args, verdict)
     if c.read:
         return "allow", "", ""
     perm = toolclass.permission_of(name, args, c, owner_only=owner_only)
@@ -1084,6 +1088,10 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
             return "defer", f"Ask {_OWNER_FIRST} first: he asks to see this change before it is made.", "destructive"
         if carried:
             return "allow", "", "carry"     # runs once carry.confirm's judgment says a clear yes (executor)
+        if name == macreach.TOOL and (not owner_task(req, manager, from_owner) or proactive(req)):
+            # Building in the task's own folder on his Mac, or opening something there: unasked only in a task he
+            # started himself. A timer's, a suggestion's or a schedule's asks, as every command did before.
+            return "defer", f"Ask {_OWNER_FIRST} first: this runs something on his Mac.", "destructive"
         if mark_holds:
             return "defer", f"Ask {_OWNER_FIRST} first: this {callclass.describe_kind('marked')}.", "destructive"
         if c.unread and not owner_task(req, manager, from_owner):
@@ -1093,11 +1101,13 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
     # A hard write.
     if perm.value == toolclass.ALWAYS and not others_request(req, manager, from_owner):
         return "allow", "", ""
+    if carried:
+        return "allow", "", "carry"     # runs once carry.confirm's judgment says a clear yes (executor)
+    if name == macreach.TOOL:
+        return "defer", f"Ask {_OWNER_FIRST} first: this can change files anywhere in his home on his Mac.", "destructive"
     if own:
         return _own_hard(req, name, args, c, protected=protected, confirm_sends=confirm_sends,
                          owner_handle=owner_handle)
-    if carried:
-        return "allow", "", "carry"     # runs once carry.confirm's judgment says a clear yes (executor)
     if c.kind == "reach" and is_outbound_message(name, args):
         who = ", ".join(recipients_of(args)) or "(no recipient in the call)"
         return "defer", f"Ask {_OWNER_FIRST} before sending to {who}.", "send"

@@ -33,6 +33,10 @@ What the yes is:
 
 Each carried step is recorded on the request with the yes it ran under, logged, and listed in the
 console's run outcome (console/api.run_outcome). Nothing new is sent to the owner per carried step.
+A command on the owner's Mac that asked to reach his whole home (gate/macreach.py) is covered the same way, by his
+yes on an earlier one of the same request: same record, same limit, same words that always ask, same one judgment. The
+Mac's kernel holds it to the same places. A command that only looks, or builds in the task's own folder, never asks.
+
 The console knob GATE_ONE_YES_CARRIES turns the rule off: every step asks, as before.
 """
 
@@ -83,6 +87,18 @@ def enabled() -> bool:
         return bool(settings.get(SETTING))
     except Exception:
         return True
+
+
+def _mac_step(tool: str, args: Dict[str, Any]) -> bool:
+    """A command on the owner's Mac that asked for the widest level by name (gate/macreach.py). The narrower ones never
+    ask, so there is nothing to carry."""
+    from . import macreach
+    return macreach.asks_home(tool, args)
+
+
+def covered_kind(tool: str, args: Dict[str, Any]) -> bool:
+    """A step his yes can cover: a browser interaction step, or a command at the widest level on his Mac."""
+    return is_step(tool) or _mac_step(tool, args or {})
 
 
 def is_step(tool: str) -> bool:
@@ -176,13 +192,16 @@ def _end(rec: Dict[str, Any], why: str) -> bool:
 def _never(tool: str, args: Dict[str, Any], verdict: Any) -> str:
     """Why this held step may never be carried ("" when it may)."""
     from .jevagent import is_outbound_message
-    if not is_step(tool):
+    mac = _mac_step(tool, args)
+    if not is_step(tool) and not mac:
         return "not a browser interaction step"
     if is_outbound_message(tool, args):
         return "it puts words in front of someone"
     kind = getattr(verdict, "kind", "")
     if callclass.short_name(tool) in _KEY_TOOLS and kind == "account":
         kind = "reach"          # "key" is the keyboard key in the tool's name, not an account key
+    if mac and kind == "run":
+        kind = "reach"          # what every command at this level is held for; its words are read below
     if kind not in ("reach", "marked"):
         # "marked": held only because its server marks every browser step destructive (callclass
         # tool_hints); the step is judged like any other browser step below.
@@ -200,7 +219,7 @@ def check(manager: Any, req: Any, tool: str, args: Dict[str, Any], verdict: Any)
     went, and returns True when this held step may run under the owner's earlier yes. It then runs
     only after confirm() (the one judgment) says a clear yes, which is also when it is recorded."""
     moves = _moves(tool, args or {})
-    if moves is None and not is_step(tool):
+    if moves is None and not covered_kind(tool, args or {}):
         return False
     held = bool(getattr(verdict, "held", False))
     rec, state = _load(manager, req)
@@ -361,11 +380,12 @@ def on_decision(manager: Any, req: Any, decision: str, actor: str) -> None:
             if changed:
                 logger.info("[carry] #%s Skip ended the yes", getattr(req, "id", "?"))
         elif d == "edit":
-            if owner and is_step(str(deferred.get("name") or "")):
+            if owner and covered_kind(str(deferred.get("name") or ""), deferred.get("input") or {}):
                 rec["edited"] = _candidate(rec, str(deferred["name"]), deferred.get("input") or {})
                 changed = True
         elif d in _YES and owner and enabled():
-            if is_step(str(deferred.get("name") or "")) and deferred.get("kind") in ("send", "destructive"):
+            if covered_kind(str(deferred.get("name") or ""), deferred.get("input") or {}) and \
+                    deferred.get("kind") in ("send", "destructive"):
                 yes = _candidate(rec, str(deferred["name"]), deferred.get("input") or {})
             elif not deferred and rec.get("edited"):
                 yes = rec["edited"]
