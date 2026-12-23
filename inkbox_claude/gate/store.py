@@ -2496,6 +2496,16 @@ class Store:
                 (f'%"card_for": "#{int(request_id)}"%',)).fetchone()
             return dict(row) if row else None
 
+    def asked_about(self, request_id: int, since: float = 0.0) -> bool:
+        """Whether a message asking the owner about this request was handed to a channel since `since` and has not
+        failed: its card or question, on any channel (gate/yescheck.py)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT meta_json FROM outbox WHERE created_at>=? AND status NOT IN ('failed','abandoned') "
+                "AND meta_json LIKE ? ORDER BY id DESC LIMIT 50",
+                (float(since), f'%"ask_request_id": {int(request_id)}%')).fetchall()
+        return any(int(json.loads(r["meta_json"] or "{}").get("ask_request_id") or 0) == int(request_id) for r in rows)
+
     def telegram_rows_like(self, needle: str, limit: int = 20, window: int = 3000) -> List[Dict[str, Any]]:
         """The newest delivered Telegram messages, among the last `window` outbox rows, whose meta holds
         `needle` (newest first). A coarse text match: the caller reads each row's meta to be sure
