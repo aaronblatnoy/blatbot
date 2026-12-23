@@ -547,6 +547,12 @@ def _mark(token: str) -> Tuple[str, str]:
     return f"blatbot.run.{token}.a", f"blatbot.run.{token}.b"
 
 
+def _parents(*paths: str) -> str:
+    """The folders on the way to these paths, so a program can walk to them (their names and sizes, not what is in them)."""
+    ups = sorted({str(d) for p in paths if p for d in Path(p).parents})
+    return " ".join(f'(literal "{_q(d)}")' for d in ups)
+
+
 def narrow_profile(tmp: str, folder: str = "", token: str = "") -> str:
     """The kernel's rules for a "look" run (no folder) or a "folder" run: everything is denied but what is listed."""
     home = str(macfiles._home())
@@ -560,7 +566,13 @@ def narrow_profile(tmp: str, folder: str = "", token: str = "") -> str:
         "(allow process-info* (target same-sandbox))",
         "(allow sysctl-read)",
         "(allow system-info)",
+        # What mac_files may read, and the system's own files a program needs to start. Not other people's homes, other
+        # disks, or the shared temp folders, where other programs leave their files.
         "(allow file-read*)",
+        '(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/tmp") '
+        '(subpath "/private/var/folders"))',
+        f'(allow file-read-metadata {_parents(home, tmp, folder)})',
+        f'(allow file-read* (subpath "{_q(home)}") (subpath "{_q(tmp)}"))',
         f"(allow file-write* {where} {_DEVICES})",
         # Who a user id is: a lookup, nothing more.
         '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
@@ -640,8 +652,9 @@ def _env(home: Path, tmp: str = "") -> Dict[str, str]:
     if tmp:
         # Where programs keep their caches and LibreOffice its settings and its socket: the run's own temp folder,
         # since their usual places in home are not writable from here. A command that names its own still wins.
+        # Git reads without the owner's own settings, which may point into a folder refused here.
         env.update({"XDG_CACHE_HOME": f"{tmp}/cache", "MPLCONFIGDIR": f"{tmp}/mpl", "PYTHONPYCACHEPREFIX": f"{tmp}/pyc",
-                    "npm_config_cache": f"{tmp}/npm", "GIT_OPTIONAL_LOCKS": "0",
+                    "npm_config_cache": f"{tmp}/npm", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_GLOBAL": "/dev/null",
                     "OSL_SOCKET_PATH": tmp, "UserInstallation": f"file://{tmp}/office"})
     return env
 

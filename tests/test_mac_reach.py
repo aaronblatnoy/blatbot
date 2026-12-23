@@ -19,6 +19,9 @@ from inkbox_claude.gate import macctl, macfiles
 
 real = pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
                           reason="needs macOS's sandbox-exec")
+# An interpreter outside every home folder: HOME is a throwaway folder here, and other homes are not readable.
+PYTHON = next((p for p in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3") if Path(p).exists()),
+              sys.executable)
 
 
 @pytest.fixture
@@ -67,7 +70,7 @@ def inside(task, own, command, **kw):
 def py(code: str) -> str:
     """A command that runs `code`: the interpreter by its full path (HOME is a throwaway folder here)."""
     import shlex
-    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    return f"{shlex.quote(PYTHON)} -c {shlex.quote(code)}"
 
 
 def snapshot(home):
@@ -147,6 +150,43 @@ def test_unlinking_and_linking_from_a_program_are_refused_too(home, task):
         out = look(task, py(f"import os,shutil; h=os.environ['HOME']; t=os.environ['TMPDIR']; {call}"))
         assert not out["ok"], call
     assert snapshot(home) == before
+
+
+@real
+@pytest.mark.parametrize("reach", ["look", "folder"])
+def test_it_reads_no_other_programs_files(home, task, own, reach):
+    """What mac_files refuses because it is outside his home stays unread, now that looking does not ask."""
+    other = Path(f"/private/tmp/blatbot-other-{os.getpid()}-{reach}")
+    other.write_text("SEEN")
+    beside = home.parent / "beside.txt"         # the shared per-user temp folder, outside his home
+    beside.write_text("SEEN")
+    (home / "agent-files/letter/r.py").write_text(
+        "import os,sys\n"
+        "for p in sys.argv[1:]:\n"
+        "  try: print(open(p).read())\n"
+        "  except OSError: print('no')\n"
+        "  try: print(os.listdir(os.path.dirname(p)))\n"
+        "  except OSError: print('no')\n")
+    try:
+        out = do("run_in", reach=reach, folder=own, task=task, cwd="~/agent-files/letter",
+                 command=f"{PYTHON} r.py {other} {beside}")
+        assert out["ok"] and "SEEN" not in out["text"] and out["text"].splitlines().count("no") == 4, out
+    finally:
+        other.unlink()
+
+
+@real
+def test_a_repo_is_read_though_his_git_settings_point_into_a_refused_folder(home, task, own):
+    repo = home / "code"
+    quiet = {**os.environ, "HOME": str(home), "GIT_CONFIG_GLOBAL": "/dev/null"}
+    for args in (["init", "-q", str(repo)], ["-C", str(repo), "-c", "user.name=a", "-c", "user.email=a@example.com",
+                                            "commit", "-q", "--allow-empty", "-m", "first"]):
+        subprocess.run(["git", *args], check=True, env=quiet)
+    (home / ".gitconfig").write_text("[include]\n  path = ~/.config/private/gitconfig\n")
+    (home / ".config/private").mkdir(parents=True, exist_ok=True)
+    (home / ".config/private/gitconfig").write_text("[user]\n  name = b\n")
+    out = do("run_in", reach="look", folder=own, task=task, cwd="~/code", command="git log --oneline; git status --short")
+    assert out["ok"] and "first" in out["text"] and "fatal" not in out["text"], out
 
 
 # --- the task's own folder, and nothing beside it ---------------------------------------------------------------
@@ -366,7 +406,7 @@ def test_nothing_it_starts_outlives_it(task, home, own, reach):
     try:
         started = time.time()
         out = do("run_in", reach=reach, folder=own, task=task, cwd="~/agent-files/letter",
-                 command=f"sleep 60 & {sys.executable} leave.py", timeout=30)
+                 command=f"sleep 60 & {PYTHON} leave.py", timeout=30)
         assert out["ok"] and time.time() - started < 15, out
         tmp = macctl._tmp_root() / task
         for n in (0, 1):
@@ -403,7 +443,7 @@ def test_the_refused_places_stay_refused(task, home, own, reach):
             "try: open(h+'/Docu'+'ments/n','w').write('x')\n"
             "except OSError: print('no')\n")
     (home / "agent-files/letter/t.py").write_text(code)
-    out = do("run_in", reach=reach, folder=own, task=task, cwd="~/agent-files/letter", command=f"{sys.executable} t.py")
+    out = do("run_in", reach=reach, folder=own, task=task, cwd="~/agent-files/letter", command=f"{PYTHON} t.py")
     assert out["ok"] and out["text"].count("no\n") + out["text"].endswith("no") >= 5 and "SEEN" not in out["text"], out
     assert not (home / "Documents" / "n").exists()
 

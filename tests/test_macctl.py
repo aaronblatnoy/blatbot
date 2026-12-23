@@ -194,6 +194,7 @@ def test_nothing_runs_without_the_sandbox(home, monkeypatch):
 def test_a_run_goes_through_sandbox_exec_with_a_clean_environment(home, monkeypatch):
     monkeypatch.setattr(macctl, "_sandbox_bin", lambda: "/usr/bin/sandbox-exec")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "leak-me")
+    monkeypatch.setattr(macctl, "_tmp_root", lambda: home / "run-tmp")      # not every system has /private/tmp
     seen = {}
 
     class P:
