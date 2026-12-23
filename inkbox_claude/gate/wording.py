@@ -323,8 +323,8 @@ def failure_buttons(rid: int, status: Dict[str, Any]) -> list:
     if _classify(status) == "usage_limit":
         from .limithold import buttons
         return buttons()
-    if status.get("timed_out") or owner_refused(status):
-        return []
+    if status.get("timed_out") or owner_refused(status) or status.get("quota_fallback"):
+        return []       # (the fallback caller's: held for the limit when it may run again, else never run again)
     # A run that stopped because no tool of its own can do the thing: the same run again cannot succeed, so no
     # Try again (2026-12-19: "none of my tools can delete Telegram messages", with a Try again under it).
     row = [] if no_capability(status) else [{"text": "Try again", "callback_data": f"follow:{rid}:retry"}]

@@ -1681,9 +1681,14 @@ async def draft_card_after(manager: Any, req: Any, why: str, *, response: Option
             logger.info("[ready] #%s the reply drafted so far promised the work; drafted again", fresh.id)
             resp = None
     if resp is None:
-        resp = await replydraft.drafted(replydraft.email_of_original(original_of(fresh), _item_facts(fresh)),
-                                        ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"),
-                                        work_asked=replydraft.work_asked(p))
+        from . import arrive, limithold
+        try:
+            resp = await replydraft.drafted(replydraft.email_of_original(original_of(fresh), _item_facts(fresh)),
+                                            ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"),
+                                            work_asked=replydraft.work_asked(p), limit_raises=True)
+        except limithold.UsageLimited:
+            if arrive.hold_prepared(manager, fresh):
+                return None         # its item waits for the limit and is decided again when it lifts: no notice
         if so_far is None:
             # The first draft of its reply: completed to reply all from the original (gate/replydraft.py reply_all).
             resp = replydraft.first_draft(resp, original_of(fresh), store=manager.store, item=p.get("item") or {})

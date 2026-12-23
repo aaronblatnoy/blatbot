@@ -1409,11 +1409,12 @@ async def read_content(source: str, item: Dict[str, Any]) -> str:
 async def ask_model(system: str, prompt: str) -> str:
     """One Claude turn, no tools. Kept apart so tests and the harness can replace it."""
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, TextBlock, query
+    from .limithold import watched
     model = str(_settings.get("GATE_FAST_MODEL") or "sonnet")
     options = ClaudeAgentOptions(model=model, system_prompt=system, allowed_tools=[], tools=[],
                                  max_turns=1, setting_sources=[], strict_mcp_config=True)
     out: List[str] = []
-    async for msg in query(prompt=prompt, options=options):
+    async for msg in watched(query(prompt=prompt, options=options)):
         if isinstance(msg, AssistantMessage):
             out.extend(b.text for b in msg.content if isinstance(b, TextBlock))
     return "\n".join(out).strip()

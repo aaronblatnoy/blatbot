@@ -363,6 +363,7 @@ async def ask_model(system: str, user: Any, model: str, images: Optional[List[st
     overlaps the memory lookup). `images`: pictures put in front of the model with the text (the photo of the
     message he replies to)."""
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
+    from .limithold import watched
     import dataclasses
     have = {f.name for f in dataclasses.fields(ClaudeAgentOptions)}
     extra: Dict[str, Any] = {}
@@ -388,7 +389,7 @@ async def ask_model(system: str, user: Any, model: str, images: Optional[List[st
             yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None,
                    "session_id": "understand"}
         feed = feed_once()
-    async for msg in query(prompt=feed, options=options):
+    async for msg in watched(query(prompt=feed, options=options)):
         if isinstance(msg, AssistantMessage):
             parts.extend(block.text for block in msg.content if isinstance(block, TextBlock))
         elif isinstance(msg, ResultMessage):

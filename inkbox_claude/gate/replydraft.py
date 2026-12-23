@@ -456,19 +456,25 @@ def direct_prompt(email: Dict[str, Any], *, change: str = "", previous: Optional
 
 async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  change: str = "", previous: Optional[Dict[str, Any]] = None, where: str = "",
-                 work_asked: bool = False, doing: bool = False, _again: bool = False) -> Optional[Dict[str, Any]]:
+                 work_asked: bool = False, doing: bool = False, limit_raises: bool = False,
+                 _again: bool = False) -> Optional[Dict[str, Any]]:
     """ONE tool-less model call for the response to an email, from the email and its thread only (`email`: who wrote,
     to whom, the subject, its words, the thread as read), held to the same check. None when the call fails or its
     answer does not hold: the caller then has no response, and makes no email card. `work_asked`: the email asks for
     work its card offers no write for; a reply that promises it is drafted once more, told why (promises_work).
     `doing`: the work's own write is on the card; a reply that says he will look into it is drafted once more, told
-    `change` again (looks_into), and None after that."""
+    `change` again (looks_into), and None after that. `limit_raises`: a call that meets the usage limit raises
+    limithold.UsageLimited, for a caller whose item then waits for it."""
     from . import prepare
     ask = ask or prepare.ask_model
     system = DIRECT_SYSTEM.replace("{voice}", _voice()).replace("{{", "{").replace("}}", "}")
     try:
         raw = await ask(system, direct_prompt(email, change=change, previous=previous))
     except Exception as exc:  # noqa: BLE001 - a failed call is no response
+        from . import limithold
+        hit = limithold.limit_of(exc)
+        if hit is not None and limit_raises:
+            raise hit
         logger.warning("[response] %s: the direct draft call failed (%s)", where or "an email", type(exc).__name__)
         return None
     m = re.search(r"\{.*\}", str(raw or ""), re.S)
@@ -485,7 +491,8 @@ async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Aw
         if _again:
             logger.warning("[response] %s: the direct draft still says he will look into the work", where or "an email")
             return None
-        return await direct(email, ask=ask, change=change, previous=clean(resp), where=where, doing=True, _again=True)
+        return await direct(email, ask=ask, change=change, previous=clean(resp), where=where, doing=True,
+                            limit_raises=limit_raises, _again=True)
     if work_asked and promises_work(resp):
         # Its card offers no write for the work (a direct draft is the reply alone): once more, told why.
         if _again:
@@ -493,7 +500,7 @@ async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Aw
             return None
         logger.info("[response] %s: the direct draft promised the work; drafted again", where or "an email")
         return await direct(email, ask=ask, change=PROMISE_WHY, previous=clean(resp), where=where, work_asked=True,
-                            _again=True)
+                            limit_raises=limit_raises, _again=True)
     return clean(resp)
 
 

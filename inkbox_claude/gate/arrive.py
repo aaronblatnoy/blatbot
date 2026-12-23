@@ -50,6 +50,12 @@ allow.
 Safe default (the call failed twice, or its answer broke the structure twice): an item whose facts show a person
 asking him directly gets the plain direct-ask card (suggestions.plain_offer); every other item is recorded as
 nothing, and the failure is logged.
+
+The usage limit is not such a failure: when the decision, or the draft of a reply, meets it, no repair is asked and
+nothing is recorded as decided. The item waits (outcome "held", with the item and its facts on its record) and, when
+the limit lifts (limithold.release), goes back into the inbox once, as a feed event of its source (`release_held`).
+Items that waited half an hour or more, or together, never come out as a burst: no work is prepared first, one card
+goes out as an ordinary offer, and two or more go on the one held card with Run and Drop (limithold.send_card).
 """
 from __future__ import annotations
 
@@ -64,7 +70,7 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from . import notify, ownertext, prepare, replydraft, suggestions
+from . import limithold, notify, ownertext, prepare, replydraft, suggestions
 from . import settings as _settings
 
 logger = logging.getLogger(__name__)
@@ -152,6 +158,7 @@ SYSTEM = (
                   for k, v in suggestions.OFFER_FIELDS.items()}}))
 
 BLOCK_IN_HAND = "already in hand (being prepared, waiting on him, or offered: never offer these again)"
+BLOCK_WAITED = "these items waited"
 BLOCK_OPEN_CARDS = "cards waiting on his yes, by number (an item about the same matter names it in replaces)"
 
 
@@ -280,6 +287,9 @@ async def _ask(model: Callable[[str, str], Awaitable[str]], system: str, prompt:
     try:
         return await model(system, prompt)
     except Exception as exc:  # noqa: BLE001 - a failed call is one failed attempt
+        hit = limithold.limit_of(exc)
+        if hit is not None:
+            raise hit               # the usage limit: asking again cannot help, and nothing was decided
         logger.warning("[arrive] the decision call failed (%s)", type(exc).__name__)
         return ""
 
@@ -635,9 +645,10 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
                  model: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
                  now: Optional[float] = None, refs: Optional[Dict[str, str]] = None,
-                 facts: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+                 facts: Optional[Dict[str, Dict[str, Any]]] = None,
+                 held_since: Optional[float] = None) -> List[Dict[str, Any]]:
     """THE judgment on arriving items: one model call for the batch, one validated decision per item (one repair
-    attempt, then the safe default). Returns, per item in order, the decision with its facts and its prepare
+    attempt, then the safe default). Raises limithold.UsageLimited when a call meets the usage limit. Returns, per item in order, the decision with its facts and its prepare
     reading held to what is possible in code (`verdict`: prepare.rows_from). Sends and records nothing.
 
     `facts`: each item's facts as the feed event carries them (built by the watcher, gate/eventfacts.py), keyed by
@@ -671,6 +682,9 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     except Exception as exc:  # noqa: BLE001
         logger.info("[arrive] no in-hand context: %s", exc)
         blocks = {}
+    if held_since:
+        blocks[BLOCK_WAITED] = [f"these items waited {max(1, int((now - held_since) // 60))} minutes before you could "
+                                "read them: one whose moment has passed, or that a later item settles, is nothing"]
     prompt = prompt_for(source, entries, context, blocks, now)
     ask = model or prepare.ask_model
     keys = [str(it.get("key")) for it in items]
@@ -707,7 +721,7 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
             d["response"] = replydraft.clean(offer[replydraft.FIELD])
             continue
         d["response"] = await replydraft.direct(replydraft.email_of_facts(d["facts"], bodies.get(d["key"], "")),
-                                                ask=ask, where=d["ref"])
+                                                ask=ask, where=d["ref"], limit_raises=True)
     # The prepare reading, held to what code knows (capabilities, provider facts, waved-off kinds).
     rows = [{"key": d["key"], "verdict": ("act" if d["outcome"] == "card" and d["prepare"] else
                                            "tell" if d["outcome"] in ("card", "info") else "skip"),
@@ -827,7 +841,7 @@ def offer_of(source: str, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
+def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float, limit: int = MAX_CARDS
            ) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], str]]]:
     """THE filters on arriving items, applied once, to the decision's cards: not-wanted families, then (through
     suggestions.screen) never into a group chat, muted action kinds, repeats and the per-batch cap. A direct ask
@@ -856,7 +870,7 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
         else:
             offers.append(c)
     by_id = {id(c["offer"]): c for c in offers}
-    ok, out = suggestions.screen(store, [c["offer"] for c in offers], {"retry candidates": []}, now, limit=MAX_CARDS)
+    ok, out = suggestions.screen(store, [c["offer"] for c in offers], {"retry candidates": []}, now, limit=limit)
     kept.extend(by_id[id(o)] for o in ok)
     for o, why in out:
         c = by_id[id(o)]
@@ -883,11 +897,132 @@ def _claim(store: Any, source: str, items: List[Dict[str, Any]], now: float) -> 
         except Exception as exc:  # noqa: BLE001 - no record table: still decided, once, here
             logger.warning("[arrive] %s could not be claimed (%s)", ref, exc)
             first = True
-        if first:
+        if first or _claim_held(store, ref):
             fresh.append((it, ref))
         else:
             logger.info("[arrive] %s was decided before; not again", ref)
     return fresh
+
+
+HELD = "held"               # an item's outcome while it waits for the usage limit to lift
+DECIDING = "deciding"       # a held item its release is deciding now
+DECIDING_S = 600            # a decision that takes longer than this no longer keeps the held card waiting
+
+
+def _claim_held(store: Any, ref: str) -> bool:
+    """A held item is claimed by the event that decides it (again by the same event after a restart cut it off)."""
+    return suggestions._write(store, "UPDATE suggestion_items SET outcome=?, decided_at=? WHERE key=? AND outcome IN "
+                                     "(?, ?)", (DECIDING, time.time(), ref[:500], HELD, DECIDING)) > 0
+
+
+def _held_of(row: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        got = json.loads(row.get("decision_json") or "{}").get(HELD)
+    except Exception:  # noqa: BLE001
+        got = None
+    return got if isinstance(got, dict) else {}
+
+
+def hold_item(store: Any, ref: str, source: str, item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None,
+              origin: Optional[Dict[str, Any]] = None) -> None:
+    """The item waits for the usage limit: undecided, with all it came with on its record. `since` is the first time
+    it was held, kept when its release meets the limit again; `at` this time."""
+    now = time.time()
+    rows = suggestions._rows(store, "SELECT decision_json FROM suggestion_items WHERE key=?", (ref[:500],))
+    since = float(_held_of(rows[0]).get("since") or now) if rows else now
+    keep = {HELD: {"item": item, "facts": facts or {}, "origin": dict(origin or {}), "since": since, "at": now}}
+    suggestions._write(store, "INSERT OR IGNORE INTO suggestion_items(key, considered_at) VALUES(?, ?)", (ref[:500], now))
+    suggestions._write(store, "UPDATE suggestion_items SET source=?, outcome=?, why=?, decision_json=?, decided_at=? "
+                              "WHERE key=?", (source, HELD, "waiting for the usage limit to lift",
+                                              json.dumps(keep, default=str), now, ref[:500]))
+    logger.info("[arrive] %s: held for the usage limit, undecided", ref)
+
+
+def held_rows(store: Any) -> List[Dict[str, Any]]:
+    """The items waiting for the usage limit, oldest first."""
+    try:
+        if not suggestions._ensure(store):
+            return []
+        return suggestions._rows(store, "SELECT * FROM suggestion_items WHERE outcome=? ORDER BY considered_at", (HELD,))
+    except Exception as exc:  # noqa: BLE001 - no record table: nothing waits in it
+        logger.info("[arrive] the held items could not be read (%s)", type(exc).__name__)
+        return []
+
+
+def held_open(store: Any) -> bool:
+    """Whether a held item is still to be decided, or being decided."""
+    try:
+        return bool(held_rows(store)) or bool(suggestions._rows(
+            store, "SELECT key FROM suggestion_items WHERE outcome=? AND decided_at>?", (DECIDING, time.time() - DECIDING_S)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def release_held(manager: Any) -> int:
+    """The limit lifted: every held item goes back into the inbox, one feed event per source, to be decided the way
+    it would have been. An event's id is made of its items and when they were held, so one hold gives one event."""
+    import hashlib
+    from .manager import OWNER_THREAD
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for row in held_rows(manager.store):
+        held = _held_of(row)
+        if isinstance(held.get("item"), dict) and row.get("source"):
+            groups.setdefault(str(row["source"]), []).append({**held, "ref": row["key"]})
+    sent = 0
+    for source, held in groups.items():
+        gateway = getattr(manager, "gateway", None) or getattr(getattr(manager, "send_fn", None), "__self__", None)
+        given = {str(h["item"].get("key")): h["facts"] for h in held if h.get("facts")}
+        meta = {"event_type": "feed", "source": source, "items": [h["item"] for h in held], "more_count": 0,
+                "facts": {"items": given}, "held_since": min(float(h["since"]) for h in held),
+                "origin": held[0].get("origin") or {"kind": "feed", "source": source}}
+        mark = hashlib.sha256(json.dumps(sorted([h["ref"], h["at"]] for h in held)).encode()).hexdigest()[:24]
+        try:
+            got = gateway._ensure_inbox().submit(OWNER_THREAD, "feeds", f"held:{source}:{mark}", "external",
+                                                 f"{source} items that waited for the usage limit", meta, kind="external")
+        except Exception as exc:  # noqa: BLE001 - they stay held for the next try
+            logger.warning("[arrive] %s: the held items could not go back into the inbox (%s)", source, exc)
+            continue
+        if got != "duplicate":
+            sent += len(held)
+            logger.info("[arrive] %s: the usage limit lifted; %d held item(s) back in the inbox", source, len(held))
+    return sent
+
+
+def hold_prepared(manager: Any, req: Any) -> bool:
+    """An arriving item's prepared work ended with no reply because the usage limit stopped its draft: the request
+    ends quietly and the item waits, undecided. False when the request is not an arriving item's."""
+    from . import readycard
+    p = readycard.prepared(req)
+    mark = p.get(readycard.MARK) or {}
+    source = str((req.status or {}).get("feed_source") or "")
+    item = {k: v for k, v in dict(p.get("item") or {}).items() if k not in (replydraft.ITEM_KEY, replydraft.WORK_KEY)}
+    if not mark.get("ref") or not source or not item.get("key"):
+        return False
+    manager.store.set_state(int(req.id), "done")
+    prepare.record(manager.store, int(req.id), "dropped")
+    manager.store.set_thread(req.chat_id, "idle")
+    hold_item(manager.store, str(mark["ref"]), source, item, None, mark.get("origin"))
+    return True
+
+
+def _on_the_held_card(manager: Any, slot: str, offers: List[Dict[str, Any]], decisions: List[Dict[str, Any]],
+                      since: float, origin: Optional[Dict[str, Any]]) -> List[int]:
+    """Offers about items that waited, as requests held for his Run or Drop: the next tick lists them all on the ONE
+    held card (limithold.send_card), whatever source they came from."""
+    store = manager.store
+    task_id = suggestions._shared_task(store)
+    ids = []
+    for offer, d in zip(offers, decisions):
+        req = suggestions._record(store, slot, offer, task_id, {"origin": dict(origin)} if origin else None)
+        f = d["facts"]
+        frm = {"who": ownertext.one_line(str(f.get("from") or prepare.item_who(d["item"], d["source"])), 60),
+               "where": ownertext.SURFACE.get("email" if d["source"] in prepare.MAIL_SOURCES else d["source"], ""),
+               "when": d["item"].get("when") or "", "title": str(offer.get("title") or "")}
+        store.set_state(req.id, "pending", status={
+            **(store.get_request(req.id).status or {}), "hold_reason": limithold.REASON, "held_at": time.time(),
+            "held_since": since, limithold.HELD_FROM: frm})
+        ids.append(int(req.id))
+    return ids
 
 
 def record(store: Any, ref: str, source: str, outcome: str, why: str, d: Optional[Dict[str, Any]] = None, *,
@@ -980,12 +1115,14 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                  content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
                  now: Optional[float] = None,
                  facts: Optional[Dict[str, Dict[str, Any]]] = None,
-                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None) -> Dict[str, Any]:
+                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None,
+                 held_since: Optional[float] = None) -> Dict[str, Any]:
     """A batch of items a watched source brought (the feed event's handler, and nothing else, calls this): each
     claimed once, routed once (`route_item`: an ignored item is recorded as nothing and goes no further), decided once
     (`decide`), filtered once (`screen`), and turned into what the decision says:
     the prepared work started, one card, one short info card (NOTIFY_FEEDS) or nothing; its to-do recorded as
-    that same decision; exactly one recorded outcome per item. Returns {"outcomes": {ref: outcome}, "cards": [...]}."""
+    that same decision; exactly one recorded outcome per item. `held_since`: the items waited since then for the
+    usage limit (release_held). Returns {"outcomes": {ref: outcome}, "cards": [...]}."""
     store = manager.store
     now = time.time() if now is None else now
     suggestions._ensure(store)
@@ -1011,9 +1148,23 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
     items = [it for it in items if routed[str(it.get("key"))]["route"] != "ignore"]
     if not items:
         return out
-    decisions = await decide(manager, source, items, model=model, content=content, now=now, refs=refs, facts=facts)
+
+    def wait(key: str, item: Dict[str, Any]) -> None:
+        hold_item(store, refs[key], source, item, (facts or {}).get(key), origin)
+        out["outcomes"][refs[key]] = HELD
+
+    # Items that waited half an hour or more, or together, never come out as a burst of cards.
+    late = held_since is not None and (now - held_since >= limithold.ALONE_SECONDS or len(items) > 1)
+    try:
+        decisions = await decide(manager, source, items, model=model, content=content, now=now, refs=refs, facts=facts,
+                                 **({"held_since": held_since} if late else {}))
+    except limithold.UsageLimited:
+        for it in items:
+            wait(str(it.get("key")), it)
+        return out
     for d in decisions:
         d["route"] = routed.get(d["key"])
+        d["source"] = source
 
     def done(d: Dict[str, Any], outcome: str, why: str, card: Optional[int] = None) -> None:
         todo_id = None
@@ -1075,7 +1226,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
     decisions = [d for d in decisions if not d.get("_replayed")]
 
     # The filters, once, before anything is prepared or carded.
-    first = work_first_on()
+    first = work_first_on() and not late
     if first:
         try:
             read_work_first(manager, source, decisions)
@@ -1106,9 +1257,9 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                 continue
             cards_in.append({"decision": d, "offer": offer_of(source, d)})
             continue
-        prepared = d["verdict"]["verdict"] == "act" and bool(_settings.get("GATE_PREPARE"))
+        prepared = d["verdict"]["verdict"] == "act" and bool(_settings.get("GATE_PREPARE")) and not late
         cards_in.append({"decision": d, "offer": None if prepared else offer_of(source, d)})
-    kept, dropped = screen(store, source, cards_in, now)
+    kept, dropped = screen(store, source, cards_in, now, **({"limit": max(MAX_CARDS, len(cards_in))} if late else {}))
     screened = {id(c["decision"]): why for c, why in dropped}
     if first:
         made_first = {id(c["decision"]) for c in kept if c.get("prepared")}
@@ -1122,7 +1273,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
     extras: Dict[str, Dict[str, Any]] = {}
     for d in decisions:
         v = dict(d["verdict"])
-        if v["verdict"] == "act" and (id(d) in screened or not _settings.get("GATE_PREPARE")):
+        if v["verdict"] == "act" and (id(d) in screened or late or not _settings.get("GATE_PREPARE")):
             v["verdict"] = "skip" if id(d) in screened else "tell"
         elif first and v["verdict"] == "act" and not d.get("prepared_first"):
             v["verdict"] = "tell"           # an offer (it needs his words): never prepared first
@@ -1179,6 +1330,8 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                 if card:
                     done(d, "card", "its reply, drafted from the email alone, on a card with no write", card=card)
                     out["cards"].append(card)
+                elif limithold.limited(manager):
+                    wait(d["key"], d["item"])       # the limit stopped its draft: no notice, it waits
                 else:
                     await readycard.not_drafted_notice(manager, source, d, origin=origin)
                     done(d, "failed", "the reply could not be drafted")
@@ -1188,6 +1341,9 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                 offer = offer_of(source, d)     # it was to be prepared, and could not be: its offer instead
             if offer is None and replydraft.about_email(source, d["item"], d["facts"]):
                 # A card about an email is never made without its response: there was none that held.
+                if limithold.limited(manager):
+                    wait(d["key"], d["item"])
+                    continue
                 await readycard.not_drafted_notice(manager, source, d, origin=origin)
                 done(d, "failed", "a card about an email with no response that holds")
             elif offer is None:
@@ -1206,11 +1362,17 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         slot = "arrive-" + datetime.fromtimestamp(now, suggestions.TZ).strftime("%Y-%m-%dT%H:%M:%S")
         sent: List[Any] = []
         try:
-            sent = await suggestions._deliver(manager, slot, offers, together=True, origin=origin, aligned=True)
+            if late and len(offers) > 1:
+                sent = _on_the_held_card(manager, slot, offers, owners, held_since, origin)
+            else:
+                sent = await suggestions._deliver(manager, slot, offers, together=True, origin=origin, aligned=True)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[arrive] %s: the card could not be sent (%s)", source, exc)
         for i, d in enumerate(owners):
             card = sent[i] if i < len(sent) else None
+            if card is None and limithold.limited(manager):
+                wait(d["key"], d["item"])
+                continue
             done(d, "card" if card else "failed", d.get("why") or "a card", card=card)
             if card:
                 out["cards"].append(card)
