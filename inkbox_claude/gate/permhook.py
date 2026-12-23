@@ -952,13 +952,15 @@ def proactive(req: Any) -> bool:
 def marks_apply(req: Any, manager: Any, from_owner: bool) -> bool:
     """Whether the tools' own MCP marks (destructiveHint, readOnlyHint, recorded at sync: scopes.TOOL_HINTS) count
     for this run. The owner (2026-12-14: "Only others' and background"): a server's destructive mark holds a call
-    only in work done for other people (someone else's request, any request asked in a group) and in proactive or
-    background work (schedules, timers, goals, suggestions, feeds and prepared items); the owner's own request in
-    his own chat runs exactly as it did before marks were read. Any doubt counts as others' work (marks apply)."""
+    only in work done for other people (someone else's request) and in proactive or background work (schedules,
+    timers, goals, suggestions, feeds and prepared items); the owner's own request runs exactly as it did before marks
+    were read, in his own chat and in a group alike (2026-12-23: work he asked for goes ahead, and a card is for a hard
+    write only; the tool table says which those are). Any doubt counts as others' work (marks apply)."""
     try:
         if not owner_task(req, manager, from_owner) or proactive(req):
             return True
-        return _asked_in_group(req, manager)
+        _asked_in_group(req, manager)       # where he asked decides nothing, but it must be readable
+        return False
     except Exception:  # noqa: BLE001 - who it is for unknown: the marks hold
         return True
 
