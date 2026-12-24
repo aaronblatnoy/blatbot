@@ -181,7 +181,7 @@ async def start_agent(args: dict, manager: Any, req: Any, *, from_owner: bool = 
     child, _ = store.create_request_once(
         chat_id=fresh.chat_id, sender=fresh.sender, sender_name=fresh.sender_name, mode=fresh.mode,
         subject=fresh.subject or "", original_message=fresh.original_message, summary=fresh.summary,
-        scopes=[], prompt=brief, state="approved", task_id=task_id, bypass_dedupe=True)
+        scopes=[], prompt=brief, state="approved", task_id=task_id, bypass_dedupe=True, born_of=int(req.id))
     store.set_state(child.id, "approved", status={
         "action_parent_id": int(req.id), "silent_action": True,
         "confirm": {"tool": START_AGENT, "args": call, "kind": "agent", "about": []}})

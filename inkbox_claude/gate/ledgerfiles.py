@@ -497,7 +497,7 @@ async def _post_from_store(args: Dict[str, Any], manager: Any, request: Any) -> 
         return "Posting stored files is off."
     if manager is None or request is None or getattr(request, "schedule_id", None):
         return "This request did not come from a chat, so there is nowhere to post the file."
-    from . import artifactguard, outcomes, replyfiles
+    from . import artifactguard, destination, outcomes, replyfiles
     if args.get("path") and args.get("stored_name"):
         return "Give path or stored_name, not both."
     try:
@@ -558,7 +558,7 @@ async def _post_from_store(args: Dict[str, Any], manager: Any, request: Any) -> 
             shutil.copyfile(src, out)
     except OSError as exc:
         return f"Could not prepare {name} to post ({type(exc).__name__})."
-    meta = dict(dest.get("meta") or {})
+    meta = {**(dest.get("meta") or {}), destination.TALK: True, destination.ABOUT: request.id}
     meta["photo_caption"] = True
     meta[{"photo": "generated_images", "clip": "generated_videos"}.get(kind, "generated_files")] = [out]
     if dest.get("mode") == "email":

@@ -312,28 +312,12 @@ def request_channel(manager: Any, req: Any) -> str:
 
 
 def asked_on(manager: Any, req: Any) -> Optional[Tuple[str, str, Dict[str, Any]]]:
-    """The owner, 2026-12-20: wherever the question is from, that is where the answer goes, unless told
-    otherwise. For a request he asked for himself on a surface that is not one of his two private chats
-    (the console, WhatsApp, any surface added later: no list is kept here), the (target, mode, meta) to
-    answer it on: the chat it came in on and that chat's stored route. None when the request is not his
-    own message, came from his private chats (request_channel keeps those), was a call (a call's
-    follow-up has its own rule) or has no route to answer on."""
-    req = _request(manager, req)
-    if req is None or is_automatic(req):
-        return None
-    mode = str(getattr(req, "mode", "") or "")
-    chat = str(getattr(req, "chat_id", "") or "")
-    if not mode or not chat or mode in CHANNELS or mode == "voice":
-        return None
-    try:
-        if not manager._owner_message(req):
-            return None
-        route = manager.store.thread_route(chat)
-    except Exception:
-        return None
-    if not route or str(route.get("mode") or "") != mode:
-        return None
-    return chat, mode, dict(route.get("meta") or {})
+    """The owner, 2026-12-20 and 2026-12-24: wherever the question is from, that is where the answer goes, unless told
+    otherwise. The (target, mode, meta) to answer on for a request he asked for himself anywhere but in his two private
+    chats (a group, the console, WhatsApp, any surface added later); None for those two (request_channel keeps them),
+    for a request that is not his own message, and for a call. The origin itself is gate/destination.py's."""
+    from . import destination
+    return destination.answered_elsewhere(manager, _request(manager, req))
 
 
 def note_wrote(manager: Any, req: Any) -> None:
@@ -413,10 +397,12 @@ def is_automatic(req: Any) -> bool:
 
 def unprompted(manager: Any, req: Any) -> bool:
     """Whether a message about this request is something sent on its own rather than a reply to
-    what he wrote in his own chat: an automatic request, or one that came from a group or from
-    someone else (its answer went there; what he hears about it is an update)."""
+    what he wrote: an automatic request, or one that came from someone else (its answer went there; what he
+    hears about it is an update). What he asked for in a group is answered in that group (asked_on)."""
     if req is None or is_automatic(req):
         return True
+    if asked_on(manager, req) is not None:
+        return False
     from .manager import OWNER_THREAD
     chat = str(getattr(req, "chat_id", "") or "")
     return not (chat == OWNER_THREAD or is_owner_dm(manager, chat) or started_in(manager, req))

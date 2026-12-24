@@ -145,7 +145,7 @@ async def tap(manager, tap):
             scopes=list(parent.scopes), prompt=(action + "\nOriginal request: " + parent.original_message +
                 "\nExecute this accepted action now. No acknowledgement or progress messages; "
                 "deliver only its result. Do not start unrelated work."),
-            state="approved", task_id=task_id, bypass_dedupe=True)
+            state="approved", task_id=task_id, bypass_dedupe=True, born_of=parent.id)
         manager.store.set_state(req.id, "approved", status={
             "action_parent_id": parent.id, "silent_action": True,
             "proof_capture": bool(meta.get("proof_capture"))})

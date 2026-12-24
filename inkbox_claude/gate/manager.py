@@ -49,6 +49,7 @@ from . import stalebuttons
 from . import draftcopy
 from . import sendpress
 from . import closingline
+from . import destination
 from . import ignoretask
 from . import workactions
 from . import yescheck
@@ -1715,6 +1716,7 @@ class GateSession:
         # (ownerroute.pick). Cleared again when the turn ends, so it never leaks into the next.
         from . import ownerroute
         token = ownerroute.begin_turn(None)
+        group_token = destination.begin_group_turn(None)
         arrived = time.time()
         try:
             await self._handle_inbound(text, mode, meta, raise_errors=raise_errors, arrived_at=arrived)
@@ -1725,6 +1727,7 @@ class GateSession:
             from . import dmfloor
             await dmfloor.after_inbound(self.m, self, text, arrived)
             ownerroute.end_turn(token)
+            destination.end_group_turn(group_token)
 
     async def _handle_inbound(self, text: str, mode: str, meta: Dict[str, Any],
                               *, raise_errors: bool = False, arrived_at: Optional[float] = None) -> None:
@@ -1751,6 +1754,8 @@ class GateSession:
                     # in the group, and anything sent to his chat about it is an update.
                     ownerroute.begin_turn(mode)
                     ownerroute.mark_wrote()     # his words, not a tap: they can move a request's chat
+                elif self.in_group():
+                    destination.begin_group_turn((self.chat_id, mode, dict(self.reply_meta)))
             body = _strip_quoted(text) if mode == "email" else text.strip()
             # A key the owner pastes right after asking for a connection is taken here, before the
             # message is kept, logged or seen by any model, and only a note of it is kept.
@@ -3422,7 +3427,8 @@ class GateSession:
             if created:
                 self.m.store.set_state(req.id, "pending", status={"confirm_start": True})
                 self.m.record_request_on_task(req, task, self)
-                await self.m.send_to_approver(req.summary, kind="approval", ask=req.id, channel=self.mode)
+                await self.m.send_to_approver(req.summary, kind="approval", ask=req.id,
+                                              channel="" if self.in_group() else self.mode)
             return True
         if not system_note and out.schedule is not None:
             if not approver:
@@ -3746,6 +3752,7 @@ class GateSession:
         if t:
             self._ensure_inbound_on_task(t, body)
         self.m.store.claim_run_message(self.inbound_id, running.id)
+        destination.name_places(self.m, running, body, by_owner=self.is_approver())     # it may name one more place
         from . import ownerroute
         ownerroute.note_wrote(self.m, running)
         self.m.store.mark_steered_message(self.inbound_id, running,
@@ -3832,7 +3839,7 @@ class GateSession:
                 self.m.store.add_message(self.record_id, "outbound", text, "sms", reply_to=self.inbound_id, role=role)
         else:
             self.typing_stop()
-            meta = {**(self.reply_meta or {}), **(extra_meta or {})} if extra_meta else self.reply_meta
+            meta = {**(self.reply_meta or {}), **(extra_meta or {}), destination.TALK: True}
             if role == "ack":
                 # Kept on the send: an acknowledgement is not the end of a request (gate/dmfloor.py).
                 meta = {**(meta or {}), "_role": "ack"}
@@ -3843,7 +3850,7 @@ class GateSession:
                 # About a request of his that he has since taken to his other chat: it goes there,
                 # once, and is written down as what went out there (ownerroute.request_channel).
                 target, mode, base = moved
-                meta = {**base, **(extra_meta or {})}
+                meta = {**base, **(extra_meta or {}), destination.TALK: True}
             result = await self.m.send(target, text, mode, meta, record=False,
                                        kind=getattr(self, "_outbox_kind", "reply"),
                                        hold_exempt=(role == "ack"))
@@ -4323,7 +4330,8 @@ class GateSessionManager:
                  typing_fn: Optional[Callable[..., Awaitable[None]]] = None):
         self.cfg = cfg
         self.send_fn = send_fn
-        self.typing_fn = typing_fn            # iMessage typing indicator, same signature as send_fn minus text
+        # The typing indicator, same signature as send_fn minus text: only ever in the session's own chat.
+        self.typing_fn = destination.typing(typing_fn)
         self.identity_info = identity_info
         self.store = Store(store_path)
         # Knobs read the database from here on, so a change in the console takes effect on
@@ -4565,6 +4573,15 @@ class GateSessionManager:
         self._voice_trust_override = bool(value)
 
     async def send(self, target: str, text: str, mode: str, meta: Dict[str, Any], **kwargs: Any) -> Any:
+        """The one way into the Outbox. Where it goes is checked first, against the chat the request was asked in and the
+        places the owner named (gate/destination.py): talk about the work addressed elsewhere is re-addressed, a thing
+        to a place nobody named raises destination.Refused, one only his yes can settle is held for it."""
+        rule = destination.ruling(self, target, mode, meta)
+        if rule.act == "corrected":
+            kwargs["chat_id"] = ""          # written down where it goes, not where it was addressed
+        elif rule.act == "hold":
+            kwargs["ask_first"] = rule.rid
+        target, mode, meta = rule.target, rule.mode, rule.meta
         if not self._is_owner_target(target, meta or {}):
             return await self._send(target, text, mode, meta, **kwargs)
         import uuid
@@ -4583,13 +4600,14 @@ class GateSessionManager:
     async def _send(self, target: str, text: str, mode: str, meta: Dict[str, Any], *,
                    chat_id: str = "", role: str = "notice", reply_to: Optional[int] = None,
                    record: bool = True, kind: str = "reply",
-                   retry_on_failure: bool = True, hold_exempt: bool = False) -> Any:
+                   retry_on_failure: bool = True, hold_exempt: bool = False, ask_first: Optional[int] = None) -> Any:
         """Save a message and wait for the dispatcher to deliver it.
         Callers that write their own reply record pass record=False.
 
         The one place every gateway send passes: a send made on behalf of a running
         request (runguard) to anyone but the owner is not sent but held for his exact yes
-        (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only."""
+        (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only. ask_first: the request this is
+        held on whatever the settings say (destination.ruling)."""
         meta = dict(meta or {})
         if target == OWNER_THREAD and mode in ("imessage", "telegram") and not meta.get("conversation_id"):
             # His one record is where his words are kept, not an address: a run started there (a goal's step he had tried
@@ -4761,7 +4779,13 @@ class GateSessionManager:
                         return HELD_FOR_OWNER
                     text = fixed
         from . import carryon
-        if (running_for is not None and not hold_exempt and mode != "voice"
+        if ask_first:
+            origin = self.store.get_request(int(ask_first))
+            from . import approvedcall
+            if not approvedcall.pass_send(self.store, origin) and not sendpress.passes_hold(self.store, origin.id, mode):
+                await self.hold_message(origin, target, text, mode, meta, chat_id=chat_id, kind=kind)
+                return HELD_FOR_OWNER
+        elif (running_for is not None and not hold_exempt and mode != "voice"
                 and not self._is_owner_target(target, meta)
                 and (bool(_settings.get("GATE_HOLD_SENDS_TO_OTHERS"))
                      # Whatever that setting says: work a restart carried on long after it was asked for.
@@ -5352,7 +5376,10 @@ class GateSessionManager:
         on iMessage instead, never on both. `unprompted` marks a text it sends on its own (a goal
         notice, a code-change outcome for a group's request): the updates channel even inside
         one of his turns. `topic` names what kind of unprompted message this is (gate/notify.py):
-        when that topic's switch is off it is kept on the Outbox page and not sent. `follow_on`
+        when that topic's switch is off it is kept on the Outbox page and not sent. Anything about a request he
+        asked for in a group, the console or on any surface but his two private chats goes there
+        (destination.answered_elsewhere), its approval card too when only he can press it there
+        (groupask.card_destination). `follow_on`
         sends only those pieces: the rest of card `ask`'s words, right under it on Telegram
         (`follow_reply_to`: the card's message id), as askcard._send_more_follow does on More."""
         text = ownertext.strip_ids(text)
@@ -5373,7 +5400,7 @@ class GateSessionManager:
             failure = self.store.get_request(failure.id) or failure
             buttons = wording.failure_buttons(failure.id, failure.status or {})
             extra_meta = {**(extra_meta or {}), "failure_request_id": failure.id}
-        from . import notify, ownerroute
+        from . import groupask, notify, ownerroute
 
         async def card_follow(chats: Dict[str, Any], pieces: List[str], *, silent: bool = False,
                               reply_to: str = "") -> None:
@@ -5383,7 +5410,8 @@ class GateSessionManager:
             # newest thing said, and nothing reshapes them as a reply) but no buttons, go as exact
             # words (no Markdown read into them), and each falls back to iMessage on its own.
             target, tmeta = chats["telegram"]
-            base = {**tmeta, "ask_request_id": int(ask or 0), "_prepared_exact": True, "card_piece": True}
+            base = {**tmeta, "ask_request_id": int(ask or 0), "_prepared_exact": True, "card_piece": True,
+                    destination.TALK: True, destination.TO_HIM: "a card"}
             if silent:
                 base["telegram_silent"] = True
             if reply_to:
@@ -5433,14 +5461,33 @@ class GateSessionManager:
             # (an approval card) keeps to ASKS_CHANNEL unless that is "start".
             from . import askcard as _askcard
             card = not _askcard.wants_words(concerns)
-        origin = None if (channel or unprompted or card or update_key) else ownerroute.asked_on(self, concerns)
+        # Wherever the question is from, that is where the answer goes (gate/destination.py): a result, a status line, a
+        # question answered in words, about a request he asked for in a group, in the console, on WhatsApp or on any
+        # other surface of his. With no request behind it, a reply to what he just wrote in a group goes there too.
+        # `channel` is a card's own next line, said where that card is; `unprompted` is said on its own; an approval
+        # whose buttons are its own (Run / Drop, Keep going) works only in his own chat.
+        own_card = kind == "approval" and bool(buttons) and not ask
+        origin = None if (channel or unprompted or own_card) else ownerroute.asked_on(self, concerns)
+        if origin is None and concerns is None and kind == "reply" and not (
+                ask or channel or unprompted or topic or update_key or buttons):
+            origin = destination.group_turn()
+        in_group = origin is not None and knowledge.meta_is_group(origin[2])
+        if in_group and ask:
+            # A run's own question was asked in the group already when it may be (manager.handle_ask); a card for his
+            # yes goes there when the group may read it and only he can press it, else it stays in his own chat.
+            place = groupask.card_destination(self, concerns, text, bool(files)) if card else None
+            if place is not None and await groupask.post_card(self, concerns, place, text, kind=kind, extra=extra):
+                return
+            origin = None
+        elif card:
+            origin = None               # an approval card keeps to the asks channel, where its buttons are
+        marks = {destination.TALK: True, **({destination.ABOUT: int(concerns.id)} if getattr(concerns, "id", None) else {}),
+                 **({destination.TO_HIM: "a card" if (ask or channel or own_card) else destination.OWN}
+                    if (ask or channel or own_card or unprompted or concerns is None) else {})}
         if origin is not None:
-            # Wherever the question is from, that is where the answer goes (ownerroute.asked_on): a result, a
-            # status line or a question answered in words, about a request he asked for in the console, on
-            # WhatsApp or on any other surface of his. An approval card keeps to the asks channel.
             o_target, o_mode, o_meta = origin
             o_extra = {k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}
-            await self.send(o_target, text, o_mode, {**o_meta, **o_extra}, kind=kind, hold_exempt=True)
+            await self.send(o_target, text, o_mode, {**o_meta, **o_extra, **marks}, kind=kind, hold_exempt=True)
             return
         where = ownerroute.pick(self, ask=bool(ask), channel=channel, unprompted=unprompted,
                                 req=concerns, card=card)
@@ -5606,7 +5653,7 @@ class GateSessionManager:
                                       reply_to=str(meta.pop("telegram_reply_to", "") or ""))
                     meta["_card_text"], text = "\n\n".join(parts), parts[-1]
                     meta["_prepared_exact"] = True
-            await self.send(target, text, "telegram", meta, kind=kind, hold_exempt=True)
+            await self.send(target, text, "telegram", {**meta, **marks}, kind=kind, hold_exempt=True)
             return
         if "imessage" not in chats:
             logger.warning("[gate] no chat with the owner to send to; dropped a %s", kind)
@@ -5615,7 +5662,7 @@ class GateSessionManager:
         extra = {k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}
         if on_telegram_too:
             text = text.rstrip() + "\n\n" + sendpress.SEND_ON_TELEGRAM
-        await self.send(target, text, "imessage", {**meta, **extra}, kind=kind, hold_exempt=True)
+        await self.send(target, text, "imessage", {**meta, **extra, **marks}, kind=kind, hold_exempt=True)
 
     def _asking_message(self, rid: int) -> str:
         """The Telegram id of his own message that asked for this request, when he asked in his own Telegram
@@ -5822,7 +5869,8 @@ class GateSessionManager:
             chat_id=origin.chat_id, sender=origin.sender, sender_name=origin.sender_name, mode=origin.mode,
             subject=origin.subject or "", original_message=f"Held message from #{origin.id} to {label}",
             summary=f"Send to {label}", scopes=[], prompt=json.dumps(held, sort_keys=True, ensure_ascii=False),
-            state="pending", task_id=self.store.task_id_for_request(origin.id), bypass_dedupe=True)
+            state="pending", task_id=self.store.task_id_for_request(origin.id), bypass_dedupe=True,
+            born_of=origin.id)
         self.store.set_state(req.id, "pending", status={"held_message": held})
         logger.info(f"[gate] #%s: %s message to %s held for {_OWNER_FIRST} as #%s", origin.id, mode, target, req.id)
         try:
@@ -5846,19 +5894,19 @@ class GateSessionManager:
             except Exception as exc:
                 logger.warning("[gate] held message #%s could not be sent: %s", req.id, exc)
                 self.store.set_state(req.id, "failed", status={**(req.status or {}), "error": str(exc)})
-                await self.send_to_approver(f"The message to {held.get('label')} could not be sent: {exc}")
+                await self.send_to_approver(f"The message to {held.get('label')} could not be sent: {exc}", about=req)
                 return {"ok": False, "state": "failed", "error": str(exc)}
             self.store.set_state(req.id, "done", status={**(req.status or {}), "sent_by": actor})
             self.task_note(req, "done", f"{actor} approved the held message to {held.get('label')}", state="open")
             self._finish_waiting_origin(held)
-            await self.send_to_approver(f"Sent to {held.get('label')}.{self._still_waiting_line(req.id)}")
+            await self.send_to_approver(f"Sent to {held.get('label')}.{self._still_waiting_line(req.id)}", about=req)
             return {"ok": True, "state": "done", "error": ""}
         if d in ("no", "n", "stop", "drop", "reject", "decline", "discard", "deny", "cancel"):
             self.store.set_state(req.id, "rejected")
             ignoretask.record(self, req, actor=actor)
             self._finish_waiting_origin(held)
             await self.send_to_approver(f"Discarded the message to {held.get('label')}. Nothing was sent."
-                                        f"{self._still_waiting_line(req.id)}")
+                                        f"{self._still_waiting_line(req.id)}", about=req)
             return {"ok": True, "state": "rejected", "error": ""}
         return {"ok": False, "error": f"{self.ask_label(req)} needs a yes or a no", "state": req.state}
 
@@ -6380,6 +6428,8 @@ class GateSessionManager:
         self.store.task_event(task["id"], "request", f"{req.summary} [scopes: {', '.join(req.scopes)}]",
                               chat_id=session.chat_id, request_id=req.id, state=state,
                               title=req.summary if str(task["title"]).startswith("Thread with") else None)
+        # The places its words name, kept as a field of the request and resolved now (gate/destination.py).
+        destination.name_places(self, req, req.original_message, by_owner=session.is_approver())
 
     def task_note(self, req: Request, kind: str, text: str, state: Optional[str] = None) -> None:
         tid = self.store.task_id_for_request(req.id)
@@ -7029,7 +7079,7 @@ class GateSessionManager:
             chat_id=fresh.chat_id, sender=fresh.sender, sender_name=fresh.sender_name, mode=fresh.mode,
             subject=fresh.subject or "", original_message=words, summary=wording.work_name(f"{fresh.summary}: change"),
             scopes=list(fresh.scopes or ["web"]), prompt=prompt, state="approved", task_id=task_id,
-            bypass_dedupe=True)     # its words are the proposal's own, which is not this request
+            bypass_dedupe=True, born_of=fresh.id)     # its words are the proposal's own, which is not this request
         if not created:
             return ""
         if workactions.came_from_proactive(fresh):
@@ -7702,7 +7752,7 @@ class GateSessionManager:
                 (decision or "").strip().lower() in ("no", "n", "stop", "cancel", "abort", "drop", "reject", "decline"):
             # "#520 no" while #520 runs: stop it, from a text or the console alike.
             line = await self.stop_request(req, by=actor)
-            await self.send_to_approver(line)
+            await self.send_to_approver(line, about=req)
             return {"ok": True, "state": "rejected", "error": ""}
         req = self._reopen_unasked(req)
         if req.state not in ("pending",):
@@ -7712,6 +7762,8 @@ class GateSessionManager:
             # An email goes only on his press of Send on its own card: a typed go-ahead, a rule, a carried yes or any
             # other yes sends nothing and puts the card in front of him again (gate/sendpress.py).
             return await sendpress.reshow(self, req)
+        # His yes names the place its card shows, and words he adds name the places in them (gate/destination.py).
+        destination.on_decision(self, req, decision, note, actor)
         self._cancel_auto_followups(req.id, ["remind"])
         if "prepare" in (req.status or {}):
             from . import prepare
@@ -9462,7 +9514,7 @@ class GateSessionManager:
             # A retry is started by a new message ("try again", "let it ..."): its result
             # answers that message. Tied to the original ask, which already got the
             # failure, the result would be dropped as a second answer.
-            task_id=task_id, inbound_id=inbound_id or req.inbound_id, bypass_dedupe=True)
+            task_id=task_id, inbound_id=inbound_id or req.inbound_id, bypass_dedupe=True, born_of=req.id)
         status = req.status or {}
         if status.get("feed_source"):
             # A feed run keeps what makes it one (its source, and for a prepared run the item that triggered
@@ -9851,12 +9903,13 @@ class GateSessionManager:
         rows.sort(key=lambda r: (r.state != "pending", float(r.created_at or 0)), reverse=True)
         return rows[0] if rows else None
 
-    def join_paused_run(self, req: Request, note: str) -> bool:
+    def join_paused_run(self, req: Request, note: str, words: str = "") -> bool:
         """Keep his words for a run that waits for him; False when it no longer waits."""
         fresh = self.store.get_request(req.id)
         if fresh is None or fresh.state != "pending":
             return False
         self.store.put_status(req.id, self.JOINED, [*((fresh.status or {}).get(self.JOINED) or []), str(note)])
+        destination.name_places(self, req, words or note, by_owner=True)
         return True
 
     def _give_joined_words(self, rid: int) -> None:
@@ -10605,6 +10658,11 @@ class GateSessionManager:
                 status.get("deferred") or status.get("access_request") or status.get("confirm") or status.get("ask"))
             if not waiting:
                 self.store.finish_followup(row["id"], f"No longer waiting ({req.state}).")
+                return
+            from . import groupask
+            if groupask.is_group_card(self.store.newest_card(req.id)):
+                # A card in a group stays open where it was asked, as a question there does: never repeated.
+                self.store.finish_followup(row["id"], "Its card is open in the group.")
                 return
             await self.send_to_approver(self._reminder_text(req), kind="proactive", ask=req.id)
             self.store.finish_followup(row["id"], f"Reminded {_OWNER_FIRST}.")

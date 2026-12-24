@@ -9,7 +9,7 @@ import logging
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -156,7 +156,9 @@ CREATE TABLE IF NOT EXISTS requests (
   status_json TEXT,
   raw_output TEXT,
   created_at REAL NOT NULL,
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  origin_json TEXT NOT NULL DEFAULT '',   -- the chat it was asked in, as asked (gate/destination.py)
+  named_json TEXT NOT NULL DEFAULT ''     -- the places the owner named for it (gate/destination.py)
 );
 CREATE INDEX IF NOT EXISTS requests_state ON requests(state);
 
@@ -452,7 +454,9 @@ CREATE TABLE IF NOT EXISTS requests (
   task_id BIGINT,
   inbound_id BIGINT,
   schedule_id BIGINT,
-  schedule_kind TEXT NOT NULL DEFAULT ''
+  schedule_kind TEXT NOT NULL DEFAULT '',
+  origin_json TEXT NOT NULL DEFAULT '',
+  named_json TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS requests_state ON requests(state);
 CREATE INDEX IF NOT EXISTS requests_task_latest ON requests(task_id, id DESC);
@@ -858,6 +862,8 @@ class Request:
     inbound_id: Optional[int] = None
     schedule_id: Optional[int] = None
     schedule_kind: str = ""
+    origin: Dict[str, Any] = field(default_factory=dict)            # where it was asked (gate/destination.py)
+    named: List[Dict[str, Any]] = field(default_factory=list)       # the places the owner named for it
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Request":
@@ -873,6 +879,8 @@ class Request:
             inbound_id=(int(r["inbound_id"]) if "inbound_id" in r.keys() and r["inbound_id"] else None),
             schedule_id=(int(r["schedule_id"]) if "schedule_id" in r.keys() and r["schedule_id"] else None),
             schedule_kind=(str(r["schedule_kind"] or "") if "schedule_kind" in r.keys() else ""),
+            origin=json.loads((r["origin_json"] if "origin_json" in r.keys() else "") or "{}"),
+            named=json.loads((r["named_json"] if "named_json" in r.keys() else "") or "[]"),
         )
 
 
@@ -1187,7 +1195,7 @@ class Store:
                 have = {(r["table_name"], r["column_name"]) for r in self._db.execute(
                     "SELECT table_name, column_name FROM information_schema.columns "
                     "WHERE table_schema = current_schema() AND table_name IN "
-                    "('schedules', 'messages', 'threads')")}
+                    "('schedules', 'messages', 'threads', 'requests')")}
                 tables = {t for t, _ in have}
                 for table, column, ddl in (
                     ("schedules", "cadence_kind", "TEXT NOT NULL DEFAULT ''"),
@@ -1202,6 +1210,9 @@ class Store:
                     # silent); see roommode.py. Empty string means unset -- resolved by
                     # roommode.effective_mode(), not by this column's own default.
                     ("threads", "response_mode", "TEXT NOT NULL DEFAULT ''"),
+                    # Where a request was asked and the places the owner named for it (gate/destination.py).
+                    ("requests", "origin_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("requests", "named_json", "TEXT NOT NULL DEFAULT ''"),
                 ):
                     if table in tables and (table, column) not in have:
                         self._db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
@@ -1220,6 +1231,9 @@ class Store:
                     self._db.execute("ALTER TABLE requests ADD COLUMN schedule_id INTEGER")
                 if "schedule_kind" not in cols:
                     self._db.execute("ALTER TABLE requests ADD COLUMN schedule_kind TEXT NOT NULL DEFAULT ''")
+                for column in ("origin_json", "named_json"):
+                    if column not in cols:
+                        self._db.execute(f"ALTER TABLE requests ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
                 mcols = {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}
                 if "reply_to" not in mcols:
                     # Every outbound is linked to the inbound it answers and typed ack|answer,
@@ -5057,7 +5071,7 @@ class Store:
                             original_message: str, summary: str, scopes: List[str], prompt: str,
                             state: str, task_id: int, inbound_id: Optional[int] = None,
                             schedule_id: Optional[int] = None, schedule_kind: str = "",
-                            bypass_dedupe: bool = False) -> Tuple[Request, bool]:
+                            bypass_dedupe: bool = False, born_of: Optional[int] = None) -> Tuple[Request, bool]:
         """Create a request, or hand back an existing one that already covers it, and say
         which happened: ``(request, created)``. ``task_id`` is mandatory: a request is
         always part of a task.
@@ -5068,6 +5082,10 @@ class Store:
         last DEDUPE_WINDOW_S seconds, and is pending/approved/running or failed because
         of model quota exhaustion. See `bypass_dedupe`, used by an explicit retry, which
         must create a fresh request even when it repeats the same prompt.
+
+        Its origin is written with it, here, so no caller can forget it (gate/destination.py): the chat it was
+        asked in, with the reply details of the message that asked. `born_of` is the request this one carries on
+        (a held message, a retry, an agent): it keeps that request's origin and the places named for it.
 
         A caller that gets created=False back owns none of the consequences of having
         just made a request: it must not acknowledge it, must not execute it a second
@@ -5101,18 +5119,49 @@ class Store:
                         from .wording import is_usage_limit_failure
                         if status.get("quota_error") or is_usage_limit_failure(status):
                             return Request.from_row(candidate), False
+            origin_json, named_json = self._origin_locked(chat_id, mode, inbound_id, schedule_id, born_of)
             cur = self._db.execute(
                 "INSERT INTO requests(chat_id,sender,sender_name,mode,subject,original_message,summary,"
-                "scopes_json,prompt,prompt_sha256,state,created_at,updated_at,task_id,inbound_id,schedule_id,schedule_kind) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "scopes_json,prompt,prompt_sha256,state,created_at,updated_at,task_id,inbound_id,schedule_id,schedule_kind,"
+                "origin_json,named_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (chat_id, sender, sender_name, mode, subject, original_message, summary,
                  json.dumps(scopes), prompt, sha256(prompt), state, now, now, task_id, inbound_id,
-                 schedule_id, schedule_kind),
+                 schedule_id, schedule_kind, origin_json, named_json),
             )
             self._db.commit()
             rid = cur.lastrowid
         self.notify_change("request", int(rid))
         return self.get_request(rid), True  # type: ignore[return-value]
+
+    def _origin_locked(self, chat_id: str, mode: str, inbound_id: Optional[int], schedule_id: Optional[int],
+                       born_of: Optional[int]) -> Tuple[str, str]:
+        """(origin, named places) of a request being made, as JSON (gate/destination.py). Called with the lock held."""
+        from . import destination
+        if born_of:
+            row = self._db.execute("SELECT chat_id,mode,inbound_id,schedule_id,origin_json,named_json FROM requests "
+                                   "WHERE id=?", (int(born_of),)).fetchone()
+            if row is not None and row["origin_json"]:
+                return str(row["origin_json"]), str(row["named_json"] or "")
+            if row is not None:         # made before origins were kept
+                chat_id, mode = str(row["chat_id"]), str(row["mode"] or "")
+                inbound_id, schedule_id = row["inbound_id"], row["schedule_id"]
+        r = self._db.execute("SELECT mode, meta_json FROM threads WHERE chat_id=?", (chat_id,)).fetchone()
+        route = {"mode": r["mode"], "meta": json.loads(r["meta_json"] or "{}")} if r else None
+        return destination.dumps(destination.snapshot(chat_id, mode, route,
+                                                      asked=bool(inbound_id) and not schedule_id)), ""
+
+    def add_named_places(self, rid: int, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Places the owner named for this request, added to those kept (gate/destination.py). Returns them all."""
+        with self._lock:
+            row = self._db.execute("SELECT named_json FROM requests WHERE id=?", (int(rid),)).fetchone()
+            if row is None:
+                return []
+            kept = json.loads(row["named_json"] or "[]")
+            kept += [e for e in entries if e not in kept]
+            self._db.execute("UPDATE requests SET named_json=? WHERE id=?",
+                             (json.dumps(kept, ensure_ascii=False), int(rid)))
+            self._db.commit()
+        return kept
 
     def create_prepared_request(self, *, source: str, item: Dict[str, Any], task: str,
                                 kind: str, prompt: str, scopes: List[str], task_id: int,

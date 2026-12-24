@@ -865,8 +865,9 @@ async def from_run(manager: Any, req: Any, key: str, value: Any) -> str:
                 "chat cannot be reached from this run. Tell him it is unchanged.")
     sw = ask.options[0][0]
     card, shown, meta = _prepare(session, ask)
-    await manager.send(session.chat_id, shown, session.mode, {**(session.reply_meta or {}), **meta},
-                       record=False, kind="reply")
+    from . import destination
+    await manager.send(session.chat_id, shown, session.mode,
+                       {**(session.reply_meta or {}), **meta, destination.TO_HIM: "a card"}, record=False, kind="reply")
     manager.store.add_message(getattr(session, "record_id", None) or session.chat_id, "outbound", shown, session.mode)
     tail = " Send him nothing more about this setting; the card is the message."
     if card.state is None or not card.buttons:

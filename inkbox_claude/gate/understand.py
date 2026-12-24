@@ -49,6 +49,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from . import destination
 from . import settings as _settings
 
 logger = logging.getLogger(__name__)
@@ -142,6 +143,9 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
  "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
  "after": {"ref": "<T78 | R56 | Q34, or reply T78 for a reply on that task>", "what": "<it, in his words>"},
  "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<words he wrote to go with it, never his instruction; else empty>"},
+ "send_to": ["<each chat or person his words tell you to send, post or forward something to, by its full name as the
+              conversation knows it, the one a draft in it is for when he says to send that; himself never; leave out
+              when he names nobody: the answer then comes back here>"],
  "workstream": "<one of his workstreams, or empty>",
  "place": "<the one system or mailbox the thing lives in, or empty>",
  "reads": ["<scope>"], "writes": ["<scope>"],
@@ -788,6 +792,14 @@ async def _shadow(session: Any, body: str, record: Any) -> None:
         logger.exception("[understand] shadow decision failed")
 
 
+def _send_to(d: Dict[str, Any]) -> List[str]:
+    """The places his words name to send something to, by name (gate/destination.py resolves and keeps them)."""
+    raw = d.get("send_to")
+    raw = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
+    return [n for n in dict.fromkeys(" ".join(str(x or "").split()) for x in [*raw, fwd.get("to")]) if n]
+
+
 def _brief(call: Call, verdict: Verdict) -> str:
     """The decision, as the run reads it first."""
     d = call.decision or {}
@@ -861,7 +873,7 @@ async def _join_live_work(session: Any, body: str, verdict: Verdict, task_ref: i
             ownernamed.add_to_run(m.store, req, reads)
             req = m.store.get_request(req.id) or req
         if req.state == "pending":
-            if not m.join_paused_run(req, wording.steer_note(session._sender_name() or _owner(), body)):
+            if not m.join_paused_run(req, wording.steer_note(session._sender_name() or _owner(), body), words=body):
                 return ""
             task = m.store.get_task(int(task_ref))
             if task:
@@ -884,8 +896,10 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     m = session.m
     d = call.decision or {}
     if task_ref and not verdict.ask and d.get("separate") is not True:
+        live = m.live_work_of(task_ref, session._owners_request) if _send_to(d) else None
         joined = await _join_live_work(session, body, verdict, task_ref)
         if joined:
+            destination.name_places(m, live, "", by_owner=True, chosen=_send_to(d))
             return joined
     out = RouterOutput(task=f"T{task_ref}" if task_ref else "new", task_title=verdict.name)
     task = m.resolve_task(session, out, message=body)
@@ -916,6 +930,7 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     except Exception:  # noqa: BLE001
         logger.debug("[understand] the decision could not be kept on #%s", req.id, exc_info=True)
     m.record_request_on_task(req, task, session)
+    destination.name_places(m, req, "", by_owner=True, chosen=_send_to(d))
     if verdict.ask:
         status = {"deferred": {"kind": "ask", "id": "understand", "input": {"question": verdict.ask["question"]}},
                   "ask": {"question": verdict.ask["question"], "options": verdict.ask["choices"], "kind": "input",
@@ -985,6 +1000,7 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             if added:
                 logger.info("[understand] #%s gains reads with his answer: %s", req.id, added)
             req = m.store.get_request(req.id) or req
+        destination.name_places(m, req, "", by_owner=True, chosen=_send_to(d))
         from . import askcard, cardedit, wording
         answer = " ".join(str(d.get("answer") or "").split()) or " ".join(str(body or "").split())
         session._understand_acted = True
@@ -1015,6 +1031,7 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         req = m.store.get_request(int(verdict.target))
         if req is None:
             return ""
+        destination.name_places(m, req, "", by_owner=True, chosen=_send_to(d))
         if wants == "stop_running":
             session._understand_acted = True
             line = await m.stop_work(req)
@@ -1161,6 +1178,7 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
         return f"deduped onto #{req.id}"
     session._understand_acted = True
     m.record_request_on_task(req, task, session)
+    destination.name_places(m, req, "", by_owner=True, chosen=[dest["to"]])
     own = " ".join(str(_owner_words(body)).split())
     status = {**(req.status or {}), "ok": False, "held": True,
               "understood": {k: d.get(k) for k in ("refers_to", "wants", "forward") if d.get(k)},

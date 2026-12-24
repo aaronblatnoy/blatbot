@@ -84,6 +84,8 @@ def test_a_stop_ends_every_run_of_the_task_and_its_waiting_cards_in_any_chat(gat
 def test_a_stop_does_not_call_a_message_to_himself_sent(gate):
     m, sent = gate
     r = work(m, m.store.create_task("Lease letter"))
+    from inkbox_claude.gate import destination      # the group is one he said yes to: any other is held for him first
+    destination.by_yes(m, r, {"who": "Tenants", "target": GROUP, "mode": "telegram", "meta": {}})
 
     async def go():
         token = runguard.bind(r.id)

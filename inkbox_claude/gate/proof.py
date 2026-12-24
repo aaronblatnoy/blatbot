@@ -302,7 +302,7 @@ async def send(args, manager, request, log=None):
         request = manager.store.get_request((request.status or {}).get("action_parent_id"))
         if not request or not manager._asked_by_owner(request) or running(request):
             return "The original build is unavailable or still running."
-    from . import imagetool, outcomes, replystyle
+    from . import destination, imagetool, outcomes, replystyle
     root = imagetool.GENERATED_DIR / "proof"
     try:
         evidence = await capture(args["url"], root, bool(args.get("record_video")), args.get("actions") or []) if args.get("url") else {"images": [], "videos": []}
@@ -327,7 +327,8 @@ async def send(args, manager, request, log=None):
         caption = header + "\n\n" + replystyle.plain(description)      # whole: nothing he reads is cut
         result = await manager.send(dest["target"], caption, dest["mode"], {
             **dest["meta"], "generated_images": evidence["images"], "generated_videos": evidence["videos"],
-            "photo_caption": True, "_reply_shaped": True, "_build_proof": True, "_request_id": request.id},
+            "photo_caption": True, "_reply_shaped": True, "_build_proof": True, "_request_id": request.id,
+            destination.TALK: True},
             chat_id=dest["record"], record=False)
         if result is None or (isinstance(result, dict) and result.get("suppressed")):
             return "Proof delivery was not confirmed. Try again before claiming completion."

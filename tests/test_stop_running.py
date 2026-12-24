@@ -105,6 +105,8 @@ def test_send_attempted_after_cancel_is_refused(tmp_path):
     r = m.store.create_request(chat_id="c1", sender="a", sender_name="A", mode="imessage", subject="",
                                original_message="m", summary="s", scopes=["web"], prompt="p",
                                state="running", task_id=t["id"])
+    from inkbox_claude.gate import destination      # a place he said yes to: any other is held for him first
+    destination.by_yes(m, r, {"who": "group-1", "target": "whatsapp:group-1", "mode": "whatsapp", "meta": {}})
 
     async def go():
         token = runguard.bind(r.id)
