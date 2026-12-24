@@ -244,3 +244,10 @@ def test_his_own_email_that_starts_an_agent_has_the_same_card(phone, monkeypatch
     text, rows = phone.last()
     assert "Will do:\n• " + "\n• ".join(OUTLINE) in text and "Brief:" not in text and "Original email" in text
     assert [b for r in rows for b in r] == ["Start", "Edit", "Skip", "More"]
+
+
+def test_the_work_a_brief_names_first_is_never_left_out():
+    brief = ("Add a CSV export of the task list to the tracker. Also add a reminder the day before a task is due: one "
+             "message to its owner. Then run the tests.")
+    assert outline.split(brief) == ["Add a CSV export of the task list", "Add a reminder the day before a task is due",
+                                    "Run the tests"]

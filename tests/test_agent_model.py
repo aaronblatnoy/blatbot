@@ -91,7 +91,7 @@ def test_his_model_and_effort_reach_a_file_agent_as_settings(manager, monkeypatc
     workactions.hold_agent(manager, req, {'brief': 'Make the deck.', 'model': 'haiku', 'effort': 'low',
                                           'outline': OUTLINE})
     args = manager.store.get_request(req.id).status['confirm']['args']
-    assert args == {'brief': 'Make the deck.', 'model': 'claude-opus-5-6', 'effort': 'xhigh'}
+    assert args == {'brief': 'Make the deck.', 'model': 'claude-opus-5-6', 'effort': 'xhigh', 'outline': OUTLINE}
     asyncio.run(workactions.perform_agent(manager, req, args))
     row = workers._read(prepared[0].id)
     monkeypatch.setattr(workers, '_docpython', lambda: workers.Path('/usr/bin/python3'))

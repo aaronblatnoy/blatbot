@@ -43,6 +43,7 @@ _WORK_VERBS = frozenset("adopt configure convert demo disable enable expose extr
 # else before the last of the others that fits.
 _CLAUSE_JOINTS = frozenset("that which who so because before after where when until while as what".split())
 _JOINTS = frozenset("with without using for from in on at by via through including".split())
+_LAST_JOINTS = frozenset("to and or of".split())       # only when nothing better fits: the work named first is never dropped
 _DANGLING = frozenset("a an the to of for with from in on at by and or but as that which its their your is are".split())
 
 
@@ -88,8 +89,10 @@ def _fit(clause: str, most: int = WORDS_MAX) -> str:
     if len(words) <= most:
         return _tidy(clause)
     span = range(3, most + 1)
-    at = [i for i in span if words[i].casefold() in _CLAUSE_JOINTS or words[i - 1].endswith((",", ":"))][:1] or \
-        [i for i in span if words[i].casefold() in _JOINTS][-1:]
+    at = [i for i in span if words[i - 1].endswith((",", ":"))][-1:] or \
+        [i for i in span if words[i].casefold() in _CLAUSE_JOINTS][:1] or \
+        [i for i in span if words[i].casefold() in _JOINTS][-1:] or \
+        [i for i in span if words[i].casefold() in _LAST_JOINTS][-1:]
     head = words[:at[0]] if at else []
     while head and head[-1].casefold() in _DANGLING:
         head.pop()
