@@ -315,28 +315,38 @@ class GateSession:
         # must not be written from it.
         return self.chat_id
 
-    # -- typing indicator (iMessage) --------------------------------------
+    # -- typing indicator ---------------------------------------------------
+    TYPING_EVERY_S = 4.0
+    TYPING_CAP_S = 90.0      # no pulse outlives this without a fresh typing_start
+    _typing_until: float = 0.0
+
     def typing_start(self) -> None:
-        """Show "Blatbot is typing" while a message is decided or its request runs.
-        iMessage only; the indicator expires on Apple's side, so it is re-sent every
-        few seconds until typing_stop."""
+        """Show "typing" in this session's own chat while an answer to it is written.
+        iMessage and Telegram only. The indicator expires on its own, so it is re-sent every
+        few seconds until typing_stop, or until TYPING_CAP_S after the last typing_start."""
         if self.m.typing_fn is None:
             return
         if self.mode == "imessage" and not (self.reply_meta or {}).get("conversation_id"):
             return
         if self.mode not in ("imessage", "telegram"):
             return
+        meta = dict(self.reply_meta or {})
+        if self.mode == "telegram" and self.chat_id.startswith("tg:"):
+            # The chat that asked, whatever chat the routing details at hand were taken from.
+            meta["telegram_chat_id"] = self.chat_id.removeprefix("tg:")
+        self._typing_until = time.monotonic() + self.TYPING_CAP_S
         if self._typing is not None and not self._typing.done():
             return
-        meta = dict(self.reply_meta)
-
         mode = self.mode
 
         async def pulse() -> None:
+            me = asyncio.current_task()
             try:
-                while True:
-                    await self.m.typing_fn(self.chat_id, mode, meta)
-                    await asyncio.sleep(4)
+                # A pulse this session no longer holds ends itself: a cancel that arrives while the ping is on
+                # the network can be lost in the HTTP client, and such a pulse would otherwise never end.
+                while self._typing is me and time.monotonic() < self._typing_until:
+                    await asyncio.wait_for(self.m.typing_fn(self.chat_id, mode, meta), 10)
+                    await asyncio.sleep(self.TYPING_EVERY_S)
             except asyncio.CancelledError:
                 pass
             except Exception:
@@ -9329,7 +9339,9 @@ class GateSessionManager:
                     await session.send_to_sender(line, role=f"progress:{req.id}:{int(time.time())}" if progress else "ack")
                 finally:
                     session.inbound_id = prev
-            session.typing_start()           # the send stopped the pulse; the run continues
+            fresh = self.store.get_request(req.id)
+            if fresh is not None and fresh.state == "running" and getattr(self, "_run_sessions", {}).get(req.id) is session:
+                session.typing_start()       # the send stopped the pulse; the run continues
         except Exception:
             logger.debug("[gate] slow ack failed", exc_info=True)
 
@@ -9944,7 +9956,9 @@ class GateSessionManager:
         usage_retry = ((fresh.status or {}).get("usage_retry", False) if fresh else False)
         session = getattr(self, "_run_sessions", {}).get(req.id) or self.get(req.chat_id)
         slow_ack: Optional[asyncio.Task] = None
-        if notify and req.mode in ("imessage", "telegram"):
+        if notify and req.mode in ("imessage", "telegram") and req.id in getattr(self, "_run_sessions", {}):
+            # Only a run somebody's message started. A timer's or a feed's run has no session of its own: it
+            # borrows the chat's live one, and nobody there is waiting for an answer.
             session.typing_start()
         if notify and req.mode in ("imessage", "telegram") and not (req.status or {}).get("silent_action"):
             slow_ack = asyncio.create_task(self._ack_if_slow(session, req))
