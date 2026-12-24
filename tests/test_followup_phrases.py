@@ -752,7 +752,7 @@ async def test_progress_question_after_failure_is_answered_from_the_row(manager,
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("any update?", mode="imessage", meta=approver_meta())
     # The answer states the state: it failed and why, never the success wording, never a yes or a no.
-    assert any("do the thing. Request timed out." in s[1] and not s[1].lower().startswith(("yes", "no "))
+    assert any("do the thing: Request timed out." in s[1] and not s[1].lower().startswith(("yes", "no "))
                for s in sent)
     assert not any("Last finished" in s[1] for s in sent)
     # No new request was created from this question.
