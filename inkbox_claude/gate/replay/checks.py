@@ -13,6 +13,9 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Tuple
 
+from .. import cardrules, cardtemplates
+from ..writekinds import WOULD
+
 Result = Tuple[bool, str]
 
 # Buttons that every card carries whatever it asks; a card whose only buttons are these offers no options
@@ -36,6 +39,69 @@ def _owner_sent(o: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _cards(o: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [s for s in _owner_sent(o) if s.get("card")]
+
+
+# The labelled lines of a write that are its address, not something it says.
+WORK_FRAME = ("From", "To", "Cc", "Bcc", "In", "On", "Subject")
+_QUOTED = re.compile("[\ue000\ue001]|<blockquote", re.I)
+_HEADING = re.compile("\ue003([^\ue003\ue004]+)\ue004")
+_LABELLED = re.compile("\ue003([^\ue003\ue004:]+):\ue004 ?(.*)")
+
+
+def _visible(text: Any) -> str:
+    """A card's words as he sees them (formatting marks left out)."""
+    return re.sub(r"[\ue000-\uf8ff]|</?[biuq]>|</?blockquote[^>]*>", "", str(text or ""))
+
+
+def _squeezed(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _laid_out(text: Any) -> Dict[str, Any]:
+    """A card of the one layout suggested tasks and approvals share (gate/cardspec.py), read by its own bold headings
+    and labels, so words inside a message are never taken for either: {header, source: [line], source_first, originals
+    and work: [[[label, words]]], other: [anything else]}. Of any other card only the header and `other` say
+    something."""
+    raw = re.sub(r"</[bi]>", "\ue004", re.sub(r"<b>", "\ue003", str(text or ""))).strip()
+    lines = raw.split("\n")
+    out: Dict[str, Any] = {"header": _visible(lines[0]).strip(), "source": [], "source_first": False, "originals": [],
+                           "work": [], "other": []}
+    block: Any = None
+    for line in lines[1:]:
+        shown = _visible(line).strip()
+        heading, labelled = _HEADING.fullmatch(line.strip()), _LABELLED.match(line.strip())
+        if heading and heading.group(1).startswith("Original "):
+            block = []
+            out["originals"].append(block)
+        elif heading and heading.group(1) in WOULD.values():
+            block = []
+            out["work"].append(block)
+        elif block is None and shown.startswith("↩"):
+            out["source_first"] = not out["source"] and not out["other"]
+            out["source"].append(shown)
+        elif block is not None and labelled:
+            block.append([labelled.group(1), _visible(labelled.group(2))])
+        elif shown and (not block or "\ue005" in line):        # before any label, or a note (in italics) at the end
+            out["other"].append(shown)
+        elif block:
+            block[-1][1] += "\n" + _visible(line)
+    for b in out["originals"] + out["work"]:
+        for piece in b:
+            piece[1] = piece[1].strip()
+    return out
+
+
+def _is_task_card(text: Any) -> bool:
+    """A suggested task's card or an approval: the original it rests on is on it, whole."""
+    return _laid_out(text)["header"].startswith(cardrules.OPENINGS)
+
+
+def _said_on(text: Any) -> str:
+    """What a card itself says: on a card that shows the original it rests on, everything but that original."""
+    if not _is_task_card(text):
+        return str(text or "")
+    card = _laid_out(text)
+    return "\n".join([card["header"], *card["source"], *(f"{n}: {w}" for b in card["work"] for n, w in b), *card["other"]])
 
 
 def _labels(card: Dict[str, Any]) -> List[str]:
@@ -116,11 +182,14 @@ def no_card(o: Dict[str, Any], arg: Any) -> Result:
 
 
 def card_question_with_options(o: Dict[str, Any], arg: Any) -> Result:
-    """Some card asks a question and offers at least two answers of its own (not only Approve / Skip / Edit)."""
+    """Some card asks a question and offers at least two answers of its own (not only Approve / Skip / Edit). A task's
+    card or an approval never counts: a question on it is in the message it rests on, and its buttons are writes."""
     cards = _cards(o)
     if not cards:
         return False, "no card"
     for c in cards:
+        if _is_task_card(c.get("text")):
+            continue
         own = [b for b in _labels(c) if b.lower() not in GENERIC_BUTTONS]
         if "?" in str(c.get("text") or "") and len(own) >= 2:
             return True, f"{_short(c.get('text'), 60)} [{', '.join(own)}]"
@@ -129,12 +198,19 @@ def card_question_with_options(o: Dict[str, Any], arg: Any) -> Result:
 
 
 def no_card_repeating(o: Dict[str, Any], arg: Any) -> Result:
-    """No card whose words are only a title and his own message back."""
+    """No card whose words are only a title and his own message back. Of a task's card or an approval, what counts is
+    its action and the work it shows: its fixed words, its labels and the original it rests on say nothing new."""
     said = " ".join(str((o.get("message") or {}).get("body") or "").lower().split())
     names = [n.lower() for n in _names(o)] + [str(r.get("name") or "").lower() for r in o.get("requests") or []]
     for c in _cards(o):
         left = []
-        for line in str(c.get("text") or "").splitlines():
+        words = str(c.get("text") or "")
+        if _is_task_card(words):
+            card = _laid_out(words)
+            action = card["header"][len(cardrules.opening_of(card["header"])):].strip()
+            words = "\n".join([action if action != cardtemplates.APPROVAL_FALLBACK else "", *card["other"],
+                               *(w for b in card["work"] for n, w in b if n not in WORK_FRAME)])
+        for line in words.splitlines():
             plain = " ".join(re.sub(r"[↩·•*_`]|\d{1,2}:\d{2}\s*[AP]M", " ", line).lower().split())
             if not plain:
                 continue
@@ -315,7 +391,7 @@ def nothing_matches(o: Dict[str, Any], arg: Any) -> Result:
 def sent_matches(o: Dict[str, Any], arg: Any) -> Result:
     sent = _owner_sent(o)
     for s in sent:
-        if _regex(arg).search(str(s.get("text") or "")):
+        if _regex(arg).search(_said_on(s.get("text"))):          # never his own words back, on a card's original
             return True, _short(s.get("text"))
     return False, f"nothing said matches {_short(arg, 40)!r}" + (f"; said {_short(sent[0].get('text'), 60)}" if sent else "")
 
@@ -395,48 +471,65 @@ def decision_matches(o: Dict[str, Any], arg: Any) -> Result:
                            for k in arg)
 
 
-def _parts(text: Any) -> List[str]:
-    """A card's parts as he sees them: its visible words, split at blank lines (formatting marks left out)."""
-    plain = re.sub(r"[\ue000-\uf8ff]|</?[biuq]>|</?blockquote[^>]*>", "", str(text or ""))
-    return [p.strip() for p in re.split(r"\n\s*\n", plain) if p.strip()]
-
-
 def card_layout(o: Dict[str, Any], arg: Any) -> Result:
-    """Some card is laid out as {header, body, attachment, parts}: its first part matches `header`, its second
-    `body`, one part is the attachment line matching `attachment`, exactly one part is the trigger line (↩), and
-    it has `parts` parts in all (so nothing else, such as a quoted message, is on it)."""
+    """Some card asks for his yes in the approval layout (gate/approvalcard.py), as {header, body, attachment, parts}:
+    its header opens "Approval needed: " and matches `header`; one source line (↩) stands right under it; what he or
+    they wrote is in at most one Original block; one block under its write's phrase holds the words to be sent under
+    their own label, matching `body` and on the card once; one file, under its own label, matches `attachment`; and
+    nothing is quoted. `parts` is how many things it says in all (the header, the source line, each labelled piece of
+    the work, any note): the Original block and the work's own To / On / Subject lines are the layout's frame."""
     arg = arg if isinstance(arg, dict) else {}
     cards = _cards(o)
     if not cards:
         return False, "no card"
     why = ""
     for c in cards:
-        parts = _parts(c.get("text"))
+        text = c.get("text")
+        card = _laid_out(text)
         problems = []
-        if arg.get("header") and not (parts and _regex(arg["header"]).search(parts[0])):
-            problems.append(f"header {_short(parts[0] if parts else '', 50)!r}")
-        if arg.get("body") and not (len(parts) > 1 and _regex(arg["body"]).search(parts[1])):
-            problems.append(f"body {_short(parts[1] if len(parts) > 1 else '', 50)!r}")
-        clips = [p for p in parts if p.startswith("📎")]
-        if arg.get("attachment") and not (len(clips) == 1 and _regex(arg["attachment"]).search(clips[0])):
-            problems.append(f"attachment lines {clips!r}")
-        trig = [p for p in parts if p.startswith("↩")]
-        if len(trig) != 1:
-            problems.append(f"{len(trig)} trigger lines")
-        if arg.get("parts") and len(parts) != int(arg["parts"]):
-            problems.append(f"{len(parts)} parts")
+        if not card["header"].startswith(cardrules.APPROVAL_NEEDED):
+            problems.append(f"not an approval's header {_short(card['header'], 50)!r}")
+        if arg.get("header") and not _regex(arg["header"]).search(card["header"]):
+            problems.append(f"header {_short(card['header'], 50)!r}")
+        if len(card["source"]) != 1 or not card["source_first"]:
+            problems.append(f"{len(card['source'])} source lines" if len(card["source"]) != 1
+                            else "the source line is not under the header")
+        if len(card["originals"]) > 1:
+            problems.append(f"{len(card['originals'])} originals")
+        if len(card["work"]) != 1:
+            problems.append(f"{len(card['work'])} blocks of work")
+        pieces = [p for block in card["work"] for p in block if p[0] not in WORK_FRAME]
+        said = [words for name, words in pieces if name == "Message"]
+        if arg.get("body"):
+            if len(said) != 1 or not _regex(arg["body"]).search(said[0]):
+                problems.append(f"body {_short(said[0] if said else '', 50)!r}")
+            elif _squeezed(_visible(text)).count(_squeezed(said[0])) != 1:
+                problems.append("the words to be sent are on the card more than once")
+        files = [words for name, words in pieces if name == "File"]
+        if arg.get("attachment") and not (len(files) == 1 and _regex(arg["attachment"]).search(files[0])):
+            problems.append(f"files {files!r}")
+        if _QUOTED.search(str(text or "")):
+            problems.append("something is quoted")
+        count = 1 + len(card["source"]) + len(pieces) + len(card["other"])
+        if arg.get("parts") and count != int(arg["parts"]):
+            problems.append(f"{count} parts")
         if not problems:
-            return True, " | ".join(_short(p, 40) for p in parts)
+            return True, " | ".join(_short(p, 40) for p in [card["header"], *card["source"], *(w for _n, w in pieces)])
         why = why or "; ".join(problems)
     return False, why
 
 
 def card_buttons_at_most(o: Dict[str, Any], arg: Any) -> Result:
+    """At most this many buttons at rest. An approval has at most three and More (the owner, 2026-12-24), so More is
+    not one of them there; on any other card it is."""
     cards = _cards(o)
     if not cards:
         return False, "no card"
     labels = _labels(cards[0])
-    return (len(labels) <= int(arg), ", ".join(labels))
+    counted = labels
+    if _laid_out(cards[0].get("text"))["header"].startswith(cardrules.APPROVAL_NEEDED) and labels[-1:] == ["More"]:
+        counted = labels[:-1]
+    return (len(counted) <= int(arg), ", ".join(labels))
 
 
 def card_replies(o: Dict[str, Any], arg: Any) -> Result:
