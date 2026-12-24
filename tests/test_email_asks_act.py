@@ -34,7 +34,7 @@ from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import _manager, _recorded
 from tests.test_askcard import OWNER_TG, cards, tap_of  # noqa: F401
 from tests.test_card_spec import (ACCOUNT, DRAFT, READS, ROW, SEND, SERVER, card, finish, good, labels, mailbox,
-                                  original, prepared)
+                                  original, prepared, work_of)
 from tests.test_card_spec import READY as SPEC_READY
 from tests.test_card_spec import check as spec_check  # noqa: F401
 from tests.test_draft_button import held_reply  # noqa: F401
@@ -112,6 +112,13 @@ def press(m, rid, choice, text):
     return asyncio.run(go())
 
 
+def press_work(m, req):
+    """His tap on the card of the work this email asks for: (the request that holds it, what the tap did)."""
+    child = work_of(m, req)
+    text, _markup = deliver_card(m, child)
+    return child.id, press(m, child.id, "yes", text)
+
+
 def sends(m):
     return [c for c in m.send.await_args_list]
 
@@ -174,7 +181,7 @@ def test_incident_a_the_press_carries_out_exactly_that_send_once_then_done(a):
     data = readycard.email_data(fresh, manager=a)
     after, _ = cardspec.email_card(data, "plain", req=fresh)
     assert f"{cardspec.DONE}\nSent 2 files to you on iMessage\nFiles: {NAMES}" in after
-    assert cardspec.WILL_DO not in after and data["writes"] == []
+    assert "I would " not in after and data["writes"] == []
     assert cardspec.validate("email own", after, None, [], done=True) == []
     # A second press does nothing.
     again = press(a, req.id, "yes", text)
@@ -214,11 +221,11 @@ def test_incident_a_from_a_proven_role_member_the_same_request_and_press(a):
     req = requested_send(a, "Dana Reyes <dana@example.org>")
     assert "This email is from Dana Reyes, club officer, confirmed." in req.prompt
     text, markup = deliver_card(a, req)
-    # Someone else's email gets its reply too: the requested send first, then the reply's Send and Draft.
-    assert labels(markup) == ["Send on iMessage", "Send", "Draft", "Edit", "Skip"] and sends(a) == []
-    child = req.status["prepare"][readycard.CARRIES][0]
-    assert child["tool"] == outcomes.SEND_TOOL and markup[0][0]["callback_data"] == f"ask:{child['id']}:yes"
-    assert press(a, child["id"], "yes", text)["result"] == "approved" and len(sends(a)) == 1
+    # Someone else's email gets its reply on one card and the requested send on another.
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"] and sends(a) == []
+    assert labels(card(a, work_of(a, req))[1]) == ["Send on iMessage", "Edit", "Skip"]
+    assert work_of(a, req).status["confirm"]["tool"] == outcomes.SEND_TOOL
+    assert press_work(a, req)[1]["result"] == "approved" and len(sends(a)) == 1
     assert sends(a)[0].args[2] == "imessage"
     a.caller.perform.assert_not_awaited()                         # the reply was not sent: it waits on its own Send
     assert a.store.get_request(req.id).state == "pending"
@@ -227,8 +234,9 @@ def test_incident_a_from_a_proven_role_member_the_same_request_and_press(a):
 def test_incident_a_from_an_unknown_sender_no_widening_and_the_same_request(a):
     req = requested_send(a, "Pat Doe <pat@example.com>")
     assert req.scopes == NO_WEB and mailwork.SENDER_UNKNOWN in req.prompt
-    text, markup = deliver_card(a, req)
+    text, markup = deliver_card(a, work_of(a, req))
     assert labels(markup)[0] == "Send on iMessage" and sends(a) == []
+    assert "Note: " + cardspec.SENDER_UNKNOWN in visible(text)
 
 
 def test_incident_a_the_files_to_another_person_are_requested_too(a):
@@ -279,23 +287,26 @@ def test_incident_b_the_cards_buttons_will_do_and_reply(m):
     assert "This email is from Dana Reyes, club officer, confirmed." in req.prompt
     req = finish(m, req)
     assert req.state == "pending" and req.status["confirm"]["tool"] == SEND       # the reply, built by code
-    text, markup = card(m, req)
+    reply, reply_markup = card(m, req)
+    assert labels(reply_markup) == ["Send", "Draft", "Edit", "Skip"]
+    assert "being changed" in visible(reply) and "checks out" not in visible(reply)
+    assert cardspec.validate("email ready", reply, reply_markup, []) == []
+    text, markup = card(m, work_of(m, req))
     shown = visible(text)
-    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
+    assert labels(markup) == ["Update member", "Edit", "Skip"]
     # The steps stay in the record, not on the card at rest (the owner, 2026-12-19).
     assert cardspec.WHAT_I_DID not in shown and "1. Read Dana Reyes's email" not in shown
     head, lines, _reply = next(b for b in cardspec.blocks_of(text) if not b[2])
-    assert head == "I would change" and cardspec.blocks_of(text)[0][0] == head        # the main write first
+    assert head == "I would change" and len(cardspec.blocks_of(text)) == 1
     assert "Dana Reyes's position on the club site: Co-President → Grand Admiral" in lines
-    assert "being changed" in shown and "checks out" not in shown
-    assert cardspec.validate("email ready", text, markup, []) == []
-    child = req.status["prepare"][readycard.CARRIES][0]["id"]
+    assert cardspec.validate("ready", text, markup, []) == []
     m.caller.perform.assert_not_awaited()
-    # His tap on the work's button carries out exactly that call, once; the reply keeps its buttons.
-    deliver_card(m, req)
-    assert press(m, child, "yes", text)["result"] == "approved"
+    # His tap on the work's button carries out exactly that call, once; the reply still waits on its own card.
+    child, out = press_work(m, req)
+    assert out["result"] == "approved"
     m.caller.perform.assert_awaited_once_with(SITE_TOOL, SITE_ARGS)
-    assert readycard.done_entries(m.store.get_request(req.id))
+    assert readycard.done_entries(m.store.get_request(child))
+    assert m.store.get_request(req.id).state == "pending"
 
 
 def test_incident_b_a_reply_that_looks_into_it_is_prepared_again_then_drafted_directly(m, monkeypatch):
@@ -316,7 +327,8 @@ def test_incident_b_a_reply_that_looks_into_it_is_prepared_again_then_drafted_di
                  allowed=run_tools(req))[1].startswith(permhook.HELD_PREFIX)
     req = finish(m, req)
     text, markup = card(m, req)
-    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
+    assert labels(card(m, work_of(m, req))[1]) == ["Update member", "Edit", "Skip"]
     assert "being changed" in visible(text) and "checks out" not in visible(text)
 
 
@@ -456,27 +468,9 @@ def _b(x):
     return f"{telegram.BOLD[0]}{x}{telegram.BOLD[1]}"
 
 
-REPLY_AT = _b(cardspec.WILL_DO) + "\n" + _b("From:")        # the reply, under "I would also" (the work is main)
-
-
-def _drop_block(text, label):
-    start = text.index(_b(label))
-    end = text.index("\n\n" + REPLY_AT)
-    return text[:start].rstrip("\n") + text[end:]
-
-
-def _move_will_do_after_reply(text):
-    start = text.index(_b("I would change"))
-    end = text.index("\n\n" + REPLY_AT)
-    block = text[start:end]
-    return text[:start].rstrip("\n") + text[end:] + "\n\n" + block
-
-
 NEW_RULES = [
-    ("no block for a write", lambda t, mk: (_drop_block(t, "I would change"), mk, False),
-     "a write button with no 'I would also' block"),
-    ("the main write after the reply", lambda t, mk: (_move_will_do_after_reply(t), mk, False),
-     "the first work block is 'I would also'"),
+    ("a write of another kind beside the reply", lambda t, mk: (
+        t, mk + [[{"text": "Update member", "callback_data": "ask:8:yes"}]], False), cardspec.TASK_RULES["one task"]),
     ("a reply with no Send or Draft", lambda t, mk: (t, [[b for b in mk[0] if b["text"] not in ("Send", "Draft")]
                                                          + [b for row in mk[1:] for b in row]], False),
      "a Draft reply with no Send or Draft and no line saying why"),
@@ -502,9 +496,8 @@ def test_a_draft_reply_with_no_buttons_passes_when_one_line_says_why():
 
 def test_the_specification_text_names_every_heading_in_order():
     doc = cardspec.__doc__
-    order = [doc.index(f"<bold>{x}</bold>") for x in (cardspec.ORIGINAL, cardspec.DONE, cardspec.WILL_DO,
-                                                       cardspec.REPLY_HEADING)]
-    assert order == sorted(order) and f"<bold>{cardspec.WHAT_I_DID}</bold>" not in doc
+    order = [doc.index(f"<bold>{x}</bold>") for x in (cardspec.ORIGINAL, cardspec.DONE, cardspec.REPLY_HEADING)]
+    assert order == sorted(order) and "I would also" not in doc and f"<bold>{cardspec.WHAT_I_DID}</bold>" not in doc
     assert SPEC_READY["options"] == ["send", "draft"] and ROW["id"] and original()
 
 

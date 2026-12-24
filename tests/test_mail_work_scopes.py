@@ -24,7 +24,7 @@ from inkbox_claude.gate import (cardspec, feedspecs, mailwork, originals, permho
                                 workactions)
 from inkbox_claude.gate import scopes as scopes_mod
 from tests.test_askcard import OWNER_TG, cards  # noqa: F401
-from tests.test_card_spec import (ACCOUNT, DRAFT, HELD, READS, READY, RESPONSE, SEND, SERVER, card, finish, labels,
+from tests.test_card_spec import (ACCOUNT, DRAFT, HELD, READS, READY, RESPONSE, SEND, SERVER, card, finish, labels, work_of,
                                   mailbox, original)
 from tests.test_draft_button import held_reply  # noqa: F401
 from tests.test_prepare import check, manager  # noqa: F401
@@ -251,15 +251,18 @@ def test_the_incident_his_proven_address_gets_the_sites_real_write_and_no_web(m,
     decision = held_by_run(m, req, SITE_TOOL, SITE_ARGS)
     assert decision[0] == "deny" and "Held for" in decision[1]
     req = finish(m, req)
-    carried = req.status["prepare"][readycard.CARRIES]
-    assert [c["tool"] for c in carried] == [SITE_TOOL] and carried[0]["args"] == SITE_ARGS
+    child = work_of(m, req)
+    assert child.status["confirm"]["tool"] == SITE_TOOL and child.status["confirm"]["args"] == SITE_ARGS
+    work, work_markup = card(m, child)
+    assert labels(work_markup) == ["Update member", "Edit", "Skip"]
+    assert work_markup[0][0]["callback_data"] == f"ask:{child.id}:yes"
+    assert cardspec.validate(cardspec.kind_of(child), work, work_markup, []) == []
     text, markup = card(m, req)
-    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
-    assert markup[0][0]["callback_data"] == f"ask:{carried[0]['id']}:yes"
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
-    assert mailwork.ON_START_OPENING not in telegram.visible(text)
+    assert "goes to an agent" not in telegram.visible(text)
     nothing_performed(m)
-    assert m.store.get_request(carried[0]["id"]).state == "pending"
+    assert m.store.get_request(child.id).state == "pending"
 
 
 def test_his_address_with_no_passing_check_is_treated_as_unknown(m, caplog):
@@ -306,8 +309,9 @@ def test_a_proven_role_member_gets_their_roles_part_and_no_web(m, caplog):
     assert m.store.note_prepared_why(req.id, "The title change Dana asked for.", ready=READY)
     assert held_by_run(m, req, SITE_TOOL, SITE_ARGS)[0] == "deny"
     req = finish(m, req)
+    assert labels(card(m, work_of(m, req))[1]) == ["Update member", "Edit", "Skip"]
     text, markup = card(m, req)
-    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     nothing_performed(m)
 
@@ -347,9 +351,11 @@ def test_a_proven_person_whose_role_does_not_carry_it_keeps_todays_set_and_gets_
     assert m.store.note_prepared_why(req.id, "Dana asked today.", ready=READY)
     assert held_by_run(m, req, SEND, HELD)[0] == "deny"
     req = finish(m, req)
-    assert [c["tool"] for c in req.status["prepare"][readycard.CARRIES]] == [SITE_TOOL]
+    child = work_of(m, req)
+    assert child.status["confirm"]["tool"] == SITE_TOOL
+    assert labels(card(m, child)[1]) == ["Update member", "Edit", "Skip"]
     text, markup = card(m, req)
-    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     nothing_performed(m)
 
@@ -358,7 +364,7 @@ def test_a_proven_person_whose_role_does_not_carry_it_keeps_todays_set_and_gets_
 # work that needs the web: never widened, the generic hand-off and the line
 # ---------------------------------------------------------------------------------------------
 
-def test_work_that_needs_the_web_is_not_widened_and_says_so(m, caplog):
+def test_work_that_needs_the_web_is_not_widened_and_waits_on_start(m, caplog):
     caplog.set_level(logging.INFO, logger="inkbox_claude.gate.mailwork")
     m.task_picker = Picker([SITE_WRITE, SITE_READ, "web"])
     req = start(m, f"Alex Gray <{OWNER_ADDR}>")
@@ -370,9 +376,13 @@ def test_work_that_needs_the_web_is_not_widened_and_says_so(m, caplog):
     assert m.store.note_prepared_why(req.id, "The title change Riley asked for.", ready=READY)
     assert check(m, m.store.get_request(req.id), workactions.START_AGENT, {"brief": "Change the title"})[0] == "deny"
     req = finish(m, req)
+    child = work_of(m, req)
+    work, buttons = card(m, child)
+    assert labels(buttons)[0].startswith("Start") and "I would start\n\nBrief: Change the title" in telegram.visible(work)
+    assert cardspec.validate(cardspec.kind_of(child), work, buttons, []) == []
     text, markup = card(m, req)
-    assert labels(markup) == ["Start", "Send", "Draft", "Edit", "Skip"]
-    assert "The work it asks for goes to an agent on Start: the work needs the web" in telegram.visible(text)
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
+    assert "goes to an agent" not in telegram.visible(work + text)
     assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     nothing_performed(m)
 
@@ -525,19 +535,6 @@ def test_a_later_message_from_the_same_sender_keeps_them(m):
 # ---------------------------------------------------------------------------------------------
 # the record and the card line, as data
 # ---------------------------------------------------------------------------------------------
-
-def test_the_card_line_only_for_the_generic_hand_off_when_nothing_was_added():
-    nobody = {mailwork.KEY: {"added": [], "not_added": mailwork.NOT_CONFIRMED}}
-    assert mailwork.card_note(nobody, [workactions.START_AGENT]) == (
-        "The work it asks for goes to an agent on Start: the sender could not be confirmed")
-    assert mailwork.card_note(nobody, [SEND]) == ""
-    assert mailwork.card_note({mailwork.KEY: {"added": [SITE_WRITE], "not_added": ""}},
-                              [workactions.START_AGENT]) == ""
-    assert mailwork.card_note({mailwork.KEY: {"added": [], "not_added": mailwork.NOTHING_MORE}},
-                              [workactions.START_AGENT]) == ""
-    assert mailwork.ON_START_OPENING in cardspec.NOTE_STARTS
-    assert mailwork.ON_START.startswith(mailwork.ON_START_OPENING)
-
 
 def test_the_scopes_that_can_fetch_an_address_come_from_the_registrys_marks():
     got = mailwork.fetching_scopes()

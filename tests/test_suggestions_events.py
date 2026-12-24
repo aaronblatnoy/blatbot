@@ -130,9 +130,9 @@ async def test_nothing_on_a_quiet_batch(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_path, monkeypatch):
+async def test_items_that_arrive_together_are_a_card_each_decided_on_its_own(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    said, edited = _taps(monkeypatch)
+    _taps(monkeypatch)
     ran = []
 
     async def fake_execute(req, notify=True, **kw):
@@ -142,46 +142,25 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     out = await _arrive(m, [RSVP_ITEM, INVITE], [RSVP, PREP], source="calendar")
     assert out["outcome"] == "sent" and len(out["sent"]) == 2
     first, second = out["sent"]
-    assert len(channel.sent) == 1                               # one card, not two
-    target, text, mode, meta = channel.sent[0]
-    lines = [line for line in telegram.visible(text).split("\n") if line.strip()]
-    # Each offer a suggested task of its own (gate/cardspec.py offers_card): its header, its source line; the plans
-    # are behind More.
-    assert lines[0] == f"Suggested task: {REPLY['title']}" and lines[1].startswith("↩ ")
-    assert f"Suggested task: {PREP['title']}" in lines
-    assert f"1. {plan_for(REPLY)[0]}" not in lines
-    assert f"1. {plan_for(PREP)[0]}" in telegram.visible(meta.get("card_more") or "")
-    labels = [label for label, _ in _buttons(meta)]
-    assert labels[-2:] == ["Skip", "More"] and len(labels) == 4
-    assert labels[0].startswith("Draft: ") and labels[1].startswith("Save: ")      # each offer's own soft write
-    assert [data for _, data in _buttons(meta)] == [f"ask:{first}:o0", f"ask:{first}:o1", f"ask:{first}:no",
-                                                    f"ask:{first}:more"]
-    assert {r["id"] for r in sg.pending(m.store)} == {first, second}
-    # Yes on the second runs that one only; the card keeps a Yes for the first, and No.
-    res = await askcard.tap(m, _tap(first, "o1"))
+    assert len(channel.sent) == 2                               # one task, one card
+    for rid, offer, (_target, text, _mode, meta) in zip((first, second), (REPLY, PREP), channel.sent):
+        shown = telegram.visible(text)
+        assert shown.startswith(f"Suggested task: {offer['title']}\n\n↩ ") and shown.count("Suggested task: ") == 1
+        assert f"1. {plan_for(offer)[0]}" not in shown and plan_for(offer)[0] in telegram.visible(meta["card_more"])
+        assert [data for _, data in _buttons(meta)] == [f"ask:{rid}:yes", f"ask:{rid}:edit", f"ask:{rid}:no",
+                                                        f"ask:{rid}:more"]
+    # Yes on the second runs that one only; Skip on the first dismisses that one only.
+    for n, rid in enumerate((first, second)):
+        m.store.set_outbox_state(sg._rows(m.store, "SELECT id FROM outbox WHERE meta_json LIKE ?",
+                                          (f'%"card_for": "#{rid}"%',))[0]["id"], "sent",
+                                 provider_message_id=f"tg:{OWNER_TG}:{201 + n}")
+    res = await askcard.tap(m, {**_tap(second, "yes"), "message_id": "202"})
     await asyncio.sleep(0)
-    assert res["result"] == "approved", res
-    assert ran == [second] and sg.get(m.store, second)["status"] == "accepted"
+    assert res["result"] == "approved" and ran == [second]
     assert sg.get(m.store, first)["status"] == "pending"
-    text_after, markup = edited[-1]
-    assert [b["callback_data"] for row in markup for b in row] == [f"ask:{first}:o0", f"ask:{first}:no",
-                                                                   f"ask:{first}:more"]
-    assert text_after.endswith(f"Started: {PREP['title']}.")
-    # No dismisses what is still open.
-    res = await askcard.tap(m, _tap(first, "no"))
-    assert res["result"] == "rejected", res
-    assert sg.get(m.store, first)["status"] == "dismissed" and sg.get(m.store, second)["status"] == "accepted"
-
-
-@pytest.mark.asyncio
-async def test_no_on_a_card_of_offers_dismisses_all_of_them(tmp_path, monkeypatch):
-    m, channel = _manager(tmp_path, monkeypatch)
-    _taps(monkeypatch)
-    out = await _arrive(m, [RSVP_ITEM, INVITE], [RSVP, PREP], source="calendar")
-    first, second = out["sent"]
-    res = await askcard.tap(m, _tap(first, "no"))
+    res = await askcard.tap(m, {**_tap(first, "no"), "message_id": "201"})
     assert res["result"] == "rejected"
-    assert sg.get(m.store, first)["status"] == "dismissed" and sg.get(m.store, second)["status"] == "dismissed"
+    assert sg.get(m.store, first)["status"] == "dismissed" and sg.get(m.store, second)["status"] == "accepted"
 
 
 @pytest.mark.asyncio

@@ -267,17 +267,17 @@ def test_the_ready_card_for_a_code_change(manager):
                       'Added a rating column to the vendors table on a new branch',
                       'Wrote the pull request below for that branch'],
              'options': ['open_pr', 'merge']}
-    req, _ = ready_request(manager, tool=tool, args=args, ready=ready)
+    reply, _ = ready_request(manager, tool=tool, args=args, ready=ready)
+    from tests.test_card_spec import work_of
+    req = work_of(manager, reply)          # the code change has a card of its own, beside the reply's
     shown, labels, markup, _ = laid_out(manager, req)
     # Merge was declared, but the held call opens a pull request: Merge is dropped, never invented.
     assert labels == [['Open PR', 'Edit', 'Skip']]
     assert shown.split('\n')[0].startswith('Suggested task: ') and not cardrules.header_problem(shown.split('\n')[0])
-    # The work is about an email: a card about an email (gate/cardspec.py), the work's write its first button and
-    # its block, then the email's reply labelled; the plan stays in the record.
+    # The work an email asks for has a card of its own (gate/cardspec.py): the one write, under its own phrase, and no
+    # reply; the plan stays in the record.
     blocks = cardspec.blocks_of(shown)
-    # The main write first, under its own phrase (the one the header names), the other after it under I would also.
-    assert blocks and blocks[0][0] != cardspec.WILL_DO and blocks[-1][0] == cardspec.WILL_DO
-    assert [r for _h, _l, r in blocks].count(True) == 1 and 'What I did' not in shown
+    assert len(blocks) == 1 and not blocks[0][2] and 'What I did' not in shown
     assert readycard.options_for(req) == ['open_pr']
 
 

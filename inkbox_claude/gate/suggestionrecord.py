@@ -17,7 +17,8 @@ it. So:
   Send and Draft are two writes on the one held reply call (Draft saves that call as a draft).
 * When the item asks for work beyond a reply (`work`, as code already decides it: replydraft.work_asked) and no write
   for that work is held, the record says why in one required plain line (`not_prepared`), built from the run's own
-  refusals and requests (never guessed), and the card shows it under Will do.
+  refusals and requests (never guessed). It is kept there and logged, never shown on the card (the owner, 2026-12-23,
+  of a card that said so): a card shows only what would be done.
 * No field he reads holds an identifier (gate/cardids.py); a held call's tool and arguments are data, never shown.
 
 The card about an email is built from this record only (cardspec.email_card), and the check of a card
@@ -67,7 +68,7 @@ FIELDS: Dict[str, Dict[str, Any]] = {
                              "the run's own refusals and requests, and what would let it be done when that is known"},
     "blocked": {"type": "list[str]", "required": False,
                 "rule": "one plain line per hard write that was not prepared (gate/blockedwrites.py): what it was and "
-                        "why, each its own block under Will do"},
+                        "why; kept here, never on the card"},
     "sender_line": {"type": "str", "required": False,
                     "rule": "mailwork.SENDER_UNKNOWN when the record requests a write for an item whose sender was not "
                             "confirmed (gate/blockedwrites.py), else empty"},
@@ -93,7 +94,7 @@ WRITE_FIELDS: Dict[str, Dict[str, Any]] = {
     "items": {"type": "list[str]", "rule": "the files or records it hands over, by name"},
     "changes": {"type": "list[change]", "rule": "what it changes, from and to (only values the call itself sets)"},
     "why": {"type": "str", "rule": "the run's own reason for it (state_why)"},
-    "does": {"type": "list[str]", "rule": "what it will do, in plain words (the card's Will do block); required for "
+    "does": {"type": "list[str]", "rule": "what it will do, in plain words (the card's block for it); required for "
                                            "every write that is not the response's Send or Draft"},
     "request": {"type": "int", "rule": "the request that holds the call (data, never shown)"},
     "press": {"type": "str", "rule": "the button's data: the request and the choice a tap makes"},
@@ -265,21 +266,12 @@ def fingerprint(tool: str, args: Optional[Dict[str, Any]]) -> str:
 
 
 def held_calls(req: Any, manager: Any = None) -> List[Dict[str, Any]]:
-    """Every call held for this request: its own held call, and each one its card carries (each carried request's
-    own held call, else the call kept when it was carried). [{"tool", "args", "request", "fingerprint"}]."""
-    from . import readycard
+    """The call held for this request, as a list of one or none: [{"tool", "args", "request", "fingerprint"}]."""
     out: List[Dict[str, Any]] = []
     c = ((getattr(req, "status", None) or {}).get("confirm") or {}) if req is not None else {}
     rid = int(getattr(req, "id", 0) or 0)
     if c.get("tool"):
         out.append({"tool": str(c["tool"]), "args": dict(c.get("args") or {}), "request": rid})
-    for entry in _p(req).get(readycard.CARRIES) or []:
-        if not isinstance(entry, dict) or not entry.get("id"):
-            continue
-        other = manager.store.get_request(int(entry["id"])) if manager is not None else None
-        oc = ((other.status or {}).get("confirm") or {}) if other is not None else {}
-        tool, args = (oc.get("tool"), oc.get("args")) if oc.get("tool") else (entry.get("tool"), entry.get("args"))
-        out.append({"tool": str(tool or ""), "args": dict(args or {}), "request": int(entry["id"])})
     for h in out:
         h["fingerprint"] = fingerprint(h["tool"], h["args"])
     return out
@@ -326,7 +318,7 @@ def _write(req: Any, w: Dict[str, Any], manager: Any) -> Dict[str, Any]:
 
 def card_kind(req: Any) -> str:
     from . import readycard
-    if readycard.email_item(req) and not readycard.schoolwork_of(req) and not readycard.is_fix(req):
+    if readycard.email_card_kind(req) or (readycard.email_item(req) and not readycard.marked(req)):
         if readycard.reply_only_if_held(req) and not readycard.draft_card(req):
             return "email own"
         return "email draft" if readycard.draft_card(req) else "email ready"
@@ -356,12 +348,15 @@ def build(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = Non
     writes = [_write(req, w, manager) for w in readycard.requested_writes(req, c, manager, open_=open_)]
     shown = [w for w in writes if w["open"]]
     asked, work = asked_of(req)
+    # The work this email asks for has a card of its own (prepare.py _email_cards): this record is the reply alone.
+    work = work and len(p.get("family") or []) < 2
     work_writes = [w for w in writes if w["kind"] not in REPLY_KINDS]
     not_prepared = guard(not_prepared_why(req)) if work and not work_writes else ""
     notes = [str(n) for n in (readycard.card_notes(req, c) if email else []) if str(n).strip()]
     if not_prepared:
-        # The reason is the card's Will do line now, never also a note.
-        notes = [n for n in notes if not n.startswith(NOT_PREPARED_START)]
+        logger.info("[suggestion] #%s %s", rid, not_prepared)
+    # A card shows only what would be done: never that something was not prepared, or how the work was handed on.
+    notes = [n for n in notes if not n.startswith(cardspec.NEVER_SAID)]
     why = [n for n in notes if n.startswith(cardspec.NO_WRITE_WHY)]
     rest = [n for n in notes if n not in why]
     reply_writes = [w for w in shown if w["kind"] in REPLY_KINDS]
@@ -369,10 +364,8 @@ def build(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = Non
         # A card that shows a reply offers its Send and Draft, or one line says why not.
         line = readycard.no_write_line(req, c)
         why = [line] if line else []
-    work_notes = [n for n in rest if n.startswith("The work it asks for")]
-    others = [n for n in rest if n not in work_notes]
     changed = _one((p.get(readycard.MARK) or {}).get("changed") or "")
-    notes = [guard(n) for n in why + work_notes + ([changed] if changed else []) + others][:NOTES_MAX]
+    notes = [guard(n) for n in why + ([changed] if changed else []) + rest][:NOTES_MAX]
     item = p.get("item") or {}
     rec = mailwork.record_of(p)
     by_print = {w["fingerprint"]: w["label"] for w in writes if w["kind"] != "draft"}
@@ -446,13 +439,9 @@ RECORD = "record"     # the card data's own copy of the record it was made from 
 
 def card_data(record: Dict[str, Any]) -> Dict[str, Any]:
     """The data cardspec.email_card lays a card about an email out from, made from the record alone: the buttons are
-    the record's open writes, each write that is not the response's Send or Draft has its Will do block (its `does`),
-    and not_prepared is the Will do line when there is no write for the work."""
+    the record's open writes (one task: a reply's Send and Draft, else the one other write, with what it `does`)."""
     writes = [w for w in record.get("writes") or [] if isinstance(w, dict) and w.get("open")]
     will = [list(w.get("does") or [w.get("label")]) for w in writes if w.get("kind") not in REPLY_KINDS]
-    if record.get("not_prepared"):
-        will.append([record["not_prepared"]])
-    will += [[str(x)] for x in record.get("blocked") or [] if str(x or "").strip()]
     from . import ownertext, readycard
     orig = record.get("original") or {}
     source = record.get("source") or {}

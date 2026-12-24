@@ -30,7 +30,7 @@ from inkbox_claude.gate import (blockedwrites, cardspec, mailwork, permhook, pre
 from inkbox_claude.gate import manager as manager_mod
 from inkbox_claude.gate import scopes as scopes_mod
 from tests.test_askcard import cards  # noqa: F401
-from tests.test_card_spec import DRAFT, HELD, SEND, card, finish, labels
+from tests.test_card_spec import DRAFT, HELD, SEND, card, finish, labels, work_of
 from tests.test_draft_button import held_reply  # noqa: F401
 from tests.test_email_asks_act import DOING, SITE_READY, a, deliver_card, press  # noqa: F401
 from tests.test_mail_work_scopes import (NO_WEB, OWNER_ADDR, SITE_READ_TOOL, SITE_TOOL, SITE_WRITE, TODAY,  # noqa
@@ -105,12 +105,12 @@ def test_a_site_write_outside_the_runs_access_is_held_and_one_press_does_exactly
     assert held["tool"] == SITE_TOOL and held[blockedwrites.RUN_ACCESS] == blockedwrites.OUTSIDE
     assert a.store.get_request(req.id).scopes == TODAY                 # the run's access is not widened
     req = finish(a, req)
-    text, markup = deliver_card(a, req)
-    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
+    child = work_of(a, req).id
+    text, markup = deliver_card(a, work_of(a, req))
+    assert labels(markup) == ["Update member", "Edit", "Skip"]
     assert "Dana Reyes's position on the club site: Co-President → Grand Admiral" in will_do(text)
-    assert cardspec.validate("email ready", text, markup, []) == []
+    assert cardspec.validate("ready", text, markup, []) == []
     a.caller.perform.assert_not_awaited()                             # nothing carried out before his press
-    child = req.status["prepare"][readycard.CARRIES][0]["id"]
     assert press(a, child, "yes", text)["result"] == "approved"
     a.caller.perform.assert_awaited_once_with(SITE_TOOL, SITE_ARGS)   # exactly that call, once
     assert press(a, child, "yes", text)["result"] != "approved"
@@ -129,8 +129,8 @@ def test_after_his_press_of_one_exact_call_nothing_else_is_carried_out(a, tool, 
     req = site_request(a)
     assert held_by_run(a, req, SITE_TOOL, SITE_ARGS)[2] == "prepare_outside"
     req = finish(a, req)
-    text, _markup = deliver_card(a, req)
-    child = req.status["prepare"][readycard.CARRIES][0]["id"]
+    child = work_of(a, req).id
+    text, _markup = deliver_card(a, work_of(a, req))
     assert press(a, child, "yes", text)["result"] == "approved"
     a.store.set_state(req.id, "running")
     got = run_call(a, req, tool, args)
@@ -142,14 +142,14 @@ def test_a_changed_call_is_not_the_one_he_pressed(a):
     req = site_request(a)
     assert held_by_run(a, req, SITE_TOOL, SITE_ARGS)[2] == "prepare_outside"
     req = finish(a, req)
-    text, _markup = deliver_card(a, req)
-    child = req.status["prepare"][readycard.CARRIES][0]["id"]
+    child = work_of(a, req).id
+    text, _markup = deliver_card(a, work_of(a, req))
     status = dict(a.store.get_request(child).status)
     status["confirm"] = {**status["confirm"], "args": {"id": "bm-1", "position": "Treasurer"}}
     a.store.set_state(child, "pending", status=status)
     press(a, child, "yes", text)
     a.caller.perform.assert_not_awaited()                           # the card showed another call
-    assert a.store.get_request(child).state == "failed"
+    assert a.store.get_request(child).state == "pending"            # that card is an older one now: nothing is done
 
 
 def test_an_email_send_outside_the_runs_access_is_held_with_its_exact_call_for_send(m):
@@ -161,7 +161,7 @@ def test_an_email_send_outside_the_runs_access_is_held_with_its_exact_call_for_s
     m.caller.perform.assert_not_awaited()
 
 
-def test_from_an_unconfirmed_sender_nothing_outside_is_held_and_the_card_says_why(m):
+def test_from_an_unconfirmed_sender_nothing_outside_is_held_and_the_request_keeps_why(m):
     req = site_request(m, "Dana Reyes <dana.reyes@example.com>")           # her name, not her address on record
     assert req.scopes == NO_WEB
     got = held_by_run(m, req, SITE_TOOL, SITE_ARGS)
@@ -175,8 +175,7 @@ def test_from_an_unconfirmed_sender_nothing_outside_is_held_and_the_card_says_wh
     text, markup = card(m, req)
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]          # no button reaches the site
     shown = visible(text)
-    assert ("One more change was not prepared (the sender could not be confirmed): Update a member on the Lakeside "
-            "website admin") in shown
+    assert "not prepared" not in shown
     assert "Note: " + mailwork.SENDER_UNKNOWN in shown.split("\n")
     assert cardspec.validate("email ready", text, markup, [], unconfirmed=True) == []
     m.caller.perform.assert_not_awaited()
@@ -201,7 +200,7 @@ def test_a_refused_or_owner_only_connection_is_not_held(m):
     assert not prepared_of(m, req.id).get("held")
 
 
-def test_the_hold_limit_is_said_on_the_card_and_not_raised(m, monkeypatch):
+def test_the_hold_limit_is_kept_on_the_request_not_said_on_the_card_and_not_raised(m, monkeypatch):
     monkeypatch.setattr(prepare, "max_holds", lambda p: 1)          # an item that may hold one write
     req = site_request(m, action="")
     assert held_by_run(m, req, SEND, HELD)[0] == "deny"
@@ -211,8 +210,7 @@ def test_the_hold_limit_is_said_on_the_card_and_not_raised(m, monkeypatch):
     req = finish(m, req)
     text, markup = card(m, req)
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
-    assert ("One more change was not prepared (this item already holds the most changes it may): Update a member "
-            "on the Lakeside website admin") in will_do(text)
+    assert "not prepared" not in visible(text) and will_do(text) == ""
     assert cardspec.validate("email ready", text, markup, []) == []
 
 
@@ -274,7 +272,7 @@ def test_a_chat_item_from_someone_not_on_record_gets_nothing_outside_and_the_lin
     fresh = m.store.get_request(req.id)
     assert SITE_WRITE not in fresh.scopes and not prepared_of(m, req.id).get(blockedwrites.ACCESS)
     lines = blockedwrites.card_lines(fresh, True)
-    assert lines[0] == mailwork.SENDER_UNKNOWN and len(lines) == 3      # the sender line, then both not prepared
+    assert lines == [mailwork.SENDER_UNKNOWN]                 # the sender line; what was not prepared is on the request
     assert mailwork.SENDER_UNKNOWN in readycard.card_notes(fresh, {"tool": "mcp__host__telegram_send",
                                                                    "args": {"chat": "4471", "text": "Done."}})
 
@@ -291,7 +289,7 @@ def test_an_item_made_by_his_own_systems_has_no_sender_line_holds_outside_writes
     fresh = m.store.get_request(req.id)
     assert SITE_WRITE not in fresh.scopes and not prepared_of(m, req.id).get(blockedwrites.ACCESS)
     lines = blockedwrites.card_lines(fresh, True)
-    assert mailwork.SENDER_UNKNOWN not in lines and len(lines) == 1          # only the access that was not added
+    assert lines == []                    # nothing about the sender, and never what was not added
     m.caller.perform.assert_not_awaited()
 
 
@@ -339,7 +337,7 @@ def ask_and_continue(m, req, scope, why="Do the work the email asks for."):
     return m.store.get_request(req.id)
 
 
-def test_a_person_outside_their_role_gets_no_connection_and_the_plain_line(m):
+def test_a_person_outside_their_role_gets_no_connection(m):
     req = site_request(m)                                             # her role: calendar only
     got = held_by_run(m, req, blockedwrites.ACCESS_TOOL, dict(ASK))
     assert got[0] == "deny" and got[2] == "not_prepared" and blockedwrites.WHY_NO_ACCESS in got[1]
@@ -348,8 +346,7 @@ def test_a_person_outside_their_role_gets_no_connection_and_the_plain_line(m):
     assert held_by_run(m, req, SEND, HELD)[0] == "deny"
     req = finish(m, req)
     text, markup = card(m, req)
-    assert ("One more change was not prepared (the sender has no access to that connection): access to edit the "
-            "Lakeside website to change Dana Reyes's position on the club site to Grand Admiral") in will_do(text)
+    assert will_do(text) == "" and "not prepared" not in visible(text)
     assert cardspec.validate("email ready", text, markup, []) == []
 
 

@@ -2,7 +2,7 @@
 the run and the store already keep, kept on the request under one key, every write in it a call actually held for
 that request and every held call in it, and the card about an email laid out from it alone. When the item asks for
 work and no write for that work was requested, the run goes again once, told exactly what is missing; still none,
-the record says why in one plain line and the card shows it under Will do.
+the record says why in one plain line; the card never does.
 
 Made-up people, mailboxes, sites and files. Nothing is read from a real connection and nothing is sent anywhere: the
 channel and the tools are stubs."""
@@ -18,7 +18,7 @@ from inkbox_claude.console import api
 from inkbox_claude.gate import cardspec, emailcard, outcomes, prepare, readycard, replydraft, sendpress
 from inkbox_claude.gate import suggestionrecord as sr
 from tests.test_card_spec import (ACCOUNT, DRAFT, HELD, LOOKING, READS, READY, RESPONSE, ROW, SEND, SITE, SITE_ARGS,
-                                  card, finish, labels, mailbox, prepared)
+                                  card, finish, labels, mailbox, prepared, work_of)
 from tests.test_askcard import cards  # noqa: F401
 from tests.test_draft_button import held_reply  # noqa: F401
 from tests.test_email_asks_act import (DOING, NAMES, SITE_ARGS as CLUB_ARGS, a, deliver_card,  # noqa: F401
@@ -47,7 +47,7 @@ def rendered(m, req):
 # the record, assembled by code, for the three kinds of suggestion about an email
 # ---------------------------------------------------------------------------------------------
 
-def test_an_email_asking_for_a_delivery_has_the_requested_send_mapped_to_its_held_call(a):
+def test_an_email_asking_for_a_delivery_has_its_reply_in_the_record_and_the_send_on_its_own_card(a):
     person(a, "Dana Reyes", "dana@example.org", "club officer", [SITE_WRITE, SITE_READ])
     req = requested_send(a, "Dana Reyes <dana@example.org>")
     text, markup = deliver_card(a, req)
@@ -55,18 +55,21 @@ def test_an_email_asking_for_a_delivery_has_the_requested_send_mapped_to_its_hel
     rec = sr.stored(fresh)
     assert rec is not None and rec == sr.build(fresh, manager=a)          # kept on the request, as code made it
     assert sr.problems(rec, held(a, req)) == []
-    assert [w["label"] for w in rec["writes"]] == ["Send on iMessage", "Send", "Draft"]
-    send, reply, draft = rec["writes"]
-    child = fresh.status["prepare"][readycard.CARRIES][0]
-    # The requested delivery: the exact held call, as data, with whom, the channel and the files by name.
-    assert send["tool"] == outcomes.SEND_TOOL and send["arguments"] == child["args"] and send["request"] == child["id"]
-    assert send["to"] == "you" and send["channel"] == "iMessage" and send["items"] == NAMES.split(", ")
-    assert send["fingerprint"] == sendpress.fingerprint(child["tool"], child["args"])
-    assert send["does"][0].startswith("Send to you on iMessage") and send["press"] == f"ask:{child['id']}:yes"
+    assert [w["label"] for w in rec["writes"]] == ["Send", "Draft"]
+    reply, draft = rec["writes"]
+    # The requested delivery is a request of its own, holding the exact call, with its own card.
+    child = work_of(a, fresh)
+    held_send = child.status["confirm"]
+    assert held_send["tool"] == outcomes.SEND_TOOL and child.state == "pending"
+    delivery, buttons = rendered(a, child)
+    assert [b["text"] for row in buttons for b in row] == ["Send on iMessage", "Edit", "Skip"]
+    assert buttons[0][0]["callback_data"] == f"ask:{child.id}:yes"
+    assert "I would send" in visible(delivery) and all(n in visible(delivery) for n in NAMES.split(", "))
+    assert cardspec.REPLY_HEADING not in visible(delivery) and "fall-interviews/" not in visible(delivery)
     # The reply's Send and Draft are two writes on the one held reply call.
     c = fresh.status["confirm"]
     assert reply["fingerprint"] == draft["fingerprint"] == sendpress.fingerprint(c["tool"], c["args"])
-    assert rec["response"]["subject"] and rec["work"] is True and rec["not_prepared"] == ""
+    assert rec["response"]["subject"] and rec["work"] is False and rec["not_prepared"] == ""
     assert rec["source"]["confirmed"] is True and rec["source"]["from"]
     # The card is laid out from the record alone, and it is the card he got.
     assert cardspec.email_card(rec, "telegram", req=fresh) == rendered(a, req)
@@ -79,20 +82,21 @@ def test_an_email_asking_for_a_delivery_has_the_requested_send_mapped_to_its_hel
 def test_a_site_change_carries_what_it_changes_from_and_to(m):
     req = site_card(m, DOING)
     req = finish(m, req)
-    rec = readycard.suggestion(req, manager=m)
-    assert sr.problems(rec, held(m, req)) == []
-    change, send, draft = rec["writes"]
-    assert (change["label"], send["label"], draft["label"]) == ("Update member", "Send", "Draft")
+    assert [w["label"] for w in readycard.suggestion(req, manager=m)["writes"]] == ["Send", "Draft"]
+    child = work_of(m, req)
+    rec = readycard.suggestion(child, manager=m)
+    assert sr.problems(rec, held(m, child)) == []
+    change, = rec["writes"]
+    assert change["label"] == "Update member"
     assert change["tool"] == SITE_TOOL and change["arguments"] == CLUB_ARGS
     assert change["changes"] == [{"what": "Dana Reyes's position on the club site", "from": "Co-President",
                                   "to": "Grand Admiral"}]
     assert "Dana Reyes's position on the club site: Co-President → Grand Admiral" in change["does"]
     assert change["why"] == "The change Dana asked for."
-    assert send["does"] == [] and draft["does"] == []
-    text, markup = card(m, req)
+    text, markup = card(m, child)
     will = next(lines for _h, lines, reply in cardspec.blocks_of(text) if not reply)
     assert will == cardspec.write_lines(change["does"])       # each line labelled (What:, then its own)
-    assert cardspec.validate("email ready", text, markup, [], record=rec, held=held(m, req)) == []
+    assert cardspec.validate("ready", text, markup, [], task=cardspec.task_data(m, child)) == []
 
 
 def plain_reply(m, monkeypatch):
@@ -113,7 +117,7 @@ def test_a_plain_reply_is_its_response_and_its_send_and_draft(held_reply, monkey
     assert rec["original"]["email"]["subject"] == ROW["subject"] and rec["did"] == READY["plan"]
     assert sr.card_data(rec)["will_do"] == []
     text, markup = card(held_reply, req)
-    assert cardspec.WILL_DO not in visible(text) and labels(markup) == ["Send", "Draft", "Edit", "Skip"]
+    assert "I would also" not in visible(text) and labels(markup) == ["Send", "Draft", "Edit", "Skip"]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -170,7 +174,7 @@ def test_an_item_that_asks_for_work_goes_again_once_told_what_is_missing(asked):
     assert sr.retry_line(p) == ""                                       # once
 
 
-def test_still_no_write_the_card_says_why_under_will_do(asked):
+def test_still_no_write_the_record_says_why_and_the_card_does_not(asked):
     m, req = asked
     reply_only_run(m, req, {"ok": True, "requested": [{"tool": SEND}], "denied": []})
     m.store.set_state(req.id, "running")
@@ -182,10 +186,8 @@ def test_still_no_write_the_card_says_why_under_will_do(asked):
     assert sr.problems(rec, held(m, req)) == []
     text, markup = card(m, req)
     shown = visible(text)
-    # The reply is the main write here (the header names it): its block first, then the line under "I would also".
-    assert f"{cardspec.WILL_DO}\n{rec['not_prepared']}" in shown
-    assert shown.index(cardspec.REPLY_HEADING) < shown.index(cardspec.WILL_DO)
-    assert shown.count(rec["not_prepared"]) == 1                        # never also a note
+    # The card is the reply, and says nothing of what could not be prepared.
+    assert cardspec.REPLY_HEADING in shown and "not prepared" not in shown and "I would also" not in shown
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate("email ready", text, markup, [], record=rec, held=held(m, req)) == []
 
@@ -212,20 +214,17 @@ def test_work_the_checks_found_cannot_be_done_here_says_so_without_running_again
     assert not any(n.startswith(sr.NOT_PREPARED_START) for n in rec["notes"])
 
 
-def test_a_reply_only_card_for_an_item_that_asks_for_work_is_refused(asked):
+def test_a_card_that_says_what_was_not_prepared_is_refused(asked):
     m, req = asked
     reply_only_run(m, req, {"ok": True, "requested": [{"tool": SEND}]})
     m.store.set_state(req.id, "running")
     req = reply_only_run(m, req, {"ok": True, "requested": [{"tool": SEND}]})
     rec = sr.stored(req)
     text, markup = card(m, req)
-    b0, b1 = telegram.BOLD
-    bare = text.replace(f"{b0}{cardspec.WILL_DO}{b1}\n{rec['not_prepared']}\n\n", "")
-    assert cardspec.WILL_DO not in visible(bare)
-    problems = cardspec.validate("email ready", bare, markup, [], record=rec, held=held(m, req))
-    assert cardspec.RECORD_RULES["reply only"] in problems
-    assert cardspec.RECORD_RULES["not prepared not shown"] in problems
-    # And a record that leaves the line out is refused by its own rules.
+    problems = cardspec.validate("email ready", text + "\n\n" + rec["not_prepared"], markup, [], record=rec,
+                                 held=held(m, req))
+    assert cardspec.TASK_RULES["not prepared"] in problems
+    # A record that leaves the reason out is refused by its own rules.
     assert sr.rule("not prepared missing") in sr.problems({**rec, "not_prepared": ""}, held(m, req))
 
 
@@ -270,7 +269,7 @@ def record():
                                                     subject=ROW["subject"], body=ROW["body"]),
                          "missing": "", "earlier": []},
             "asked": "Change Riley Park's title on the club website from Captain to Commodore", "work": True,
-            "did": list(READY["plan"]), "writes": [work, send, draft],
+            "did": list(READY["plan"]), "writes": [work, send, draft],     # a record may hold any; a card shows one task
             "response": replydraft.as_message(RESPONSE, frm=ACCOUNT), "not_prepared": "", "done": [], "notes": []}
 
 
@@ -340,18 +339,20 @@ def test_the_record_check_names_each_rule(name):
     assert any(p.startswith(template) or template in p for p in got), (name, got)
 
 
-def whole_card(rec=None, calls=HELD_CALLS):
-    rec = rec or record()
+def whole_card():
+    """The reply's card, from its record."""
+    rec = {**record(), "writes": record()["writes"][1:], "work": False}
     text, markup = cardspec.email_card(rec, "telegram")
-    assert cardspec.validate("email ready", text, markup, [], record=rec, held=calls) == []
+    assert cardspec.validate("email ready", text, markup, [], record=rec, held=SEND_ONLY) == []
     return rec, text, markup
 
 
-def no_work_card():
-    rec = record()
-    rec["writes"] = rec["writes"][1:]
-    rec["not_prepared"] = NOT_PREPARED
-    return whole_card(rec, SEND_ONLY)
+def work_card():
+    """The card of the work his own email asked for, from its record: no reply."""
+    rec = {**record(), "card": "email own", "response": None, "writes": record()["writes"][:1]}
+    text, markup = cardspec.email_card(rec, "telegram")
+    assert cardspec.validate("email own", text, markup, [], record=rec, held=HELD_CALLS[1:]) == []
+    return rec, text, markup
 
 
 def _buttons(markup, drop=(), add=()):
@@ -360,20 +361,15 @@ def _buttons(markup, drop=(), add=()):
 
 
 CARD_BROKEN = {
-    "no button": lambda: (lambda rec, t, mk: (rec, t, _buttons(mk, drop=("Change member title",)), HELD_CALLS))(
-        *whole_card()),
+    "no button": lambda: (lambda rec, t, mk: (rec, t, _buttons(mk, drop=("Draft",)), SEND_ONLY))(*whole_card()),
     "extra button": lambda: (lambda rec, t, mk: (rec, t, _buttons(mk, add=[{"text": "Post",
                                                                             "callback_data": "ask:9:yes"}]),
-                                                 HELD_CALLS))(*whole_card()),
-    "no will do": lambda: (lambda rec, t, mk: (rec, t.replace(WORK["does"][0], "Change something else"), mk,
-                                               HELD_CALLS))(*whole_card()),
-    "not prepared not shown": lambda: (lambda rec, t, mk: (rec, t.replace(NOT_PREPARED, "Nothing to add here"), mk,
-                                                           SEND_ONLY))(*no_work_card()),
-    "reply only": lambda: (lambda rec, t, mk: (rec, t.replace(NOT_PREPARED, "Nothing to add here"), mk,
-                                               SEND_ONLY))(*no_work_card()),
+                                                 SEND_ONLY))(*whole_card()),
+    "not shown": lambda: (lambda rec, t, mk: (rec, t.replace(WORK["does"][0], "Change something else"), mk,
+                                              HELD_CALLS[1:]))(*work_card()),
     "response not record": lambda: (lambda rec, t, mk: (rec, t.replace("Thanks for the note.", "Some other words."),
-                                                        mk, HELD_CALLS))(*whole_card()),
-    "record": lambda: (lambda rec, t, mk: ({**rec, "about": ""}, t, mk, HELD_CALLS))(*whole_card()),
+                                                        mk, SEND_ONLY))(*whole_card()),
+    "record": lambda: (lambda rec, t, mk: ({**rec, "about": ""}, t, mk, SEND_ONLY))(*whole_card()),
 }
 
 
@@ -385,7 +381,7 @@ def test_the_card_check_has_a_row_per_rule():
 def test_the_card_check_names_each_rule_against_its_record(name):
     rec, text, markup, calls = CARD_BROKEN[name]()
     template = cardspec.RECORD_RULES[name].split("{", 1)[0]
-    got = cardspec.validate("email ready", text, markup, [], record=rec, held=calls)
+    got = cardspec.validate(rec["card"], text, markup, [], record=rec, held=calls)
     assert any(p.startswith(template) for p in got), (name, got)
 
 
@@ -394,4 +390,4 @@ def test_the_record_is_data_in_one_module_and_says_its_rules():
                               "not_prepared", "blocked", "sender_line", "done", "notes", "open", "card", "request"}
     assert set(sr.WRITE_FIELDS) >= {"label", "tool", "arguments", "to", "channel", "items", "changes", "why"}
     assert sr.NOT_PREPARED.split("{", 1)[0] == replydraft.WORK_NOT_DONE.split("{", 1)[0]
-    assert cardspec.NOT_PREPARED_START == sr.NOT_PREPARED_START.rstrip()
+    assert sr.NOT_PREPARED_START.startswith(cardspec.NEVER_SAID[0])          # what no card says

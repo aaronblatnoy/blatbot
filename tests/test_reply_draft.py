@@ -316,7 +316,7 @@ def test_both_drafts_failing_gives_a_notice_and_never_a_draftless_card(tmp_path,
 # work an agent cannot do; a card that is not a reply
 # ---------------------------------------------------------------------------------------------
 
-def test_an_email_asking_for_work_no_agent_can_do_gets_a_reply_and_says_the_work_was_not_done(tmp_path, monkeypatch):
+def test_an_email_asking_for_work_no_agent_can_do_gets_its_reply(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     resp = {**RESPONSE, "body": "Hi Dana,\n\nThanks for sending this over. I will look into the harbor dashboard and "
                                 "come back to you this week.\n\nBest,\nSam"}
@@ -330,7 +330,7 @@ def test_an_email_asking_for_work_no_agent_can_do_gets_a_reply_and_says_the_work
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
     text = telegram.visible(sent_cards(channel)[0][1])
     assert "I will look into the harbor dashboard" in text
-    assert "The work it asks for was not prepared: no agent here can do it" in text
+    assert "not prepared" not in text                                  # the card is the reply; why is on the request
 
 
 def test_a_card_that_is_not_about_an_email_is_unchanged(tmp_path, monkeypatch):

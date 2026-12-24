@@ -251,10 +251,10 @@ def not_prepared_blocks(req: Any) -> List[List[str]]:
 
 
 def card_lines(req: Any, has_write: bool) -> List[str]:
-    """The plain lines a ready card that is not about an email carries: the sender line when it requests a write for an
-    unconfirmed item, then what was not prepared."""
+    """The plain line a ready card that is not a reply's carries: the sender line when it requests a write for an
+    unconfirmed item. What was not prepared is never on a card (the record and the log have it)."""
     from . import mailwork
-    return ([mailwork.SENDER_UNKNOWN] if has_write and unconfirmed(req) else []) + not_prepared_lines(req)
+    return [mailwork.SENDER_UNKNOWN] if has_write and unconfirmed(req) else []
 
 
 def fallback_why(req: Any) -> str:
