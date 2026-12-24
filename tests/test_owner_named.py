@@ -245,13 +245,18 @@ def _call(tool, status=None, original="send Avery an invite", owner=True):
                            manager=None, confirm_sends=False, owner_handle=None)
 
 
-def test_a_run_told_to_search_one_mailbox_does_not_search_another():
+def _named(status=None, original="send Avery an invite"):
+    return SimpleNamespace(id=9, status=dict(status or {}), original_message=original)
+
+
+def test_the_mailbox_he_named_is_told_to_his_run_and_no_mailbox_is_ever_refused():
+    # Until 2026-12-23 any other mailbox was refused: a read of his connections never is.
     named = {"owner_named_scopes": ["marlow_email_read"]}
-    verdict, why, kind = _call("mcp__brightpath-google__search_gmail_messages", named)
-    assert verdict == "deny" and kind == "mailbox" and "never another" in why and "one line" in why
-    assert _call("mcp__marlow-drive__search_gmail_messages", named)[2] != "mailbox"
-    # Named in his first message, the same.
-    assert _call("mcp__brightpath-google__search_gmail_messages", original=MAILBOX_ASK)[2] == "mailbox"
+    for tool in ("mcp__brightpath-google__search_gmail_messages", "mcp__marlow-drive__search_gmail_messages"):
+        assert _call(tool, named)[0] == "allow"
+        assert _call(tool, original=MAILBOX_ASK)[0] == "allow"
+    assert "Look there first" in ownernamed.mailbox_line(_named(named))
+    assert ownernamed.mailbox_line(_named(original=MAILBOX_ASK)) and ownernamed.mailbox_line(_named()) == ""
 
 
 def test_with_no_mailbox_named_any_mailbox_may_be_searched():

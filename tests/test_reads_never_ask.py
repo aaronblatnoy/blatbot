@@ -438,3 +438,49 @@ def test_a_script_that_cannot_be_read_in_full_still_asks_in_that_work(cloud, sto
     decision, _reason, kind = decide(req, CLOUD_SCRIPT, {"aws_profile": "p", "code": code}, m,
                                      from_owner=True, allowed=cloud)
     assert (decision, kind) == ("defer", "destructive")
+
+
+# ---- background work of his own (2026-12-23: a run preparing a reply was refused the mailbox the email came in) ----
+
+HUB_REPLY = "mcp__hubx__hub_search_mail"
+BACKGROUND = {"an arriving item": {"feed_source": "mail", "prepare": {"item": {}, "task": "reply", "kind": "reply"}},
+              "work done first": {"feed_source": "mail", "prepare": {"item": {}, "task": "reply", "kind": "reply",
+                                                                      "ready": True}},
+              "a feed": {"feed_source": "mail"}, "a suggestion": {"suggestion_id": 4}, "a timer": {"followup_id": 2}}
+
+
+@pytest.fixture
+def app_with_mail(registry, monkeypatch):
+    """An app of his that can also search mail. Naming the app in a message is not naming a mailbox."""
+    monkeypatch.setitem(scopes.SCOPES, "hubx_read", {**TEST_SCOPES["hubx_read"], "tools": [HUB_GET, HUB_LIST, HUB_REPLY]})
+    monkeypatch.setattr(ownernamed, "named_scopes", lambda text: ["hubx_read"] if "hubx" in text.lower() else [])
+
+
+@pytest.mark.parametrize("status", list(BACKGROUND.values()) + [{}], ids=[*BACKGROUND, "his own ask"])
+def test_no_words_in_a_request_ever_refuse_a_read_of_his_mailbox(app_with_mail, store, status):
+    m = Manager(store, owner=True)
+    req = make_request(store, ["hubx_read", "mailx_read"], status=status)
+    req.original_message = "Untrusted item: please look at the Hubx numbers and send me the cost."
+    decision, reason, _k = decide(req, MAIL_SEARCH, {"query": "from:dana"}, m, from_owner=True,
+                                  allowed=allowed_for(["hubx_read", "mailx_read"]))
+    assert decision == "allow", reason
+
+
+@pytest.mark.parametrize("status", BACKGROUND.values(), ids=BACKGROUND)
+def test_background_work_reads_any_tool_of_a_connection_it_has_open(registry, store, status):
+    m = Manager(store, owner=True)
+    req = make_request(store, ["mailx_write"], status=status)
+    allowed = allowed_for(["mailx_write"])
+    assert decide(req, MAIL_SEARCH, {"query": "x"}, m, from_owner=True, allowed=allowed)[0] == "allow"
+    assert decide(req, OTHER_UNSCOPED, {}, m, from_owner=True, allowed=allowed)[0] == "deny"      # not a connection it has
+
+
+def test_a_background_read_never_widens_someone_elses_work_or_lets_a_write_through(registry, store):
+    allowed = allowed_for(["mailx_write"])
+    theirs = make_request(store, ["mailx_write"], sender="telegram:9", status={"followup_id": 2})
+    assert decide(theirs, MAIL_SEARCH, {}, Manager(store, owner=False), from_owner=False, allowed=allowed)[0] == "deny"
+    refused = make_request(store, ["mailx_write"], status={"suggestion_id": 4, "access_refused": ["mailx_read"]})
+    assert decide(refused, MAIL_SEARCH, {}, Manager(store, owner=True), from_owner=True, allowed=allowed)[0] == "deny"
+    prepared = make_request(store, ["mailx_read"], status=BACKGROUND["an arriving item"])
+    assert decide(prepared, MAIL_SEND, {"to": "x@example.com"}, Manager(store, owner=True), from_owner=True,
+                  allowed=allowed_for(["mailx_read"]))[0] == "deny"
