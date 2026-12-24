@@ -41,7 +41,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "66412182c67e119b32231b7ad0fd952c3afd4e88572d47320b1505570c19e4a1",
+      "body": "7470ece19aa54901852d0b4c8663518795bd82c06f2bbdd1b714162385f0b98b",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
@@ -267,7 +267,7 @@
       "count": 1
     },
     "inkbox_claude/gate/runstatus.py::answer -> <definition>": {
-      "body": "20fb658bf5e6158f41bd5f8290bf672e2389d7d399210205b64356c00385b20a",
+      "body": "07dcb427d9a6b2a5d620daa65c1947a46c7376d6044ed5c35bf735b1b08f7403",
       "count": 1
     },
     "inkbox_claude/gate/runstatus.py::matches -> <definition>": {

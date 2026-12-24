@@ -4535,8 +4535,9 @@ class GateSessionManager:
             if corrected != text and isinstance(fallback, dict) and fallback.get("text") == text:
                 meta["_fallback"] = {**fallback, "text": corrected}
             text = corrected
-        if is_owner and not meta.get("ask_request_id") and not meta.get("card_for"):
-            # Nothing tells him something waits for his yes unless its card or question is open (gate/yescheck.py).
+        if is_owner and not meta.get("ask_request_id") and not meta.get("card_for") and not meta.get("_status_answer"):
+            # Nothing tells him something waits for his yes unless its card or question is open (gate/yescheck.py). A
+            # status answer is written from the requests themselves (runstatus.never_asked).
             about = int(meta.get("_request_id") or runguard.current() or 0)
             fallback = meta.get("_fallback")
             if isinstance(fallback, dict) and fallback.get("text"):
