@@ -165,10 +165,15 @@ async def ensure_card(manager: Any, rid: int, *, failed: bool = False) -> None:
 
 _HIS = rf"(?:your|his|{re.escape(_OWNER_FIRST)}(?:'|’)s)"
 _YES = r"(?:yes|ok(?:ay)?|approval|go-ahead|sign-?off|tap)"
+# Said of something now: it waits. Taken out wherever it is false.
 _CLAIM = re.compile(
     rf"\b(?:waiting|waits?|held|holding|on\s+hold|parked|paused|pending|sitting)\b[^.!?\n]{{0,60}}?\b{_HIS}\s+{_YES}\b"
-    rf"|\b(?:needs?|until|before|without)\s+{_HIS}\s+{_YES}\b"
-    rf"|\b{_HIS}\s+{_YES}\s+is\s+(?:still\s+)?(?:needed|pending|required)\b", re.I)
+    rf"|\b(?:until|before)\s+(?:I\s+(?:have|get)\s+)?{_HIS}\s+{_YES}\b", re.I)
+# Says a yes is needed: a rule as often as a claim, so it only sends a run's own message back to it.
+_NEEDS = re.compile(rf"\b(?:needs?|without)\s+{_HIS}\s+{_YES}\b|\b{_HIS}\s+{_YES}\s+is\s+(?:still\s+)?(?:needed|required)\b",
+                    re.I)
+# How things work in general, or what would happen: never a claim that something waits now.
+_GENERAL = re.compile(r"\b(?:anything|whatever|everything|whenever|always|if|when|would|any|each|every)\b", re.I)
 _QUOTED = re.compile(r"<\s*blockquote\b.*?<\s*/\s*blockquote\s*>", re.I | re.S)
 _SENTENCE = re.compile(r"[^.!?\n]*(?:[.!?](?![\s<]|$)[^.!?\n]*)*[.!?]?", re.S)
 _WORD = re.compile(r"[^\W\d_]{4,}")
@@ -180,10 +185,16 @@ make made more some several both others these those each every cards asks asked 
 NOTHING_WAITS = "Nothing here is waiting for your yes."
 
 
-def claims(text: str) -> List[str]:
-    """The sentences that say something waits for his yes. Quoted words are someone else's and are not read."""
+def claims(text: str, *, needs: bool = False) -> List[str]:
+    """The sentences that say something waits for his yes (with `needs`, that his yes is needed too). Quoted words are
+    someone else's and are not read; a question or a general statement claims nothing."""
     body = _QUOTED.sub("\n", str(text or ""))
-    return [s.strip() for s in _SENTENCE.findall(body) if s.strip() and not s.rstrip().endswith("?") and _CLAIM.search(s)]
+    out = []
+    for sentence in (s.strip() for s in _SENTENCE.findall(body)):
+        found = _CLAIM.search(sentence) or (_NEEDS.search(sentence) if needs else None)
+        if found and not sentence.endswith("?") and not _GENERAL.search(sentence[:found.start()]):
+            out.append(sentence)
+    return out
 
 
 def _words(*texts: Any) -> set:
@@ -212,11 +223,13 @@ def _about(manager: Any, sentence: str, rid: int) -> bool:
         if (st.get("code") or {}).get("state") == "running":
             return True                 # a code change under way: its merge card follows
     task = store.task_id_for_request(int(rid)) if rid else None
-    said = _words(_CLAIM.sub(" ", sentence))
+    parent = int(((own.status or {}) if own is not None else {}).get("action_parent_id") or 0)
+    said = _words(_NEEDS.sub(" ", _CLAIM.sub(" ", sentence)))
     for req in _open_asks(manager):
         st = req.status or {}
         held = st.get("held_message") or {}
-        if rid and (int(held.get("for_request") or 0) == int(rid) or (task and store.task_id_for_request(req.id) == task)):
+        if rid and (req.id in (int(rid), parent) or int(held.get("for_request") or 0) in (int(rid), parent or int(rid))
+                    or (task and store.task_id_for_request(req.id) == task)):
             return True
         args = (_held_call(st).get("args") or {})
         if not said or said & _words(req.summary, req.original_message, held.get("label"), args.get("brief"),
@@ -228,10 +241,10 @@ def _about(manager: Any, sentence: str, rid: int) -> bool:
     return False
 
 
-def false_claims(manager: Any, text: str, rid: int = 0) -> List[str]:
+def false_claims(manager: Any, text: str, rid: int = 0, *, needs: bool = False) -> List[str]:
     """The sentences that say something waits for his yes when no card or question for it is open. Anything unreadable
     counts as true: a sentence is taken out only on what the record shows."""
-    found = claims(text)
+    found = claims(text, needs=needs)
     if not found:
         return []
     try:
@@ -262,7 +275,7 @@ MAX_SENT_BACK = 2
 def refusal(manager: Any, text: str, rid: int) -> str:
     """What a run is told when its message says something waits for his yes and nothing does; "" when the message is true,
     or was sent back twice already (the false sentence is then taken out as it is sent)."""
-    if not false_claims(manager, text, rid) or _SENT_BACK.get(int(rid), 0) >= MAX_SENT_BACK:
+    if not false_claims(manager, text, rid, needs=True) or _SENT_BACK.get(int(rid), 0) >= MAX_SENT_BACK:
         return ""
     if len(_SENT_BACK) > 500:
         _SENT_BACK.clear()

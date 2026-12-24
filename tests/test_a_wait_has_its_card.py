@@ -157,7 +157,7 @@ def test_a_run_waits_on_its_held_messages_and_is_done_once_they_are_answered(out
 # ---- what a message may say --------------------------------------------------------------------------------------
 
 FALSE = ['The harbour deck is waiting for your yes on its own card.', 'The deck brief is held for your approval.',
-         'Nothing starts before your yes.', 'It needs your go-ahead.', "The agent is on hold until I get your OK."]
+         'Nothing starts before your yes.', "The agent is on hold until I get your OK."]
 
 
 @pytest.mark.parametrize('claim', FALSE)
@@ -183,7 +183,8 @@ def test_the_same_sentence_is_kept_while_its_card_is_open(outbox, claim):
 
 @pytest.mark.parametrize('text', [
     'The deck is ready.', 'Dana is waiting for your reply.', 'I need your address.', 'Is it waiting for your yes?',
-    'You got a yes from Dana.', '<blockquote>It is waiting for your approval.</blockquote>\nDana wrote that.'])
+    'You got a yes from Dana.', 'I am answering it, and anything that needs your yes comes as its own text.',
+    'If it is a send, it is held for your yes.', 'That change needs your yes first.', '<blockquote>It is waiting for your approval.</blockquote>\nDana wrote that.'])
 def test_other_sentences_are_never_touched(outbox, text):
     assert yescheck.no_false_wait(outbox, text, ask(outbox).id) == text
 
@@ -193,6 +194,17 @@ def test_the_gateways_own_status_line_is_kept(outbox):
     for line in ('Several cards are waiting on your yes', 'A card is waiting on your yes',
                  'The message to Bo is still waiting for your yes or no.'):
         assert yescheck.no_false_wait(outbox, line) == line
+
+
+def test_a_step_of_a_build_may_say_its_builds_merge_waits(outbox):
+    build = ask(outbox, status={'confirm': {'tool': 'mcp__host__merge_pr', 'args': {}}})
+    outbox.store.set_state(build.id, 'pending')
+    outbox.store._db.execute("UPDATE requests SET summary='Donors panel', original_message='x' WHERE id=?", (build.id,))
+    step = ask(outbox, status={'action_parent_id': build.id})
+    said = 'The combined change is built and waits for your yes to merge.'
+    assert yescheck.no_false_wait(outbox, said, step.id) == said
+    outbox.store.set_state(build.id, 'done')
+    assert yescheck.no_false_wait(outbox, said, step.id) == yescheck.NOTHING_WAITS
 
 
 def test_an_unrelated_card_does_not_make_the_claim_true(outbox):
@@ -213,4 +225,6 @@ def test_a_run_is_told_what_is_true_instead(outbox, monkeypatch):
     outbox.send = AsyncMock(return_value='sent')
     said = asyncio.run(outcomes.send_message({'to': 'requester', 'text': FALSE[0]}, outbox, req))
     assert said.startswith('Not sent.') and 'never asked' in said
+    said = asyncio.run(outcomes.send_message({'to': 'requester', 'text': 'It needs your go-ahead.'}, outbox, req))
+    assert said.startswith('Not sent.')
     outbox.send.assert_not_called()

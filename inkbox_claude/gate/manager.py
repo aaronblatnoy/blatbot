@@ -9593,11 +9593,11 @@ class GateSessionManager:
             result = await self._execute(req, notify, continuation=continuation,
                                          resume_session=resume_session)
             if outer:
-                await yescheck.at_run_end(self, req.id)
                 from . import goals as _goals
                 _goals.after_run(self, req)   # ended before its result is true: an outcome goal
                 # Answered the same ask as one of its sender's asks still waiting for him: that one is closed.
                 await self.close_waiting_it_answered(req)
+                await yescheck.at_run_end(self, req.id)
             return result
         finally:
             runguard.unbind(token)
