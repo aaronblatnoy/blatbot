@@ -13,6 +13,7 @@ his yes. Two rules, both kept by code:
 """
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import time
@@ -53,6 +54,28 @@ def note_sent(manager: Any, rid: int, since: float) -> None:
     if len(notes) > 2000:
         notes.clear()
     notes[int(rid)] = asked(manager, rid, since) is not False
+
+
+def notes_the_ask(send: Any) -> Any:
+    """On manager.send_to_approver: a message that asks him about a request (`ask`) is noted as it ends (note_sent)."""
+    @functools.wraps(send)
+    async def noted(self: Any, text: str, **kwargs: Any) -> Any:
+        since = time.time() - 1
+        out = await send(self, text, **kwargs)
+        if kwargs.get("ask"):
+            note_sent(self, int(kwargs["ask"]), since)
+        return out
+    return noted
+
+
+def checked_at_its_end(finish: Any) -> Any:
+    """On manager.deliver_late_result: a run that outran its live timeout ends with the same check as any other."""
+    @functools.wraps(finish)
+    async def checked(self: Any, req: Any, status: Dict[str, Any]) -> Any:
+        out = await finish(self, req, status)
+        await at_run_end(self, req.id)
+        return out
+    return checked
 
 
 def forget(manager: Any, rid: int) -> None:

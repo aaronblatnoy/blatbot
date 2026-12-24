@@ -5213,15 +5213,8 @@ class GateSessionManager:
         except Exception:
             logger.exception("[gate] could not carry interrupted work on")
 
-    async def send_to_approver(self, text: str, **kwargs: Any) -> None:
-        """A text to the owner (_send_to_approver says where each goes and what each argument is). One that asks him
-        about a request is noted as asked, or as never sent when nothing was handed to a channel (gate/yescheck.py)."""
-        since = time.time() - 1
-        await self._send_to_approver(text, **kwargs)
-        if kwargs.get("ask"):
-            yescheck.note_sent(self, int(kwargs["ask"]), since)
-
-    async def _send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
+    @yescheck.notes_the_ask
+    async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
                                quiet: Optional[bool] = None, unprompted: bool = False,
@@ -9366,13 +9359,9 @@ class GateSessionManager:
             new_req = self.store.get_request(new_req.id)
         return new_req
 
-    async def deliver_late_result(self, req: Request, status: Dict[str, Any]) -> None:
-        """A run that outran its live timeout has now ended: its result goes out, then the check every run ends with."""
-        await self._deliver_late_result(req, status)
-        await yescheck.at_run_end(self, req.id)
-
+    @yescheck.checked_at_its_end
     @results.recorded
-    async def _deliver_late_result(self, req: Request, status: Dict[str, Any]) -> None:
+    async def deliver_late_result(self, req: Request, status: Dict[str, Any]) -> None:
         """A run that outran its live timeout has now actually finished. Deliver the
         real result the same way execute() would have, once, on whatever channel is
         still owed an answer -- notify_after_request/notify_failure already refuse to

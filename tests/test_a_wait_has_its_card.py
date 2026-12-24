@@ -95,13 +95,16 @@ def test_a_card_that_cannot_be_sent_stops_the_wait_and_he_is_told(outbox, how):
 
 def test_the_real_send_notes_an_ask_that_left_nothing_on_any_channel(outbox):
     from inkbox_claude.gate.manager import GateSessionManager
-    del outbox.send_to_approver
+    assert GateSessionManager.send_to_approver.__wrapped__ and GateSessionManager.deliver_late_result.__wrapped__
     req = ask(outbox, **THEIRS)
-    outbox._send_to_approver = AsyncMock()                          # suppressed: no error, and no row
-    asyncio.run(GateSessionManager.send_to_approver(outbox, 'A card.', ask=req.id))
+
+    @yescheck.notes_the_ask
+    async def send(m, text, *, ask=None, row=False):
+        if row:
+            m.store.add_outbox('tg:42', 'tg:42', 'telegram', text, {'ask_request_id': ask}, 'approval')
+    asyncio.run(send(outbox, 'A card.', ask=req.id))                # suppressed: no error, and no row
     assert outbox._asks_sent == {req.id: False}
-    outbox.store.add_outbox('tg:42', 'tg:42', 'telegram', 'A card.', {'ask_request_id': req.id}, 'approval')
-    asyncio.run(GateSessionManager.send_to_approver(outbox, 'A card.', ask=req.id))
+    asyncio.run(send(outbox, 'A card.', ask=req.id, row=True))
     assert outbox._asks_sent == {req.id: True}
 
 
