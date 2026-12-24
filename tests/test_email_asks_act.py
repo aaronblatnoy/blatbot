@@ -10,9 +10,11 @@ what each thing is." And earlier, of a second email about a matter that already 
 Three incidents, rebuilt with made-up people, mailboxes, sites and files. Nothing is read from a real connection and
 nothing is sent anywhere: the channel and the tools are stubs.
 
-A. An email asks for the fall interview files on his own iMessage. The run finds them and requests the send: nothing
-   is sent, the card's first button is the send with a Will do block naming who, the channel and the files; his tap
-   carries out exactly that call once, and the card then says it under Done.
+A. An email asks for the fall interview files, sent to Sam Lee on iMessage. The run finds them and requests the send:
+   nothing is sent, the card's first button is the send with a Will do block naming who, the channel and the files; his
+   tap carries out exactly that call once, and the card then says it under Done. Asked for on his own iMessage, the same
+   send reaches only him: no card asks him about it, it goes when the run ends (2026-12-24,
+   gate/ownchat.py).
 B. An email asks for a title change on the club site. The run holds the site's call only; the card still carries the
    reply's Send and Draft (built by code from the stored response), a Will do block from and to, and a reply that says
    the change is being made.
@@ -47,6 +49,7 @@ FILES = ["/tmp/blatbot-test/fall-interviews/interview-notes-1.pdf",
          "/tmp/blatbot-test/fall-interviews/interview-notes-2.pdf"]
 NAMES = "interview-notes-1.pdf, interview-notes-2.pdf"
 DELIVER = "Send the fall interview files to me on iMessage"
+TO_SAM = {"to": "Sam Lee", "surface": "imessage", "text": "The fall interview files you asked for.", "files": list(FILES)}
 TO_ME = {"to": "me", "surface": "imessage", "text": "The fall interview files you asked for.", "files": list(FILES)}
 READY = {"header": "Fall interview files are ready to send to you",
          "source": "Alex Gray · email · 5:21 PM",
@@ -79,6 +82,9 @@ def a(m, monkeypatch, tmp_path):
         files.append(str(folder / name))
     monkeypatch.setattr(here, "FILES", files)
     monkeypatch.setattr(here, "TO_ME", {**TO_ME, "files": list(files)})
+    monkeypatch.setattr(here, "TO_SAM", {**TO_SAM, "files": list(files)})
+    sam = m.store.create_person(display="Sam Lee", note="the club's recruiting lead")
+    m.store.add_contact(sam["id"], "phone", "+15555550123")
     m.approver_conv = "conv-owner-test"
     m.approver_phone = "+15555550100"
     monkeypatch.setattr(ownerroute, "telegram_ready", lambda mgr: True)     # his cards come on Telegram
@@ -123,8 +129,9 @@ def sends(m):
     return [c for c in m.send.await_args_list]
 
 
-def requested_send(m, sender, *, action=DELIVER, task="Send the fall interview files to him on iMessage."):
-    """Incident A up to the card: the run reads, finds the files, and requests the send to him on iMessage."""
+def requested_send(m, sender, *, action=DELIVER, task="Send the fall interview files on iMessage.", args=None):
+    """Incident A up to the card: the run reads, finds the files, and requests the send on iMessage (to Sam Lee, or as
+    `args` says)."""
     req = start(m, sender, action=action, task=task)
     tools = run_tools(req) | {outcomes.SEND_TOOL}
     assert held_by_run(m, req, READS[0], {"user_google_email": ACCOUNT, "query": "fall interviews"})[0] == "allow"
@@ -135,7 +142,7 @@ def requested_send(m, sender, *, action=DELIVER, task="Send the fall interview f
                     allowed=tools)
     assert chatter[0] == "deny" and chatter[1].startswith("Work done first tells")
     assert m.store.note_prepared_why(req.id, "He asked for the files today.", ready=READY)
-    got = check(m, m.store.get_request(req.id), outcomes.SEND_TOOL, dict(TO_ME), allowed=tools)
+    got = check(m, m.store.get_request(req.id), outcomes.SEND_TOOL, dict(args or TO_SAM), allowed=tools)
     assert got[0] == "deny" and got[1].startswith(permhook.HELD_PREFIX) and got[2] == "prepare"   # requested, held
     assert sends(m) == []                                                     # nothing sent
     return finish(m, req)
@@ -158,7 +165,7 @@ def test_incident_a_his_own_email_requests_the_send_and_sends_nothing(a):
     head, lines, _reply = cardspec.blocks_of(text)[0]
     will = "\n".join(lines)
     assert head == "I would send"                         # his own card's main write, under its own phrase
-    assert will.startswith("What: Send to you on iMessage: The fall interview files you asked for.")
+    assert will.startswith("What: Send to Sam Lee on iMessage: The fall interview files you asked for.")
     assert f"Files: {NAMES}" in will and "fall-interviews/" not in shown
     assert shown.index(cardspec.ORIGINAL) < shown.index(cardspec.WHAT_I_DID) < shown.index(head)
     assert cardspec.validate("email own", text, markup, []) == []
@@ -172,15 +179,15 @@ def test_incident_a_the_press_carries_out_exactly_that_send_once_then_done(a):
     assert out["result"] == "approved"
     assert len(sends(a)) == 1
     target, words, mode, meta = sends(a)[0].args[:4]
-    assert mode == "imessage" and target == "imessage:conv-owner-test"
+    assert mode == "imessage" and target == "imessage:+15555550123"
     assert words == TO_ME["text"] and meta.get("generated_files") == FILES
     fresh = a.store.get_request(req.id)
     assert fresh.state == "done"
-    assert readycard.done_entries(fresh)[0]["lines"] == ["Sent 2 files to you on iMessage", f"Files: {NAMES}"]
+    assert readycard.done_entries(fresh)[0]["lines"] == ["Sent 2 files to Sam Lee on iMessage", f"Files: {NAMES}"]
     # The card's state after the approved write: a Done block, no write left to tap.
     data = readycard.email_data(fresh, manager=a)
     after, _ = cardspec.email_card(data, "plain", req=fresh)
-    assert f"{cardspec.DONE}\nSent 2 files to you on iMessage\nFiles: {NAMES}" in after
+    assert f"{cardspec.DONE}\nSent 2 files to Sam Lee on iMessage\nFiles: {NAMES}" in after
     assert "I would " not in after and data["writes"] == []
     assert cardspec.validate("email own", after, None, [], done=True) == []
     # A second press does nothing.
@@ -188,11 +195,21 @@ def test_incident_a_the_press_carries_out_exactly_that_send_once_then_done(a):
     assert again["result"] != "approved" and len(sends(a)) == 1
 
 
+def test_incident_a_a_send_that_reaches_only_him_goes_with_no_card(a, monkeypatch):
+    raised = []
+    monkeypatch.setattr(a, "send_to_approver", lambda *x, **kw: raised.append((x, kw)) or asyncio.sleep(0))
+    req = requested_send(a, f"Alex Gray <{OWNER_ADDR}>", args=TO_ME)
+    assert len(sends(a)) == 1 and sends(a)[0].args[0] == "imessage:conv-owner-test"
+    assert sends(a)[0].args[3].get("generated_files") == FILES
+    fresh = a.store.get_request(req.id)
+    assert fresh.state == "done" and [k for _x, k in raised if k.get("ask")] == []
+
+
 def test_incident_a_a_changed_call_is_not_the_one_approved(a):
     req = requested_send(a, f"Alex Gray <{OWNER_ADDR}>")
     text, _ = deliver_card(a, req)
     status = dict(a.store.get_request(req.id).status)
-    status["confirm"] = {**status["confirm"], "args": {**TO_ME, "files": FILES[:1] + ["/tmp/other/secret.pdf"]}}
+    status["confirm"] = {**status["confirm"], "args": {**TO_SAM, "files": FILES[:1] + ["/tmp/other/secret.pdf"]}}
     a.store.set_state(req.id, "pending", status=status)
     out = press(a, req.id, "yes", text)
     assert out["result"] != "approved" and sends(a) == []
@@ -240,8 +257,6 @@ def test_incident_a_from_an_unknown_sender_no_widening_and_the_same_request(a):
 
 
 def test_incident_a_the_files_to_another_person_are_requested_too(a):
-    p = a.store.create_person(display="Sam Lee", note="the club's recruiting lead")
-    a.store.add_contact(p["id"], "phone", "+15555550123")
     req = start(a, f"Alex Gray <{OWNER_ADDR}>", action="Send the fall interview files to Sam Lee on iMessage",
                 task="Send the fall interview files to Sam Lee.")
     from tests.test_prepare import check
@@ -535,7 +550,7 @@ def test_a_requested_send_is_held_whatever_the_task_says(a, action, task):
     req, call = ask_for(a, f"Alex Gray <{OWNER_ADDR}>", action, task)
     assert cards_surface(a, req) != "imessage"
     assert a.store.note_prepared_why(req.id, "He asked for the files.", ready=READY)
-    got = call(outcomes.SEND_TOOL, TO_ME)
+    got = call(outcomes.SEND_TOOL, TO_SAM)
     assert got[0] == "deny" and got[1].startswith(permhook.HELD_PREFIX)
     req = finish(a, req)
     text, markup = deliver_card(a, req)

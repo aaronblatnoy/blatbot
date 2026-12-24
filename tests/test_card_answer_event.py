@@ -196,10 +196,12 @@ def test_an_edit_text_is_an_event_that_goes_through_the_circuit_again(m):
     ev = fields_of(event)
     assert ev['choice'] == 'edit' and ev['text'] == 'Make it Friday at ten instead' and ev['typed'] is True
     assert ev['origin']['surface'] == 'telegram card' and event['status'] == 'done'
-    # Revised with his words and laid out as a new card; nothing was carried out.
+    # His own work goes on with his words and brings its new card itself: no card asks him for a yes to the work, and
+    # the call held before them is gone; nothing was carried out.
     fresh = m.store.get_request(req.id)
-    assert 'Make it Friday at ten instead' in fresh.prompt and fresh.state == 'pending'
-    m.send_approval_text.assert_awaited_once()
+    assert 'Make it Friday at ten instead' in fresh.prompt and fresh.state == 'approved'
+    assert 'confirm' not in fresh.status
+    m.send_approval_text.assert_not_awaited()
     assert m.calls['perform'] == []
 
 

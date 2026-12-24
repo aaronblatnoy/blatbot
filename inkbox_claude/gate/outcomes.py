@@ -75,7 +75,9 @@ SEND_MESSAGE_DESCRIPTION = (
     "group chat's name. surface is optional (imessage, telegram, sms, email, whatsapp): without it the surface they "
     f"last used with {_ASSISTANT} is picked. subject is for email only. The answer says where it went. "
     f"Posting in a Telegram group {_ASSISTANT} is in is done here too: to is the group's name. It needs no extra "
-    f"access; the telegram_* tools only read {_OWNER_FIRST}'s personal account and have nothing to do with sending."
+    f"access; the telegram_* tools only read {_OWNER_FIRST}'s personal account and have nothing to do with sending. "
+    "SEVERAL FILES FOR ONE PLACE ARE ONE CALL: list every one of them in files; they go together, as one album where the "
+    "surface has albums, on one yes. Never one call per file."
 )
 SEND_MESSAGE_SCHEMA = {"type": "object", "required": ["to", "text"], "properties": {
     "to": {"type": "string", "description": f"\"requester\", \"{_OWNER_FIRST.lower()}\", a person's name, or a group chat's name. "
@@ -86,7 +88,8 @@ SEND_MESSAGE_SCHEMA = {"type": "object", "required": ["to", "text"], "properties
     "images": {"type": "array", "items": {"type": "string"},
                "description": "PNG paths returned by render_image to attach (up to 4), on any surface"},
     "files": {"type": "array", "items": {"type": "string"},
-              "description": "file paths change_mac_work fetched (a deck, its preview) to attach, exactly as it gave them"},
+              "description": "every file to attach, in one call: the stored paths of files you already hold (sent or "
+                             "received here), or the paths change_mac_work fetched, exactly as given"},
     "emails": _cardspec.ANSWER_EMAIL_SCHEMA}}
 NOTHING_TO_SEND_DESCRIPTION = (
     "END WITHOUT SENDING ANYTHING. Call this when this run has nothing worth telling anyone (for example a "
@@ -732,6 +735,8 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
             meta["generated_images"] = list(meta.get("generated_images") or []) + [p for p in stored if kinds[p] == "photo"]
         if any(k == "clip" for k in kinds.values()):
             meta["generated_videos"] = [p for p in stored if kinds[p] == "clip"]
+        if len(meta.get("generated_images") or []) + len(meta.get("generated_videos") or []) > 1:
+            meta["as_album"] = True         # shown together, as one album where the channel has them (gateway)
         others = [p for p in stored if kinds[p] not in ("photo", "clip")] + fetched
         if others:
             meta["generated_files"] = others
@@ -907,9 +912,9 @@ def ask_text(req: Any, question: str, kind: str, owner: bool) -> str:
 
 
 REACT_DESCRIPTION = (
-    "REACT TO A MESSAGE WITH ONE EMOJI, the way a person taps a reaction instead of typing a reply. Use it for a "
-    "light acknowledgement (a thumbs up for 'got it', a fire for good news, a laugh, a heart), alone when no words "
-    "are needed, or next to a written answer. It reacts to the message that started this run, in the same Telegram "
+    "REACT TO A MESSAGE WITH ONE EMOJI. ONLY WHEN THE PERSON WHO ASKED FOR THIS WORK ASKED FOR A REACTION IN THEIR OWN "
+    "WORDS (\"react to this with a fire\"). Never to acknowledge an instruction, a thank you or a stop: one short line "
+    "does that, or nothing. It reacts to the message that started this run, in the same Telegram "
     "chat, unless you pass message_id of an earlier message in that chat. Telegram only: other surfaces cannot "
     "take reactions yet. It does not end the run; still send_message or nothing_to_send."
 )

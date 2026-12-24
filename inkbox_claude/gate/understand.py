@@ -117,14 +117,20 @@ How to read:
      A message that asks for something new is not an answer just because a question is open. A card he tapped Edit
      on ("Changes?" under OPEN) is answered by a message that says what to change in it.
    - "change_running": an addition or correction to work listed as running or paused; refers_to is its R number.
-   - "stop_running": he wants that work stopped; refers_to is its R number.
+   - "stop_running": he wants that work stopped, or says it is no longer needed ("drop this", "I already did it",
+     "enough"); refers_to is its R number, or the Q number of its card. Also when the record says it was just stopped.
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
    - "information": he tells you something to keep in mind; nothing to do.
    - "nothing": only a message that expects no words back: thanks, a reaction, an acknowledgement, banter that
      ends the exchange. Never when the record says he has written since you last said anything to him here. This
      is a direct chat, so even "nothing" gets a "reply" of a few words, never an offer or a question.
-   - "forward": send the message he replies to (or a file sent in this chat that he points at) on, as it is, to
-     a chat or person he names; fill "forward". This, not "work", whenever that is all he asks.
+   - "forward": send the message he replies to, or files sent in this chat that he points at, on, as they are, to
+     a chat or person he names; fill "forward". This, not "work", whenever that is all he asks, however many files it
+     is: "send the garden videos to the team" is one forward whose "items" are the S refs of those videos in
+     this conversation, all of them in one send. Pick by their captions; the latest version of each. Only when none of
+     them is in the conversation is it "work".
+     A card under OPEN that sends files is changed by a message that says which files or how many ("more than one", "also
+     the second one", "the ones you sent me"): that is "answer_open_ask" with "edit: " and the whole new list, by S refs.
 4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
    run itself, so never ask before starting work for that reason.
 5. Choose reads and writes only from the SYSTEMS list, by their exact scope names: only what this work needs, inside
@@ -142,7 +148,7 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
  "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
  "after": {"ref": "<T78 | R56 | Q34, or reply T78 for a reply on that task>", "what": "<it, in his words>"},
- "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<words he wrote to go with it, never his instruction; else empty>"},
+ "forward": {"to": "<for forward: the chat's or person's name only>", "items": ["<S12: every file or message to send, by its ref; leave out for the one he replies to>"], "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "send_to": ["<each chat or person his words tell you to send, post or forward something to, by its full name as the
               conversation knows it, the one a draft in it is for when he says to send that; himself never; leave out
               when he names nobody: the answer then comes back here>"],
@@ -460,6 +466,7 @@ class Verdict:
     dropped: List[str] = field(default_factory=list)
     ask: Optional[Dict[str, Any]] = None
     target: Optional[int] = None          # the open ask (Q) or running request (R) it names
+    ended: bool = False                   # a stop of work that has already ended
 
 
 def _ref(value: Any, prefix: str) -> Optional[int]:
@@ -526,6 +533,27 @@ def _held_command(session: Any, rid: Any) -> bool:
         return ((req.status or {}).get("deferred") or {}).get("name") == hosttools.MAC_SHELL_TOOL
     except Exception:  # noqa: BLE001
         return False
+
+
+def _waiting_or_ended(session: Any, ref: Any) -> Tuple[Optional[int], bool]:
+    """(the request a stop names when no run of it is under way, whether it has already ended): a card of his that waits
+    for his yes, or work called off moments ago (gate/calloff.py). (None, False) when the reference is neither."""
+    from . import calloff
+    rid = _ref(ref, "Q") or _ref(ref, "R")
+    task = _ref(ref, "T")
+    try:
+        store = session.m.store
+        rows = [store.get_request(rid)] if rid is not None else store.requests_for_task(int(task)) if task else []
+        rows = [r for r in rows if r is not None and session._owners_request(r)]
+        waits = next((r for r in rows if r.state == "pending" and not r.schedule_id), None)
+        if waits is not None:
+            return int(waits.id), False
+        for r in rows:
+            if calloff.ended(session, r.id) is not None:
+                return int(r.id), True
+    except Exception:  # noqa: BLE001 - it names nothing
+        logger.warning("[understand] the work %r names could not be read", ref, exc_info=True)
+    return None, False
 
 
 def _live_work_named(session: Any, record: Any, ref: Any) -> Optional[int]:
@@ -599,6 +627,9 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
         v.target = rid
     if wants in ("change_running", "stop_running"):
         rid = _live_work_named(session, record, ref)
+        if rid is None and wants == "stop_running":
+            # His card that waits, or work that has just ended: a stop is never read as something new to do.
+            rid, v.ended = _waiting_or_ended(session, ref)
         if rid is None:
             return Verdict(False, f"names no running request ({ref!r})")
         v.target = rid
@@ -879,7 +910,7 @@ async def _join_live_work(session: Any, body: str, verdict: Verdict, task_ref: i
             if task:
                 session._ensure_inbound_on_task(task, body)
             m.store.claim_run_message(session.inbound_id, req.id)
-            await session.send_to_sender(wording.STEER_ACK, role="ack")
+            await session.ack_addition(req)
         elif not await session._steer_into_run(req, body, body, by_owner=True):
             return ""
     except Exception:  # noqa: BLE001 - it could not be handed over: its own run, as before
@@ -909,8 +940,10 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     full, judge, reply = record.sent_views
     with sentcontext.turn(full, judge, reply):
         prompt = session.build_task_prompt(body, _prior(session), task)
-    prompt = "\n\n".join(x for x in (prompt, _brief(call, verdict), _files_brief(record, d), _record_section(record))
-                         if x)
+    from . import sentmedia
+    held_here = sentmedia.section(m, f"{body}\n{d.get('context') or ''}")
+    prompt = "\n\n".join(x for x in (prompt, _brief(call, verdict), _files_brief(record, d), held_here,
+                                     _record_section(record)) if x)
     scopes = list(dict.fromkeys(verdict.reads + verdict.writes)) or ["web"]
     req, created = m.store.create_request_once(
         chat_id=session.chat_id, sender=session._sender(), sender_name=session._sender_name(), mode=session.mode,
@@ -1004,6 +1037,11 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         from . import askcard, cardedit, wording
         answer = " ".join(str(d.get("answer") or "").split()) or " ".join(str(body or "").split())
         session._understand_acted = True
+        if d.get("ends") is True and req.state == "pending" and not askcard.open_question(req):
+            # His words call off the work a card waits on: it ends there, its run is not carried on without the call.
+            from . import calloff
+            await calloff.end(session, req)
+            return f"answered Q{req.id}: it ends there"
         if cardedit.asked_at(req) and not askcard.open_question(req):
             # He tapped Edit on this card and its "Changes?" waits: his own words are the change, as when it is the
             # last thing said (gate/cardedit.py), never the decision's rewording of them.
@@ -1033,9 +1071,11 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             return ""
         destination.name_places(m, req, "", by_owner=True, chosen=_send_to(d))
         if wants == "stop_running":
+            from . import calloff
             session._understand_acted = True
-            line = await m.stop_work(req)
-            await session.send_to_sender(line, role="answer")
+            if verdict.ended:
+                return f"R{req.id} had ended: {await calloff.already(session, req)}"
+            await calloff.end(session, req)
             return f"stopped R{req.id}"
         task = m.store.task_id_for_request(req.id)
         if task and (req.state == "pending" or req.chat_id != session.chat_id):
@@ -1076,15 +1116,49 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
     return await _start_work(session, body, call, verdict, record, task_ref=task_ref)
 
 
+def _forward_items(record: Any, d: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every file of the several items a forward names (its "items"), in order, each once, under a name of its own.
+    [] when it names none, or when one of them holds no file: that is not the send he asked for."""
+    fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
+    raw = fwd.get("items")
+    refs = [str(x).strip().upper().replace("#", "") for x in (raw if isinstance(raw, list) else []) if str(x or "").strip()]
+    if not refs or not hasattr(record, "files_of"):
+        return []
+    from . import sentmedia
+    shown = {i.ref.upper(): i for i in list(getattr(record, "here", None) or [])}
+    out: List[Dict[str, Any]] = []
+    for ref in dict.fromkeys(refs):
+        files = record.files_of(ref)
+        if not files:
+            logger.info("[understand] an item to forward holds no file")
+            return []
+        item = shown.get(ref)
+        for f in files:
+            if f["path"] not in {o["path"] for o in out}:
+                out.append({**f, "caption": str(f.get("caption") or getattr(item, "words", "") or "")})
+    for f, name in zip(out, sentmedia.names(out)):
+        f["name"] = name
+    return out
+
+
 def _forward_files(record: Any, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
-    """(the files to send on, their original words): the message he replies to (the one item of an album he
-    replied to), else the item his decision names in the conversation."""
+    """(the files to send on, their original words): the several items the decision names, else the message he replies
+    to (the one item of an album he replied to), else the item his decision names in the conversation."""
+    several = _forward_items(record, d)
+    if len(several) > 1:
+        from . import sentmedia
+        return several, "\n".join(dict.fromkeys(t for t in (sentmedia.title(f["caption"]) for f in several) if t))
+    items = (d.get("forward") or {}).get("items") if isinstance(d.get("forward"), dict) else None
+    if not several and isinstance(items, list) and len(items) > 1:
+        return [], ""           # several were named and not all are held here: never a send of one of them
     replied = getattr(record, "replied", None) or {}
     if replied:
         files = list(replied.get("files") or [])
         own = str(files[0].get("caption") or "").strip() if len(files) == 1 else ""
         return files, own or str(replied.get("words") or "").strip()
     ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
+    if several:
+        ref = str(d["forward"]["items"][0])
     if not ref or not hasattr(record, "files_of"):
         return [], ""
     item = next((i for i in list(record.here) if i.ref.upper() == str(ref).strip().upper().replace("#", "")), None)
@@ -1148,6 +1222,12 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
     d = call.decision or {}
     fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
     files, words = _forward_files(record, d)
+    if not files and not words and not (getattr(record, "replied", None) or {}):
+        # Nothing the decision names holds a file: what he was sent here in the last day, by caption, before any search.
+        from . import sentmedia
+        files = sentmedia.find(sentmedia.recent(m), f"{_owner_words(body)} "
+                               f"{(d.get('refers_to') or {}).get('what') if isinstance(d.get('refers_to'), dict) else ''}")
+        words = "\n".join(dict.fromkeys(t for t in (sentmedia.title(f["caption"]) for f in files) if t))
     given = _given_words(fwd.get("words"), body)
     text = given or words
     missing = [f for f in files if not os.path.isfile(str(f.get("path") or ""))]
@@ -1161,8 +1241,12 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
     if dest["surface"]:
         args["surface"] = dest["surface"]
     if files:
-        args["files"] = [{"path": f["path"], "name": f.get("name") or os.path.basename(str(f["path"]))}
-                         for f in files]
+        from . import sentmedia
+        names = sentmedia.names([{"caption": words, **f} for f in files])
+        args["files"] = [{"path": f["path"], "name": name} for f, name in zip(files, names)]
+    changed = await _changes_open_send(session, body, args)
+    if changed:
+        return changed
     task = m.resolve_task(session, RouterOutput(task="new", task_title=verdict.name), message=body)
     session._ensure_inbound_on_task(task, body)
     full, judge, reply = record.sent_views
@@ -1186,6 +1270,35 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
                           "trigger_words": own}}
     await m.ask_confirmation(req, status)
     return f"forward held for his yes on #{req.id} (to {dest['to']}, {len(files)} file(s))"
+
+
+OPEN_SEND_S = 30 * 60.0        # a card this fresh is the send he is still talking about
+
+
+async def _changes_open_send(session: Any, body: str, args: Dict[str, Any]) -> str:
+    """A send of files to a place whose card already waits for his yes, asked just now: that card is laid out again with
+    these files beside the ones it holds. One place has one card, never a second beside it, and no file he asked for is
+    lost to a later message (taking one out is a change to the card: decide_request "edit"). "" when none waits."""
+    from . import approvalcard, heldedit, outcomes, sentmedia
+    m = session.m
+    if not args.get("files"):
+        return ""
+    for req in m.store.pending():
+        c = approvalcard.call_of(req)
+        old = dict(c.get("args") or {})
+        if (c.get("tool") != outcomes.SEND_TOOL or not old.get("files") or (req.status or {}).get("held_message")
+                or not session._owners_request(req) or time.time() - float(req.updated_at or 0) > OPEN_SEND_S):
+            continue
+        made = sentmedia.join(old, args)
+        if made is None:
+            continue
+        session._understand_acted = True
+        task = m.store.task_id_for_request(req.id)
+        if task and (row := m.store.get_task(int(task))):
+            session._ensure_inbound_on_task(row, body)
+        await heldedit.put(m, req, made, _owner_words(body))
+        return f"changed what Q{req.id} sends ({len(made['files'])} file(s))"
+    return ""
 
 
 _SEND_VERB = re.compile(r"^\W*(?:please\s+)?(?:send|forward|share|post|pass|drop|put)\b", re.I)

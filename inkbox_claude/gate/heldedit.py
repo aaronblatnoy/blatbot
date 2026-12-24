@@ -59,6 +59,14 @@ SYSTEM = (
     "date that is already in the fields or in the owner's words; never invent one. When the owner asks for something these "
     "fields cannot carry (a different kind of action, a question, not doing it at all), say so instead. Reply with one JSON "
     "object only: {\"changes\": {field: new value}} or {\"cannot\": \"why, in a few words\"}.")
+FILES = "files"
+FILES_RULE = (
+    " \"files\" is the list of files the message carries, by name. When the owner's words change which files go, or how many, "
+    "give \"files\" whole: every file to send, each name copied exactly from \"files\" or from \"files that can be added\" "
+    "(files the owner was shown lately; \"shows\" says what each one is). \"A few\", \"several\", \"multiple\" or \"more\" means "
+    "every one of them that fits what the owner first asked for, at least two, and only the newest version of each. When "
+    "they add one (\"also\"), keep the ones already there. When \"text\" names what the files are, change it so it is true "
+    "of the new list.")
 
 
 # -- which calls, and which of their fields ----------------------------------------------------------------------
@@ -179,19 +187,45 @@ def problems(have: Dict[str, Any], changes: Any, words: str, args: Optional[Dict
     return out
 
 
+def _with_caption(f: Any, shown: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """A file of the call with the caption it was sent to him with, when it was."""
+    from . import sentmedia
+    d = dict(f) if isinstance(f, dict) else {"path": str(f)}
+    hit = next((s for s in shown or [] if s["path"] == sentmedia._path(f)), None)
+    return {**d, "caption": hit["caption"]} if hit else d
+
+
 async def revise(tool: str, args: Dict[str, Any], words: str, d: Optional[Dict[str, Any]] = None, *,
-                 ask: Optional[Callable[[str, str], Awaitable[str]]] = None, rid: int = 0) -> Optional[Dict[str, Any]]:
+                 ask: Optional[Callable[[str, str], Awaitable[str]]] = None, rid: int = 0,
+                 shown: Optional[List[Dict[str, Any]]] = None, first: str = "") -> Optional[Dict[str, Any]]:
     """The held call's arguments with his change made, checked by code; None when his words ask for something its
-    fields cannot carry, or no change that holds came back."""
+    fields cannot carry, or no change that holds came back. `shown`: the files he was sent lately (sentmedia.recent),
+    which a message with files may carry too; `first`: what he first asked for, in his words."""
+    from . import outcomes, sentmedia
     have = fields(tool, args, d)
+    carried = args.get(FILES) if isinstance(args.get(FILES), list) else []
+    by_name: Dict[str, Any] = {}
+    if tool == outcomes.SEND_TOOL and (carried or shown):
+        # The files of a message are changed by name; where each is stored is never shown to the model.
+        by_name = dict(zip(sentmedia.names([_with_caption(f, shown) for f in carried]), carried))
+        have = {**have, FILES: list(by_name)}
+        paths = {sentmedia._path(f) for f in carried}
+        for f in shown or []:
+            if f["path"] not in paths:
+                by_name.setdefault(f["name"], {"path": f["path"], "name": f["name"]})
     if not have:
         return None
     if ask is None:
         from . import prepare
         ask = prepare.ask_model
-    prompt = json.dumps({"fields": have, "the owner's change": str(words or "").strip()}, ensure_ascii=False, default=str)
+    more = [{"name": f["name"], "shows": " ".join(str(f.get("caption") or "").split())[:160]} for f in shown or []
+            if f["name"] in by_name and f["name"] not in have.get(FILES, [])] if FILES in have else []
+    prompt = json.dumps({"fields": have, "the owner's change": str(words or "").strip(),
+                         **({"files that can be added": more} if more else {}),
+                         **({"what the owner first asked for": first} if first and FILES in have else {})},
+                        ensure_ascii=False, default=str)
     agent = "brief" in have and outline.FIELD in have
-    system, said = SYSTEM + (outline.EDIT_RULE if agent else ""), ""
+    system, said = SYSTEM + (outline.EDIT_RULE if agent else "") + (FILES_RULE if FILES in have else ""), ""
     for n in range(TRIES):
         try:
             raw = await ask(system, prompt + (f"\nYour last answer could not be used: {said}." if said else ""))
@@ -206,10 +240,18 @@ async def revise(tool: str, args: Dict[str, Any], words: str, d: Optional[Dict[s
             return None
         changes = got.get("changes") if isinstance(got, dict) else None
         wrong = problems(have, changes, words, args)
+        if not wrong and FILES in changes:
+            wrong = [f"{n!r} is not one of the files" for n in changes[FILES] if n not in by_name]
+            if not changes[FILES]:
+                wrong.append("files cannot be empty")
         if not wrong and agent:
             changes, wrong = outline.edited(have, changes, last=n == TRIES - 1)
         if not wrong:
-            return {**args, **{k: v for k, v in changes.items() if v != have[k]}}
+            made = {**args, **{k: v for k, v in changes.items() if v != have[k]}}
+            if FILES in changes and changes[FILES] != have[FILES]:
+                made[FILES] = [by_name[n] if isinstance(by_name[n], dict) else {"path": str(by_name[n]), "name": n}
+                               for n in dict.fromkeys(changes[FILES])]
+            return made
         said = "; ".join(wrong)
         logger.warning("[edit] #%s a change to its held call was refused: %s", rid, said)
     return None
@@ -265,15 +307,32 @@ async def apply(manager: Any, req: Any, words: str, *, by_owner: bool = True, qu
     """His words change this request's held call and its card is laid out again. The answer decide_request gives, or
     None when his change is not one the call can carry (the caller then takes his words as instructions for the work).
     `quiet`: he is looking at the card (the console), so no line answers him."""
+    from . import approvalcard, askcard
+    rid = int(req.id)
+    c = approvalcard.call_of(req)
+    tool, args = str(c.get("tool") or ""), dict(c.get("args") or {})
+    held = askcard.held_hash(tool, args)
+    from . import outcomes, sentmedia
+    shown = (sentmedia.recent(manager) if tool == outcomes.SEND_TOOL and by_owner
+             and not (req.status or {}).get("held_message") else [])
+    asked = " / ".join(x for x in [str(req.original_message or ""), *((req.status or {}).get(EDITS) or [])] if x)
+    new = await revise(tool, args, words, askcard.describe(req, tool, args, manager=manager, about=c.get("about")), rid=rid,
+                       shown=shown, first=asked[:1500])
+    if new is None:
+        return None
+    return await put(manager, req, new, words, by_owner=by_owner, quiet=quiet, held=held)
+
+
+async def put(manager: Any, req: Any, new: Dict[str, Any], words: str, *, by_owner: bool = True, quiet: bool = False,
+              held: str = "") -> Dict[str, Any]:
+    """The held call of this request becomes `new` everywhere it is kept, and its one card is laid out again. `held`:
+    the hash of the call the change was made to; a call that has moved on since is left alone."""
     from . import approvalcard, askcard, draftcopy, learned
     from .store import EDIT_MARK
     store, rid = manager.store, int(req.id)
     c = approvalcard.call_of(req)
     tool, args = str(c.get("tool") or ""), dict(c.get("args") or {})
-    held = askcard.held_hash(tool, args)
-    new = await revise(tool, args, words, askcard.describe(req, tool, args, manager=manager, about=c.get("about")), rid=rid)
-    if new is None:
-        return None
+    held = held or askcard.held_hash(tool, args)
     fresh = store.get_request(rid) or req
     now = approvalcard.call_of(fresh)
     if fresh.state != "pending" or askcard.held_hash(str(now.get("tool") or ""), now.get("args") or {}) != held:

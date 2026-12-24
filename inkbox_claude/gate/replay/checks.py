@@ -486,8 +486,8 @@ def card_layout(o: Dict[str, Any], arg: Any) -> Result:
     """Some card asks for his yes in the approval layout (gate/approvalcard.py), as {header, body, attachment, parts}:
     its header opens "Approval needed: " and matches `header`; one source line (↩) stands right under it; what he or
     they wrote is in at most one Original block; one block under its write's phrase holds the words to be sent under
-    their own label, matching `body` and on the card once; one file, under its own label, matches `attachment`; and
-    nothing is quoted. `parts` is how many things it says in all (the header, the source line, each labelled piece of
+    their own label, matching `body` and on the card once; one file with a name, under its own label, matches `attachment`
+    (a list: as many files, each on its own line, in that order); and nothing is quoted. `parts` is how many things it says in all (the header, the source line, each labelled piece of
     the work, any note): the Original block and the work's own To / On / Subject lines are the layout's frame."""
     arg = arg if isinstance(arg, dict) else {}
     cards = _cards(o)
@@ -517,8 +517,12 @@ def card_layout(o: Dict[str, Any], arg: Any) -> Result:
             elif _squeezed(_visible(text)).count(_squeezed(said[0])) != 1:
                 problems.append("the words to be sent are on the card more than once")
         files = [words for name, words in pieces if name == "File"]
-        if arg.get("attachment") and not (len(files) == 1 and _regex(arg["attachment"]).search(files[0])):
-            problems.append(f"files {files!r}")
+        if arg.get("attachment"):
+            # One file, or a list of them: as many "File:" lines, in that order, each a name and never an ending alone.
+            wanted = arg["attachment"] if isinstance(arg["attachment"], list) else [arg["attachment"]]
+            if len(files) != len(wanted) or any(f.strip()[:1] in ("", ".") for f in files) or not all(
+                    _regex(w).search(f) for w, f in zip(wanted, files)):
+                problems.append(f"files {files!r}")
         if _QUOTED.search(str(text or "")):
             problems.append("something is quoted")
         count = 1 + len(card["source"]) + len(pieces) + len(card["other"])

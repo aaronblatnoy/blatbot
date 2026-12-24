@@ -84,6 +84,7 @@ def test_the_same_card_done_wrong_fails_the_layout(sent):  # noqa: F811
         "a quoted message": text.replace(CAPTION, telegram.QUOTE_START + CAPTION + telegram.QUOTE_END),
         "no file": text.replace(file_line, ""),
         "two files": text + file_line,
+        "a file with no name": text.replace("a1b2c3.mp4", ".mp4"),
         "the file not labelled": text.replace(file_line, "\n\n📎 a1b2c3.mp4"),
         "no source line": text.replace(source + "\n\n", ""),
         "a second source line": text.replace(source, f"{source}\n\n{source}"),
@@ -95,6 +96,19 @@ def test_the_same_card_done_wrong_fails_the_layout(sent):  # noqa: F811
         assert words != text, name
         ok, why = checks.card_layout(_outcome([{**c, "text": words}]), LAYOUT)
         assert not ok and why, name
+
+
+def test_several_files_are_each_named_once_in_order(sent):  # noqa: F811
+    c = next(s for s in sent if s["card"])
+    line = f"{B0}File:{B1} a1b2c3.mp4"
+    want = {**LAYOUT, "attachment": [r"^a1b2c3\.mp4$", r"^low tide\.mp4$"], "parts": 5}
+
+    def judged(files):
+        return checks.card_layout(_outcome([{**c, "text": c["text"].replace(line, files)}]), want)[0]
+    second = f"{B0}File:{B1} low tide.mp4"
+    assert judged(f"{line}\n{second}")
+    for wrong in (line, second, f"{second}\n{line}", f"{line}\n{second}\n{second}", f"{line}\n{B0}File:{B1} .mp4"):
+        assert not judged(wrong), wrong
 
 
 def test_an_approval_has_three_buttons_and_more_at_rest_and_no_fourth(sent):  # noqa: F811

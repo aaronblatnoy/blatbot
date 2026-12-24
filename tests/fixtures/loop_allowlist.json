@@ -13,7 +13,7 @@
       "body": "339f05efd074645fd2b64e79d74355af68943175d707f084e08cfa8f900e9031"
     },
     "inkbox_claude/gate/askcard.py::rerender -> .telegram.edit_message": {
-      "body": "8187dbb59462d463d5cfafa5678df9971f55e93e35c77515c350f87184e7b257",
+      "body": "5b8512753b457ea29a1b665c48dd8766f5ed5691ef63206b831e6227ea1988e1",
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::settle -> .telegram.edit_message": {
@@ -207,7 +207,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "3c64e5c57609c95053291bdd6c46b0b23dabbdd78d9c6241d52b0cd23693220c",
+      "body": "8a6818668f120132fcd62711a1cf57d05941fd0071220aa9796fa3f09056f1bd",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {

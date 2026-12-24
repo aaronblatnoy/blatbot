@@ -370,7 +370,7 @@ def test_send_is_always_held_in_a_normal_run(switched_on, confirm_sends):
     req = SimpleNamespace(status={}, schedule_id=None, scopes=["imessage_write"], sender="owner", chat_id="owner")
     decision, reason, kind = permhook.decide(req, SEND, {"chat": "Dana Whitfield", "text": "hi"}, [SEND],
                                              from_owner=True, protected=[], manager=None,
-                                             confirm_sends=confirm_sends, owner_handle=lambda *a: True)
+                                             confirm_sends=confirm_sends, owner_handle=lambda *a: False)
     assert (decision, kind) == ("defer", "send") and "Dana Whitfield" in reason
 
 

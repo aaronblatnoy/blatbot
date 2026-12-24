@@ -1544,6 +1544,8 @@ def validate(data: Any, email: Optional[bool] = None) -> List[str]:
                 errors.append(f"suggestions[{i}].{k} must be one of {', '.join(spec['enum'])}")
             elif spec.get("filled") and not v.strip():
                 errors.append(f"suggestions[{i}].{k} must not be empty")
+        if re.match(r"\s*(?:react\b|(?:add|put|leave|give|send)\b.{0,20}\b(?:reaction|thumbs[- ]up)\b)", str(item.get("title") or ""), re.I):
+            errors.append(f"suggestions[{i}] proposes a reaction to a message: never suggested (gate/ownchat.py)")
         on_email = replydraft.offer_rests_on_email(item) if email is None else email
         if on_email and item.get("response") is None:
             errors.append(f"suggestions[{i}] lacks 'response': it rests on an email, so it carries the complete "

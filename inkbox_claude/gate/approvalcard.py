@@ -258,9 +258,12 @@ def _email(req: Any, p: Dict[str, Any], item: Dict[str, Any], feed: str, fact: D
 
 # -- what the held call would do ---------------------------------------------------------------------------------
 
-def _files(req: Any, c: Dict[str, Any]) -> List[str]:
-    from . import prepare
-    return [ownertext.one_line(f) for f in prepare.attachment_names(c.get("args") or {})]
+def _files(req: Any, c: Dict[str, Any], manager: Any = None) -> List[str]:
+    """The name of every file the call carries, one for each (gate/sentmedia.py): one kept under an identifier is named
+    by what it was shown with, never by an ending alone."""
+    from . import prepare, sentmedia
+    entries = prepare.attachments_of(c.get("args") or {})
+    return [ownertext.one_line(n) for n in sentmedia.names(entries, getattr(manager, "store", None))]
 
 
 def _email_work(req: Any, c: Dict[str, Any], d: Dict[str, Any], manager: Any) -> Dict[str, Any]:
@@ -524,10 +527,14 @@ def data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None
             notes.append(why)
         source = FALLBACK_SOURCE
     edit = heldedit.can_edit(req, tool, args, d)
-    return {"kind": cardspec.HELD, "rid": rid, "actions": actions(req, c, d, manager), "source": source,
+    from . import ownchat
+    return {"to_himself": ownchat.held_message_to_him(manager, req) if status.get("held_message")
+            else ownchat.only_him(manager, req, tool, args),
+            "unasked_reaction": ownchat.is_reaction(tool) and not ownchat.asked_for_reaction(req),
+            "kind": cardspec.HELD, "rid": rid, "actions": actions(req, c, d, manager), "source": source,
             "original": came["original"], "rests_on": came["rests_on"] or came["original"] is not None,
             "missing": came["missing"], "done": False, "product": _product(req, made), "will_do": [],
-            "notes": notes, "files": _files(req, c), "writes": _writes(req, rid, c),
+            "notes": notes, "files": _files(req, c, manager), "writes": _writes(req, rid, c),
             "edit": edit, "behind": _behind(req, c, came, manager, extra_why or str(
                 (status.get("prepare") or {}).get("sibling_why") or "")),
             "settled": str(getattr(req, "state", "") or "") == "drafted" and bool(status.get("drafted")),

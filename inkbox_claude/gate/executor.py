@@ -50,7 +50,7 @@ from . import secretsend
 from . import googleaccounts
 from . import permhook
 from . import callclass
-from . import heldedit, sendpress
+from . import heldedit, outcomes, sendpress, sentmedia
 from . import groupask
 from . import workactions
 from .. import imagememory
@@ -438,8 +438,7 @@ RUN_ENDINGS = (
     "Telegram, that is out of date; send. Use send_message, not the inkbox_send tools. A message to anyone but the person who "
     f"asked or {_OWNER_FIRST} may pause for {_OWNER_FIRST}'s yes; that is expected.\n"
     + _cardspec.ANSWER_RULE +
-    "On Telegram you can also react with one emoji (react_message) the way a person taps a reaction: a thumbs up "
-    "for a plain acknowledgement, a fire for good news. It does not end the run.\n"
+    "Use react_message only when the message that started this run asks for a reaction. It does not end the run.\n"
     "2. NOTHING TO SEND. When there is nothing worth telling anyone, call nothing_to_send with the reason.\n"
     f"3. ASK {_OWNER_FIRST.upper()}. When an essential detail is missing, or a decision only {_OWNER_FIRST} can make is needed, call "
     f"{_ASK_TOOL_NAME} (kind \"input\" for a detail or a choice, \"permission\" for a yes or no), in one complete, "
@@ -1228,6 +1227,7 @@ class Executor:
 
         from . import signature
         native_holds: Dict[str, str] = {}
+        held_args: Dict[str, Any] = {}       # the send that waits, with every file this turn added to it
         consumed_decisions: set[str] = set()
         # Changes made without asking in a task the owner started (callclass STEP), named in the result.
         owner_steps: Optional[List[Dict[str, Any]]] = [] if not (prepare_run or feed_run or req.schedule_id) else None
@@ -1275,7 +1275,7 @@ class Executor:
                             decision, reason = "deny", refused
                     if decision == "deny":
                         denied_steps.append({"tool": name, "args": dict(args), "ok": False,
-                                             "denied": f"{_OWNER_FIRST} refused"})
+                                             "denied": "changed" if decision_record.get("changed") else f"{_OWNER_FIRST} refused"})
                     return _secret_masked(signature.hook_result(heldedit.told_run(
                         permhook.hook_result(decision, reason), args, asked_args), name, args), name, args)
                 decision, reason, kind = permhook.decide(
@@ -1297,7 +1297,14 @@ class Executor:
                     refused = sendpress.guard(self.manager, req, name, args, by="claude run")
                     if refused:
                         decision, reason, kind = "defer", sendpress.HOLD_REASON, "send"
-                if decision == "defer" and native_holds:
+                joined = (sentmedia.join(held_args, args) if decision == "defer" and native_holds and held_args
+                          and name == outcomes.SEND_TOOL else None)
+                if joined is not None:
+                    # Another file for the place the waiting message goes to: one send, one card, one yes.
+                    held_args.clear()
+                    held_args.update(joined)
+                    decision, reason, kind = "deny", sentmedia.JOINED, "joined"
+                elif decision == "defer" and native_holds:
                     # One held step at a time: a second call held in the same turn would become a
                     # second card that replaces the first.
                     decision, reason, kind = ("deny", f"Another step in this run is already waiting for {_OWNER_FIRST}. "
@@ -1305,6 +1312,10 @@ class Executor:
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 if decision == "defer":
                     native_holds[tool_use_id] = kind
+                    if name == outcomes.SEND_TOOL:
+                        held_args.update(dict(args))
+                elif kind == "joined":
+                    pass            # carried by the message that waits
                 elif decision == "deny" and kind in blockedwrites.REQUESTED_KINDS and \
                         str(reason or "").startswith(permhook.HELD_PREFIX):
                     # A prepared run's write requested for his tap (held on its card), not refused: inside or outside
@@ -1902,9 +1913,12 @@ class Executor:
             if pending is not None:
                 kind = native_holds.get(pending.id, "")
                 if kind:
+                    waiting = dict(held_args) if pending.name == outcomes.SEND_TOOL and held_args else pending.input
                     out["deferred"] = {"id": pending.id, "name": pending.name,
-                                       "input": pending.input, "kind": kind,
-                                       "session_id": session_id or ""}
+                                       "input": waiting, "kind": kind,
+                                       "session_id": session_id or "",
+                                       # The call as the run made it, when files were added to it (heldedit.resumed).
+                                       **({heldedit.ASKED: pending.input} if waiting != pending.input else {})}
                     out["held"] = True
                     out["ok"] = False
                     if run_outcomes or kind == "ask":
@@ -1922,7 +1936,7 @@ class Executor:
                         from .jevagent import recipients_of
                         about = ([", ".join(recipients_of(pending.input)) or "(no recipient in the call)"]
                                  if kind == "send" else [req.summary or req.original_message])
-                        out["confirm"] = {"tool": pending.name, "args": pending.input,
+                        out["confirm"] = {"tool": pending.name, "args": waiting,
                                           "about": about, "kind": kind}
                     elif kind == "access":
                         out["access_request"] = {"scopes": pending.input.get("access") or [],
