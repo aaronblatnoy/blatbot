@@ -197,12 +197,24 @@ def prepare(
             name = Path(source).name
             if not name or name in (".", ".."):
                 raise ValueError("Input must be a named file")
+            if Path(source).parent.name == "in" and Path(source).is_relative_to(_root()):
+                name = name[4:] if name[:3].isdigit() and name[3:4] == "-" else name     # another job's copy (again)
             destination = directory / "in" / f"{index:03d}-{name}"
             _copy_input(source, destination, roots)
             row["inputs"].append(str(destination))
     except (OSError, ValueError, TypeError) as exc:
         row.update(state="failed", files=[], error=str(exc)[:500])
     return _save(row)
+
+
+def again(work_id: str) -> WorkResult:
+    """The same job under a new id: its brief, its model and its own copies of the input files. For a job that was
+    stopped from outside (a restart) or died; its first directory is left as it was."""
+    row = _read(work_id)
+    if row is None or not str(row.get("brief") or "").strip():
+        raise ValueError("The work's own record is gone")
+    return prepare(row["brief"], row.get("inputs") or [], allowed_roots=[_directory(work_id) / "in"],
+                   model=str(row.get("model") or ""))
 
 
 def _prompt(row: dict[str, Any]) -> str:

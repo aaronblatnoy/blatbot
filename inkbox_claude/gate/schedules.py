@@ -1291,7 +1291,7 @@ class ScheduleService:
                     raise RuntimeError(str(status.get("error") or "scheduled run failed"))
 
     # -- restart recovery --------------------------------------------------
-    async def interrupted(self, req: Request, *, already_replied: bool = False) -> None:
+    async def interrupted(self, req: Request, *, already_replied: bool = False, refire: bool = True) -> None:
         """A scheduled request stranded mid-run by a process restart. Recorded as its
         own outcome ('interrupted'), never routed through finished()/run_outcome: an
         interruption is not a failure of the model's work, so it must not count toward
@@ -1299,7 +1299,8 @@ class ScheduleService:
         intact. Re-fired once immediately only when that next run is not already
         fairly close, or when there is no regular next run to wait for (a one-time
         schedule, or a repeating one whose next_run was already consumed). A run
-        that already replied is closed silently and never re-fired."""
+        that already replied is closed silently and never re-fired. `refire` False: it had already made a change, or
+        would answer others long after its time, so it waits for its next time (gate/carryon.py)."""
         if not req.schedule_id:
             return
         schedule = self.store.get_schedule(req.schedule_id)
@@ -1317,7 +1318,7 @@ class ScheduleService:
         await self._notice(schedule, _ot().compose(
             "failed", f"{_title_for_sentence(schedule.title)} was interrupted by a restart",
             tail=f"Next check: {_shown(schedule.next_run, schedule.timezone)}"))
-        if schedule.state != "active":
+        if schedule.state != "active" or not refire:
             return
         refire = schedule.cadence_kind == "once" or schedule.next_run is None
         if not refire:

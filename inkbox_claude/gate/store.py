@@ -714,7 +714,10 @@ ROUTE_KEPT_KEYS = ("owner_chat",)
 SETTLES_KEPT_KEYS = ("settles_waiting",)
 # The arriving item an offer on the held card is about (limithold.HELD_FROM): the card names it after it was run too.
 HELD_KEPT_KEYS = ("held_from",)
-KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS + HELD_KEPT_KEYS
+# That a restart carried the request on, and when it was asked for (carryon.KEY): read when its answer goes out, after the
+# run's own status is in.
+CARRY_KEPT_KEYS = ("carried_on",)
+KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS + HELD_KEPT_KEYS + CARRY_KEPT_KEYS
 
 
 class TaskRequired(RuntimeError):
@@ -2705,6 +2708,12 @@ class Store:
             if req is not None:
                 out.setdefault(int(r["task_id"]), []).append(req)
         return out
+
+    def outbox_being_sent(self) -> List[Dict[str, Any]]:
+        """Messages handed to their channel whose answer is not in yet."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM outbox WHERE status='sending'").fetchall()
+        return [dict(row) for row in rows]
 
     def fail_interrupted_outbox(self) -> int:
         """A crashed send may already have reached its channel, so never repeat it."""
@@ -7362,6 +7371,18 @@ class Store:
             row = self._db.execute("SELECT * FROM followups WHERE id=?", (followup_id,)).fetchone()
         self.notify_change("followup", int(followup_id))
         return dict(row) if row else None
+
+    def reopen_followup(self, followup_id: int) -> bool:
+        """A fired follow-up whose run a restart cut off is due again, unless an inbox event still holds it."""
+        if int(followup_id) in self.active_timer_followup_ids():
+            return False
+        with self._lock:
+            cur = self._db.execute("UPDATE followups SET status='pending' WHERE id=? AND status='fired' "
+                                   "AND result=''", (int(followup_id),))
+            self._db.commit()
+        if cur.rowcount == 1:
+            self.notify_change("followup", int(followup_id))
+        return cur.rowcount == 1
 
     def finish_followup(self, followup_id: int, result: str, *, failed: bool = False) -> None:
         with self._lock:

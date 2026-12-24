@@ -178,7 +178,7 @@ async def test_after_a_restart_it_still_goes_to_the_starting_chat(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_a_restart_notice_follows_the_chat_he_moved_it_to(tmp_path, monkeypatch):
+async def test_a_run_carried_on_after_a_restart_answers_in_the_chat_he_moved_it_to(tmp_path, monkeypatch):
     m, channel = build(tmp_path, monkeypatch)
     start(m, Steps(ask_status("What time on the 19th?")))
     await say(m, "imessage", ASKED)
@@ -190,10 +190,15 @@ async def test_a_restart_notice_follows_the_chat_he_moved_it_to(tmp_path, monkey
     m.store.set_state(req.id, "running")
     await m.close_all()
     m2, channel2 = build(tmp_path, monkeypatch)
-    await m2.recover_interrupted()
-    told = [(mode, text) for _, text, mode, _ in channel2.sent if "restart" in text.lower() or "interrupt" in text.lower()
-            or "could not" in text.lower() or "didn't" in text.lower()]
-    assert told and {mode for mode, _ in told} == {"telegram"}, channel2.sent
+    start(m2, Steps(DONE))
+    await m2.recover_interrupted()                         # it goes on with his answer; no word about a restart
+    for _ in range(300):
+        if channel2.sent:
+            break
+        await asyncio.sleep(0.02)
+    assert m2.store.get_request(req.id).state == "done"
+    assert channel2.sent and {mode for _, _, mode, _ in channel2.sent} == {"telegram"}, channel2.sent
+    assert not [t for _, t, _, _ in channel2.sent if "restart" in t.lower()]
     await m2.close_all()
 
 

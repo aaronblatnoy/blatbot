@@ -654,6 +654,16 @@ def resumable(meta: Optional[Dict[str, Any]]) -> bool:
     return bool(_pane(meta["name"])) or any(e.get("event") == "stop" for e in events(meta["name"]))
 
 
+def running_for(req_id: Any) -> str:
+    """The newest session of this request that a restart can pick up again (resumable), by name, or ""."""
+    found = []
+    for path in root().iterdir() if root().is_dir() else []:
+        meta = load(path.name) if path.is_dir() else None
+        if meta and str(meta.get("req_id") or "") == str(req_id) and resumable(meta):
+            found.append((float(meta.get("started_at") or 0), str(meta["name"])))
+    return max(found)[1] if found else ""
+
+
 def _limit_stop(meta: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """The usage limit the session's own screen shows, only once it has gone quiet: the CLI answers with the
     limit and waits, while anything an agent prints along its work keeps the transcript moving."""

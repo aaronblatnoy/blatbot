@@ -444,6 +444,24 @@ async def run_prepared(manager: Any, req: Any) -> None:
             await failed(manager, fresh, f"file worker failed ({type(exc).__name__})")
 
 
+async def start_again(manager: Any, req: Any) -> None:
+    """The file work a restart stopped, from its own brief and files: it runs in its own sandbox and had handed nothing
+    over, so it is simply made again (gate/carryon.py)."""
+    from . import workers
+    status = dict(req.status)
+    p = dict(status["prepare"])
+    old = p["work"]
+    try:
+        work = workers.again(old["id"])
+    except (ValueError, OSError, RuntimeError) as exc:
+        await failed(manager, req, str(exc))
+        return
+    p["work"] = {**work.as_dict(), "brief": old.get("brief") or p["task"]}
+    status["prepare"] = p
+    manager.store.set_state(req.id, "running", status=status)
+    launch_prepared(manager, manager.store.get_request(req.id))
+
+
 async def revise_work(manager: Any, req: Any, note: str) -> None:
     from . import workers
     p = dict(req.status["prepare"])
@@ -516,11 +534,13 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         ask.text = owner_text if not original else ""
         if devwork.repo_guard_blocked(ask):
             return {"ok": False, "error": "That repository was not explicitly requested."}
-        if devwork.busy():
-            return {"ok": False, "error": "Another dev task is already running."}
         manager.store.set_state(req.id, "running", status={**(req.status or {}),
             "build_started": True, "code": {"repo": res.slug, "state": "running"}})
-        result = await devwork.run(ask, req_id=req.id)
+        # A session of this request that a restart left running is picked up, never started a second time; with another
+        # task under way this one waits its turn (devwork.run takes them one at a time).
+        from . import agentmux
+        session = agentmux.running_for(req.id)
+        result = await devwork.run(ask, req_id=req.id, **({"session": session} if session else {}))
         if result.limit:
             return {"ok": False, "error": result.error, "summary": "", "files": [],
                     "limit": {**result.limit, "via": "agent"}}

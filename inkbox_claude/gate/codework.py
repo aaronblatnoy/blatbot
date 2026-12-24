@@ -344,6 +344,9 @@ def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "
             "code": {"repo": slug, "change": change, "state": "running", "tmux": session,
                      "started_at": time.time(), **({"kept": kept} if kept else {}),
                      **({"kept_path": kept_path} if kept_path else {})}})
+    # On disk from the moment it is launched: it may wait minutes for its run to end or for another session.
+    _remember(req_id, {"req_id": int(req_id), "slug": slug, "change": change, "branch": branch, "note": note,
+                       "run_id": previous, "session": session, "hop": hop, "kept": kept, "kept_path": kept_path})
     task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note,
                                           previous=previous, session=session, hop=hop, kept=kept,
                                           kept_path=kept_path),

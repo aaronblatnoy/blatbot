@@ -1832,9 +1832,10 @@ async def recover(manager: Any, req: Any) -> None:
             # The execution claim moves to running before touching the outside world.
             await manager.perform_confirmed(req)
         else:
-            manager.store.set_state(req.id, "failed", status={**req.status, "ok": False,
-                "error": "interrupted while performing the approved action"})
-            await manager.send_to_approver("The approved action was interrupted. Check it before trying again.")
+            # Cut off while it was being carried out: nobody can tell whether it happened, so it is never done again by
+            # itself; its card is open again (gate/carryon.py).
+            from . import carryon
+            await carryon.back_on_card(manager, req)
     elif req.status["prepare"].get("held"):
         await finish(manager, req, {"ok": True})
     elif req.status["prepare"].get("work_edit"):
@@ -1850,6 +1851,8 @@ async def recover(manager: Any, req: Any) -> None:
             manager.store.set_state(req.id, "running", status=req.status)
             workactions.launch_prepared(manager, req)
         else:
-            await workactions.failed(manager, req, result.error if result else "worker interrupted by restart")
+            await workactions.start_again(manager, req)
     else:
-        await manager.execute(req, notify=False)
+        # In the background: the rest of the start-up, and every message waiting behind it, never waits for a run.
+        from . import carryon
+        await carryon.prepared(manager, req)

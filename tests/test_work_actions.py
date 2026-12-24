@@ -119,18 +119,20 @@ def test_worker_edit_reuses_out_files_and_same_approval(manager, monkeypatch, tm
     assert not re.search(r'(?m)^#\d+ yes', manager.send_to_approver.call_args.args[0])
 
 
-def test_restart_fails_inflight_work_without_new_process(manager, monkeypatch):
+def test_file_work_a_restart_stopped_is_made_again_from_its_own_brief(manager, monkeypatch):
     req, _ = make_request(manager)
     work = workers.prepare('Make the answer.')
-    req.status['prepare']['work'] = work.as_dict()
+    req.status['prepare']['work'] = {**work.as_dict(), 'brief': 'Make the answer.'}
     manager.store.set_state(req.id, 'running', status=req.status)
     assert workers.recover_interrupted()[0].state == 'failed'
-    process = AsyncMock()
-    monkeypatch.setattr(workers, 'start', process)
+    launched = []
+    monkeypatch.setattr(workactions, 'launch_prepared', lambda m, r: launched.append(r))
     asyncio.run(prepare.recover(manager, manager.store.get_request(req.id)))
-    process.assert_not_called()
-    assert manager.store.get_request(req.id).state == 'failed'
-    assert prepare.health(manager.store) == {'failed': 1}
+    fresh = manager.store.get_request(req.id)
+    again = fresh.status['prepare']['work']
+    assert [r.id for r in launched] == [req.id] and fresh.state == 'running'
+    assert again['id'] != work.id and again['state'] == 'pending' and again['brief'] == 'Make the answer.'
+    assert prepare.health(manager.store).get('failed') is None
 
 
 def test_completed_files_survive_restart_and_reprepare(manager, monkeypatch, tmp_path):
@@ -215,10 +217,11 @@ def test_approved_repo_agent_uses_normal_devwork_and_dugout_rule(manager, monkey
         assert run.call_args.args[0].slug == 'fictional-owner/project'
         blocked = await workactions.perform_agent(manager, req, {'brief': 'Fix export.', 'repo': 'fictional-owner/dugout-demo'})
         assert not blocked['ok']
+        # Another task under way: this one waits its turn (devwork.run's own queue), it does not fail.
         monkeypatch.setattr(devwork, 'busy', lambda: True)
-        assert not (await workactions.perform_agent(manager, req, {'brief': 'Fix export.', 'repo': 'fictional-owner/project'}))['ok']
+        assert (await workactions.perform_agent(manager, req, {'brief': 'Fix export.', 'repo': 'fictional-owner/project'}))['ok']
     asyncio.run(perform())
-    run.assert_awaited_once()
+    assert run.await_count == 2
 
 
 def test_file_attachment_cap_and_names(manager, tmp_path):

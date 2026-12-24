@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from inkbox_claude import telegram
 from inkbox_claude.gate import cardtemplates, followbuttons, steplimit
 from tests.test_followup_phrases import _base_manager
-from tests.test_restart_failure_buttons import _last_message_there
+from tests.test_restored_private_chat import _last_message_there
 
 OWNER = "42"
 
