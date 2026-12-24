@@ -116,6 +116,10 @@ async def test_the_live_case_stays_on_imessage_end_to_end(tmp_path, monkeypatch)
     await say(m, "imessage", "Dana Reyes. Find Lee's email in the club roster.")
     assert asks(channel, req.id)[-1] == ("imessage", "What time on the 19th, and what's Dana Reyes's email?")
     await say(m, "imessage", "3pm, dana.reyes@example.org")
+    for _ in range(300):                                    # it is done a moment before its answer goes out
+        if any("Invite sent" in text for _, text, _, _ in channel.sent):
+            break
+        await asyncio.sleep(0.02)
     assert m.store.get_request(req.id).state == "done"
     assert "telegram" not in modes(channel), channel.sent
     assert any("Invite sent to Dana and Lee" in text for _, text, mode, _ in channel.sent if mode == "imessage")
