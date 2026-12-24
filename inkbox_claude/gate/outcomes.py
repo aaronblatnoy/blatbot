@@ -78,7 +78,8 @@ SEND_MESSAGE_DESCRIPTION = (
     f"access; the telegram_* tools only read {_OWNER_FIRST}'s personal account and have nothing to do with sending."
 )
 SEND_MESSAGE_SCHEMA = {"type": "object", "required": ["to", "text"], "properties": {
-    "to": {"type": "string", "description": f"\"requester\", \"{_OWNER_FIRST.lower()}\", a person's name, or a group chat's name"},
+    "to": {"type": "string", "description": f"\"requester\", \"{_OWNER_FIRST.lower()}\", a person's name, or a group chat's name. "
+                                                "Anyone but the requester only when the request's own words name them"},
     "text": {"type": "string", "description": "the whole message, plain text"},
     "surface": {"type": "string", "description": "optional: imessage, telegram, sms, email or whatsapp"},
     "subject": {"type": "string", "description": "email subject, only for email"},
@@ -262,6 +263,9 @@ def _to_owner(manager: Any, req: Any, surface: Optional[str]) -> Dict[str, Any]:
     if origin is not None:
         from .manager import OWNER_THREAD
         o_target, o_mode, o_meta = origin
+        if _is_group(o_meta):
+            # Asked in a group: he is answered in that group, by whatever name the run calls him.
+            return _to_requester(manager, req, None)
         return _route_dest(o_target, o_mode, o_meta, _OWNER_FIRST, record=OWNER_THREAD, owner=True)
     # The conversation he is in right now, when this run is answering something he wrote: the chat he
     # started it in, or the one he last wrote about it on (ownerroute.request_channel).
@@ -532,8 +536,11 @@ def resolve(manager: Any, req: Any, to: Any, surface: Any = None) -> Dict[str, A
             # message lands in is never the model's pick: a different group named here is
             # replaced by the one the request came from (2026-11-18: an answer went to
             # another group). From the owner's own chat a named group is still honoured.
+            # A group he named himself in that message is honoured there too (gate/destination.py).
             home = _asked_in_group(manager, req)
-            if home is not None and home["target"] != dest["target"]:
+            from . import destination
+            if home is not None and home["target"] != dest["target"] and not destination.is_named(
+                    manager, req, dest["target"], dest["mode"], dest["meta"]):
                 logger.info("[outcomes] #%s named %s; sent where it was asked, %s",
                             getattr(req, "id", "?"), dest["who"], home["who"])
                 dest = home
@@ -647,7 +654,12 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         group = dest.get("meta", {}).get("conversation_kind") == "group" or bool(dest.get("meta", {}).get("group_title"))
         if group and (request.status or {}).get("followup_id") and log is not None and log.get("sends"):
             return "A follow-up posts at most one message to a group. End the run."
-    meta = dict(dest["meta"])
+    from . import destination
+    meta = {**dest["meta"], destination.ABOUT: request.id}
+    if dest["requester"] or dest["owner"]:
+        meta[destination.TALK] = True           # the answer: it belongs where it was asked (gate/destination.py)
+    elif confirmed:
+        destination.by_yes(manager, request, dest)      # he pressed the card that shows exactly this place
     if dest["owner"]:
         meta["_request_id"] = request.id
     if card_meta is not None:
@@ -750,6 +762,8 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
     try:
         result = await manager.send(dest["target"], text, dest["mode"], meta, chat_id=dest["record"],
                                     record=False, kind=kind, **({"hold_exempt": True} if confirmed else {}))
+    except destination.Refused as exc:
+        return str(exc)
     except Exception as exc:
         logger.warning("[outcomes] #%s send to %s failed: %s", request.id, describe(dest), exc)
         return (f"Could not send to {describe(dest)}: {exc}. Try another surface, "

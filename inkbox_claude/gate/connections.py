@@ -983,7 +983,9 @@ async def report_back(manager: Any, rec: Dict[str, Any], res: Dict[str, Any]) ->
         return
     dest = outcomes._to_requester(manager, req, None)
     title = (load().get(rec.get("name") or "") or {}).get("title") or rec.get("name") or ""
-    await manager.send(dest["target"], result_line(res, title), dest["mode"], dest["meta"], chat_id=dest["record"],
+    from . import destination
+    await manager.send(dest["target"], result_line(res, title), dest["mode"],
+                       {**dest["meta"], destination.TALK: True, destination.ABOUT: req.id}, chat_id=dest["record"],
                        record=True, kind="reply", hold_exempt=True)
 
 

@@ -349,7 +349,8 @@ async def _tell_once(manager: Any, status: Dict[str, Any], reset: Optional[str] 
     text = notice_line(reset)
     from . import stalebuttons
     await stalebuttons.settle_limit_notices(manager)      # only the newest notice offers Run now / Drop
-    await manager.send_to_approver(text, kind="notice", buttons=buttons())
+    # About everything the limit holds, not the one request that met it first: said on its own, in his own chat.
+    await manager.send_to_approver(text, kind="notice", buttons=buttons(), unprompted=True)
     return text
 
 

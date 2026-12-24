@@ -798,7 +798,7 @@ def capture_proof(manager: Any, req: Any) -> bool:
         prompt=(action + where + "\nOriginal request: " + str(req.original_message or "") +
                 "\nExecute this accepted action now. No acknowledgement or progress messages; deliver only its "
                 "result. Do not start unrelated work and never merge."),
-        state="approved", task_id=task_id, bypass_dedupe=True)
+        state="approved", task_id=task_id, bypass_dedupe=True, born_of=int(req.id))
     store.set_state(child.id, "approved", status={"action_parent_id": int(req.id), "silent_action": True,
                                                   "proof_capture": True, **({"proof_dir": folder} if folder else {})})
     store.put_status(int(req.id), CAPTURING_KEY, int(child.id))

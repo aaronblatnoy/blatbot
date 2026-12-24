@@ -41,7 +41,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "7470ece19aa54901852d0b4c8663518795bd82c06f2bbdd1b714162385f0b98b",
+      "body": "405bf743ec961af8c24de68a35efaf8b5fbe016fc873231c16665b83b0968f3f",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
@@ -188,14 +188,14 @@
     },
     "inkbox_claude/gate/manager.py::GateSession._handle_inbound -> <definition>": {
       "count": 1,
-      "body": "de566f2c0a3a64491aea70f48fda120fe89f677bab41c3760ce3837bb5bfe80a"
+      "body": "f9c287e786b82bceb78a31227dae84b9903e6c2a5e3da924bd3f3b8c70bbc734"
     },
     "inkbox_claude/gate/manager.py::GateSession._maybe_stop_running -> <definition>": {
       "body": "5b23e5895fd515f5c11d311983c12dbe01f4e2bcf2418d7ff1bff80da32a3635",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> <definition>": {
-      "body": "7463133d8bdd2fb340c59e1032a0b1170b8b577a694a6297f9a3ddc8833863cf",
+      "body": "1b39e2b4d3a0459a5ae336a0ccb271f9e25662450e3599940787b4847c77832a",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> <definition>": {
@@ -203,11 +203,11 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._decide_held_message -> <definition>": {
-      "body": "67bd643c83ad5b188c148881788170a0f0a9a4cac68c7e296dab079aba51cc51",
+      "body": "119bd9de4da04eb4de7297bd6858f740b8a2004fb3be41a9013d822391bdcda0",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "fa37adc27bd5f5ad8ccbe99fdb38c756671378fd8babba6388372def3913b1b4",
+      "body": "3c64e5c57609c95053291bdd6c46b0b23dabbdd78d9c6241d52b0cd23693220c",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
@@ -227,7 +227,7 @@
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide -> <definition>": {
-      "body": "2b79550f43b42eeeabdb199ccdd80ab32ff7c362782ea77ca919b7eb6068694a",
+      "body": "61e4b95ceb5b57c5acd9bfe0ab737bed905a3508576f223bec16ae8beb3e516f",
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_step -> <definition>": {
@@ -433,11 +433,11 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.handle_inbound -> self._handle_inbound": {
-      "body": "59b832bdc3edd11aef5583cc60eec3f46a1fe9bddb76e80d2de07618a9c76842",
+      "body": "7f7da9e4849c615419b18a65ecde8a49b12c80f58be32ba2ac201e1953d2aaa1",
       "count": 1
     },
     "inkbox_claude/gate/ownerdelivery.py::tap -> session.handle_inbound": {
-      "body": "d29a8b3671ec46f3a1efd2e65de1b40c26a7d88ee4447303bf0415cdb3d1e787",
+      "body": "ad1009f67b36c88ba8ae4d5b1bf778f1f23a46dd9ae675999e3d48248fd74026",
       "count": 1
     },
     "inkbox_claude/gate/replay/worker.py::play -> session.handle_inbound": {
@@ -591,7 +591,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> self.m.router.route": {
-      "body": "7463133d8bdd2fb340c59e1032a0b1170b8b577a694a6297f9a3ddc8833863cf",
+      "body": "1b39e2b4d3a0459a5ae336a0ccb271f9e25662450e3599940787b4847c77832a",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> .decidegraph.decide": {

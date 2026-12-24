@@ -5627,6 +5627,8 @@ class InkboxGateway:
                       "subject": reply_subject, "body_text": content}
             if meta.get("_inkbox_tool"):
                 kwargs["attachments"] = meta.get("attachments")
+            elif meta.get("message_id"):
+                kwargs["in_reply_to_message_id"] = str(meta["message_id"])      # on the thread it was asked in
             if meta.get("generated_images") or meta.get("generated_files") or meta.get("generated_videos"):
                 from .media import file_to_email_attachment
                 kwargs["attachments"] = list(kwargs.get("attachments") or []) + [

@@ -356,7 +356,18 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
            read_dirs: Iterable[str] = ()) -> tuple[str, str, str]:
     """Return (allow, deny, or defer), a plain reason, and the hold kind. A step of a goal
     (gate/goalwork.py) gets the ordinary decision under the goal's own rule; a "carry" decision is
-    passed back unchanged, for the caller to judge as for any request."""
+    passed back unchanged, for the caller to judge as for any request. Whatever the rules say, a message goes only
+    where it was asked for or where the owner named (gate/destination.py)."""
+    from . import destination
+    return destination.at_permission(req, name, args or {}, manager, _by_the_rules(
+        req, name, args, allowed, from_owner=from_owner, protected=protected, manager=manager,
+        confirm_sends=confirm_sends, owner_handle=owner_handle, read_dirs=read_dirs))
+
+
+def _by_the_rules(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
+             from_owner: bool, protected: list[str], manager: Any,
+             confirm_sends: bool, owner_handle: Any,
+             read_dirs: Iterable[str] = ()) -> tuple[str, str, str]:
     kwargs = dict(from_owner=from_owner, protected=protected, manager=manager, confirm_sends=confirm_sends,
                   owner_handle=owner_handle, read_dirs=read_dirs)
     from . import macreach

@@ -21,6 +21,9 @@ it does not move to his private chat. Three things keep that safe:
   unknown, more reads than are kept, or any error sends the question privately.
 * Requests from anyone else in a group are unchanged: their questions go to him privately.
 
+An approval card for his own request in a group goes there the same way (2026-12-24, card_destination, post_card), with
+the same two limits; an email's card and a card with files stay in his own chat.
+
 Telegram groups only (buttons, replies and verified taps exist there); a group on another surface keeps
 the private route. A group set to "silent" never gets the question either.
 """
@@ -251,6 +254,64 @@ def destination(manager: Any, req: Any, question: str, options: Any) -> Optional
         return None
 
 
+def card_destination(manager: Any, req: Any, text: str, files: bool) -> Optional[Dict[str, Any]]:
+    """The group an approval card about his own request goes to: the Telegram group he asked in, where only his own tap
+    counts (tap_allowed); None when it goes to his own chat. His own chat it is for an email (its Send is pressed only
+    there, gate/sendpress.py), for a card with files, and for one that would show the group something it may not read,
+    by the same check as a question. Any error gives None."""
+    try:
+        from . import sendpress
+        if files or sendpress.held_email(manager, req):
+            return None
+        status = dict(getattr(req, "status", None) or {})
+        held = status.get("held_message") or {}
+        run = manager.store.get_request(int(held.get("for_request") or 0)) if held else req     # whose reads it was
+        kept = ((run.status or {}) if run is not None else {}).get(PRIVATE_KEY) or status.get(PRIVATE_KEY)
+        import dataclasses
+        return destination(manager, dataclasses.replace(req, status={**status, PRIVATE_KEY: kept}), text, [])
+    except Exception as exc:  # noqa: BLE001 - fails closed: his own chat
+        logger.warning("[groupask] #%s could not decide where its card goes (%s); his own chat",
+                       getattr(req, "id", "?"), type(exc).__name__)
+        return None
+
+
+async def post_card(manager: Any, req: Any, dest: Dict[str, Any], text: str, *, kind: str,
+                    extra: Dict[str, Any]) -> bool:
+    """Post an approval card in the group he asked in, laid out as a scheduled run's is there (askcard.schedule_card: its
+    buttons, no Edit, no Always allow, marked so only his own tap counts), under his message. False when it could not
+    be laid out with its buttons: it then goes to his own chat."""
+    from . import askcard, cardtemplates, destination as places
+    if (req.status or {}).get("confirm_start"):
+        shown, under, before = askcard.start_card_text(req), [], []
+        card = {"telegram_buttons": [[{"text": cardtemplates.verb("start"), "callback_data": f"ask:{int(req.id)}:yes"}]],
+                "card_for": f"#{int(req.id)}", "card_hash": askcard.card_hash(req), "group_ask": True}
+    else:
+        shown, card, under, before = askcard.schedule_card(manager, int(req.id), text, group=True)
+    if not card.get("telegram_buttons"):
+        return False
+    older = manager.store.newest_card(int(req.id))
+    if older:
+        from . import editanswer
+        await askcard.settle(manager, int(req.id), editanswer.replaced_line(req))
+    base = {**(dest.get("meta") or {}), "conversation_kind": "group", "ask_request_id": int(req.id),
+            places.TALK: True}
+    piece = {**base, "card_piece": True, "_prepared_exact": True}
+    media = {k: extra[k] for k in ("generated_images", "generated_videos") if extra.get(k)}
+    reply_to = _source_message(manager, req)
+    last = {**base, **card, **media, "_prepared_exact": True, **({"telegram_reply_to": reply_to} if reply_to else {})}
+    for words_, meta in [*((w, piece) for w in before), (shown, last), *((w, piece) for w in under)]:
+        await manager.send(dest["target"], words_, "telegram", dict(meta), chat_id=dest.get("record") or req.chat_id,
+                           record=False, kind=kind, hold_exempt=True)
+    try:
+        from .. import telegram
+        manager.store.add_message(dest.get("record") or req.chat_id, "outbound", telegram.visible(shown), "telegram",
+                                  reply_to=getattr(req, "inbound_id", None), role="notice")
+    except Exception:  # noqa: BLE001 - the card is out; only its record is missing
+        logger.debug("[groupask] #%s card not recorded in the group's history", req.id, exc_info=True)
+    logger.info("[groupask] #%s card posted in the group it was asked in", req.id)
+    return True
+
+
 def _source_message(manager: Any, req: Any) -> str:
     """The Telegram message id the request came from (to reply to), or ""."""
     try:
@@ -319,4 +380,10 @@ def asked_here(manager: Any, chat: str, rid: int) -> bool:
     except Exception:  # noqa: BLE001
         return False
     posted = ((getattr(req, "status", None) or {}).get(POSTED_KEY) or {}) if req is not None else {}
-    return bool(posted) and str(posted.get("chat") or "") == str(chat or "")
+    if posted:
+        return str(posted.get("chat") or "") == str(chat or "")
+    try:
+        card = manager.store.newest_card(int(rid))
+    except Exception:  # noqa: BLE001
+        return False
+    return is_group_card(card) and str((card or {}).get("provider_message_id") or "").startswith(f"{chat}:")

@@ -414,7 +414,9 @@ async def _send(manager: Any, watch: Dict[str, Any], text: str, files: List[str]
     attach, named = attachment_info(files)
     if named:
         text += "\n\nToo big to attach: " + ", ".join(named)
-    meta = dict(dest.get("meta") or {})
+    from . import destination
+    meta = {**(dest.get("meta") or {}), destination.TALK: True,
+            **({destination.ABOUT: req.id} if req is not None else {})}
     if attach:
         meta["generated_files"] = attach
     if dest["mode"] == "email":
