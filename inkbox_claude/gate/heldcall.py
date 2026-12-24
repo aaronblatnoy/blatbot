@@ -349,15 +349,17 @@ def call_said(tool: str, args: Optional[Dict[str, Any]], req: Any = None, *, who
 
 
 def plain_lines(tool: str, args: Optional[Dict[str, Any]], req: Any = None) -> List[str]:
-    d = call_said(tool, args, req)
+    d = call_said(tool, args, req, whole=True)
     return [d["sentence"]] + d["things"] + d["inputs"]
 
 
 # -- the card -----------------------------------------------------------------------------------------------------
 
-def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None, req: Any = None) -> Dict[str, Any]:
+def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None, req: Any = None, *,
+             whole: bool = False) -> Dict[str, Any]:
     """{"kind": "script" | "followup" | "tool", "action" (the header's action), "lines" (the body), "button"}.
-    `store` lets an own follow-up be said by what it is; `req` lets identifiers be named (gate/cardids.py)."""
+    `store` lets an own follow-up be said by what it is; `req` lets identifiers be named (gate/cardids.py). `whole`:
+    every name and value whole, as a suggested task's card shows them."""
     args = args or {}
     if is_script(tool, args):
         return {"kind": "script", "action": "run 1 cloud script", "lines": script_lines(args),
@@ -371,7 +373,7 @@ def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None, req: 
         return _mac_command(args)
     from . import cardtemplates
     verb, obj = cardtemplates.action_and_object(tool)
-    d = call_said(tool, args, req)
+    d = call_said(tool, args, req, whole=whole)
     action = " ".join(x for x in (verb.lower(), obj) if x)
     if hosttools.own_tool(tool):
         named = own_action(tool.rsplit("__", 1)[-1])

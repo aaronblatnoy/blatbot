@@ -287,7 +287,7 @@ def test_plain_run_headline_names_the_work_and_nonowner_requester(tmp_path, owne
                       summary="outbound movers, last 2 weeks")
     asyncio.run(m.send_approval_text(req))
     text = sent[-1][1]
-    expected = "Outbound movers, last 2 weeks" if owner else "Answer Luke Ashworth — Outbound movers, last 2 weeks"
+    expected = "For you: Outbound movers, last 2 weeks" if owner else "Answer Luke Ashworth — Outbound movers, last 2 weeks"
     assert text.startswith(expected)
     assert "Who has moved the needle most for outbound" in text
     assert len(text) <= 400

@@ -405,7 +405,7 @@ def test_the_offer_card_shows_the_response_in_its_body(tmp_path, monkeypatch):
     assert len(text) <= askcard.CARD_ROOM
 
 
-def test_a_long_original_is_cut_first_and_the_response_stays_whole(tmp_path, monkeypatch):
+def test_a_long_original_and_the_response_are_both_whole(tmp_path, monkeypatch):
     long_email = "Hi Sam,\n\n" + "\n\n".join(("The harbor survey notes ran long this year. " * 8).strip()
                                                for _ in range(14)) + "\n\nThanks,\nDana"
 
@@ -418,10 +418,11 @@ def test_a_long_original_is_cut_first_and_the_response_stays_whole(tmp_path, mon
     monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
     settings.invalidate()
     run(m, Model(answer([incident_decision(prepare=False)])))
-    text = telegram.visible(sent_cards(channel)[0][1])
-    assert RESPONSE["body"].split("\n\n")[1] in text                 # the response whole
-    assert emailcard.CUT_LINE in text                                 # the original cut, whole in its file
-    assert telegram._u16(text) <= askcard.CARD_ROOM
+    parts = [telegram.visible(c[1]) for c in channel.sent if c[2] == "telegram"]
+    text = "\n\n".join(parts)
+    assert RESPONSE["body"].split("\n\n")[1] in text and emailcard.CUT_LINE not in text
+    assert " ".join(long_email.split()) in " ".join(text.split())      # the original whole, over several messages
+    assert len(parts) > 1 and all(telegram._u16(p) <= askcard.CARD_ROOM for p in parts)
 
 
 def _email_req(status, state="pending", rid=41):

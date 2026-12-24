@@ -244,9 +244,9 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     assert not {'Yes', 'No', 'Approve', 'Run'} & {b for row in labels for b in row}
 
 
-def test_a_long_reply_goes_on_under_the_card_and_stays_at_five_buttons(held_reply):
+def test_a_long_reply_is_whole_and_its_card_goes_on_over_messages(held_reply):
     m = held_reply
-    # Too long for one card: cut at a paragraph end on the card, the rest word for word in the messages under it.
+    # Too long for one message: word for word over several (cardspec.continued), its buttons under the last.
     long_body = 'Hi Dana,\n\n' + '\n\n'.join(' '.join(['The tracker keeps each vendor as one row with a status column.'] * 6)
                                              for _ in range(12)) + '\n\nBest,\nSam'
     req, _ = ready_request(m, args={**HELD, 'body': long_body})
@@ -254,8 +254,9 @@ def test_a_long_reply_goes_on_under_the_card_and_stays_at_five_buttons(held_repl
     labels = [[b['text'] for b in row] for row in markup]
     assert labels == [['Send', 'Draft'], ['Edit', 'Skip']]
     assert sum(len(r) for r in labels) <= readycard.MAX_BUTTONS
-    body = telegram.visible(text).split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1].split('\n…', 1)[0]
-    assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
+    body = telegram.visible(text).split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1]
+    assert not follow and ' '.join(body.split()).startswith(' '.join(long_body.split())) and '…' not in body
+    assert len(cardspec.continued(text)) > 1
 
 
 def test_the_ready_card_for_a_code_change(manager):
@@ -554,7 +555,7 @@ def _long_result():
     return "\n\n".join(paragraphs)
 
 
-def test_a_long_result_is_cut_at_a_paragraph_and_goes_on_under_the_card(manager, monkeypatch, tmp_path):
+def test_a_long_result_is_whole_over_several_messages(manager, monkeypatch, tmp_path):
     from inkbox_claude.gate import askcard, hosttools, readycard
     monkeypatch.setenv('BLATBOT_GENERATED_DIR', str(tmp_path))
     words = _long_result()
@@ -569,21 +570,17 @@ def test_a_long_result_is_cut_at_a_paragraph_and_goes_on_under_the_card(manager,
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
     calls = manager.send_to_approver.call_args_list
     sent = calls[0].args[0]
-    rest = [telegram.visible(c.args[0]) for c in calls[1:]]
     text = telegram.visible(sent)
-    # one message: under the channel's cap, with room left for a line under it
-    assert telegram._u16(text) <= askcard.CARD_ROOM
-    assert telegram.chunks(sent) == [sent.strip()]
+    # given to the one send path whole, which sends it as messages the channel takes, in order (cardspec.continued)
+    assert len(calls) == 1
+    parts = [telegram.visible(p) for p in cardspec.continued(sent)]
+    assert len(parts) > 1 and all(telegram._u16(p) <= askcard.CARD_ROOM for p in parts)
     # header first, the opening of the result, then what was done and the files
     assert text.split('\n')[0] == result['header']
-    assert 'Part 1. This paragraph' in text and 'Part 15.' not in text
-    assert text.index('What I did\n1. Read the full meeting note') < text.index('Part 1.') < text.index('…')
-    # cut at a paragraph end: the last shown paragraph is whole
-    shown = text.split('Part 1.', 1)[1].split('…')[0].rstrip()
-    assert shown.endswith('in plain words.')
-    # the rest of the result goes on in the messages right under the card, as words (no tags), never as a file
-    whole = '\n\n'.join(rest)
-    assert rest and 'Part 15.' in whole and 'EUR 100,000' in whole and '<b>' not in whole and '<br>' not in whole
+    assert text.index('What I did\n1. Read the full meeting note') < text.index('Part 1.') and '…' not in text
+    # every part of the result, as words (no tags), never as a file
+    whole = '\n\n'.join(parts)
+    assert all(f'Part {n}.' in whole for n in range(1, 16) if n != 10) and 'EUR 100,000' in whole and '<b>' not in whole and '<br>' not in whole
     assert all(not c.kwargs.get('files') for c in calls) and not list(tmp_path.rglob('*.txt'))
     assert 'need no filing.\nAfter Oct 1 the rule changes.' in whole
 

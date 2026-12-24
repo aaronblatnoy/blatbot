@@ -5488,7 +5488,8 @@ class GateSessionManager:
                 fb_meta = {**im_meta, **{k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}}
                 meta["_fallback"] = {"target": im_target, "mode": "imessage", "text": plain_text,
                                      "meta": fb_meta}
-            if ask:
+            from .. import telegram as _tglong
+            if ask or (_tglong.is_card(text) and _tglong.ANSWER not in text):      # an answer: answer_parts
                 from . import cardspec
                 parts = cardspec.continued(text) + follow
                 if len(parts) > 1:

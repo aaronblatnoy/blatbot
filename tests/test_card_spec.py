@@ -635,8 +635,7 @@ def test_no_path_produces_a_text_file_for_text(held_reply, monkeypatch, tmp_path
     req = finish(m, req)
     assert readycard.attachments(req, manager=m) == []
     assert not hasattr(readycard, "words_file") and not hasattr(readycard, "result_attachments")
-    # A long result goes on in the messages under its card, never as a file.
-    whole: list = []
+    # A long result is whole on its card, which goes on over several messages, never a file.
     long = "\n\n".join(f"Paragraph {i}. " + "The regatta list has one row per crew and boat. " * 12 for i in range(14))
     plain = prepared(m, action="")
     p = dict(m.store.get_request(plain.id).status["prepare"])
@@ -646,9 +645,8 @@ def test_no_path_produces_a_text_file_for_text(held_reply, monkeypatch, tmp_path
     m.store.put_status(plain.id, "feed_source", "meetings")
     shown = readycard.result_text(m.store.get_request(plain.id),
                                   {"header": "Regatta notes summary is ready", "source": "Notes · 5:21 PM",
-                                   "plan": ["Read the notes", "Wrote the summary"], "result": long}, whole=whole)
-    assert whole and all(not str(w).endswith(".txt") for w in whole)
-    assert " ".join((telegram.visible(shown) + " " + " ".join(whole)).split()).count("Paragraph 13.") == 1
+                                   "plan": ["Read the notes", "Wrote the summary"], "result": long})
+    assert len(cardspec.continued(shown)) > 1 and telegram.visible(shown).count("Paragraph 13.") == 1
     assert not list(originals.folder().rglob("*(full text).txt"))
     assert cardspec.text_file(str(originals.folder() / "r9" / "Draft reply.txt"))
     assert not cardspec.text_file(str(pdf))
