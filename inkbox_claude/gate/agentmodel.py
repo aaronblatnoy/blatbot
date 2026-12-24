@@ -9,6 +9,9 @@ Decided here, by code, from his words and the run's tool call; never guessed by 
   somebody else's message.
 * The run's tool call may carry a `model`. It counts only when that model is one this module knows and his
   words mention it, so a run cannot pick a model he did not name.
+* A version he writes ("opus 5.6") is that exact model (claude-opus-5-6), never just its family.
+* Its effort (low, medium, high, xhigh, max) is decided the same way (effort_for) and passed as --effort; with none
+  named the CLI's own default stands.
 * With neither, the agent runs on the bot's main model: CLAUDE_MODEL, which is Opus unless the instance says
   otherwise.
 
@@ -31,10 +34,13 @@ logger = logging.getLogger(__name__)
 
 ALIASES = ("fable", "opus", "sonnet", "haiku")
 DEFAULT = "opus"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 STATUS_KEY = "agent_model"       # request status: the model chosen for the work (set again by the button)
 LIMIT_KEY = "agent_limit"        # request status: the limit an agent hit {model, reset, via, ...}
 BUTTON_ACTION = "model"          # callback data "code:<request id>:model" (followbuttons)
 
+# A family with its version as he writes it: "opus 5.6", "Claude Sonnet 5.1", "haiku-4.5".
+_VERSION_RE = re.compile(r"\b(?:claude[\s-]+)?(fable|opus|sonnet|haiku)[\s-]+(\d{1,2})[.-](\d{1,2})\b(?![.\d])", re.I)
 _ID_RE = re.compile(r"claude-(?:fable|opus|sonnet|haiku)-\d[a-z0-9.\-]*", re.I)
 _NAME = r"(?:claude[\s-]+)?(fable|opus|sonnet|haiku)"
 _PHRASES = tuple(re.compile(p, re.I) for p in (
@@ -55,6 +61,12 @@ def normalize(value: Any) -> str:
     if _ID_RE.fullmatch(text):
         return text.rstrip(".-")
     return ""
+
+
+def _versions(words: str) -> set:
+    """The full ids of the versions his words spell out ("opus 5.6" is claude-opus-5-6)."""
+    return {f"claude-{m.group(1).lower()}-{int(m.group(2))}-{int(m.group(3))}"
+            for m in _VERSION_RE.finditer(_ID_RE.sub(" ", str(words or "")))}
 
 
 def family(model: str) -> str:
@@ -79,6 +91,11 @@ def from_words(text: Any) -> str:
         for m in pattern.finditer(words):
             found.add(m.group(1).lower())
     found.discard("")
+    for named_id in _versions(str(text or "")):
+        if family(named_id) in found:
+            # He gave the version with the name: that exact model.
+            found.discard(family(named_id))
+            found.add(named_id)
     return next(iter(found)) if len(found) == 1 else ""
 
 
@@ -90,7 +107,7 @@ def _mentions(words: str, model: str) -> bool:
     """His words name this model: its full id as written, or its family when the model is an alias, and no
     other family."""
     if model not in ALIASES:
-        return model in str(words or "").lower()
+        return model in str(words or "").lower() or _versions(words) == {model}
     return _families(words) == {model}
 
 
@@ -127,11 +144,64 @@ def decide(manager: Any, req: Any, arg: Any = "") -> str:
     chosen = normalize(status.get(STATUS_KEY))
     if chosen:
         return chosen
+    return named(_his_words(manager, req), arg) or default_model()
+
+
+def exact(manager: Any, req: Any, model: str) -> str:
+    """The version he named when a call was stored with only that model's family (a call held before versions were kept);
+    any other model as it is."""
+    said = named(_his_words(manager, req))
+    return said if model in ALIASES and said and family(said) == model else model
+
+
+# ---------------------------------------------------------------------------------------------
+# effort
+# ---------------------------------------------------------------------------------------------
+
+_LEVEL = r"(low|medium|high|x-?high|extra[\s-]+high|max(?:imum)?)"
+_MODEL_WORDS = r"(?:claude[\s-]+)?(?:fable|opus|sonnet|haiku)(?:[\s-]+\d{1,2}(?:[.-]\d{1,2})?)?"
+_EFFORT_PHRASES = tuple(re.compile(p, re.I) for p in (
+    r"\b(x-?high|extra[\s-]+high)\b",                                       # says nothing else
+    rf"\b{_MODEL_WORDS}[\s,(]+(?:(?:at|on|with)\s+)?{_LEVEL}\b(?!\s*-?\s*(?:level|quality|priority|res))",   # "opus 5.6 high"
+    rf"\b{_LEVEL}[\s-]+(?:reasoning[\s-]+|thinking[\s-]+)?effort\b",
+    rf"\beffort\s*(?:is|=|:|to|at|of|level)?\s*{_LEVEL}\b",
+))
+
+
+def normalize_effort(value: Any) -> str:
+    """The effort level a value names (low, medium, high, xhigh, max), else ""."""
+    text = re.sub(r"[\s_-]+", "", str(value or "").strip().lower())
+    text = {"extrahigh": "xhigh", "maximum": "max"}.get(text, text)
+    return text if text in EFFORTS else ""
+
+
+def effort_from_words(text: Any) -> str:
+    """The effort his words name for the agent, or "" when they name none or more than one (never a guess)."""
+    found = {normalize_effort(m.group(1)) for p in _EFFORT_PHRASES for m in p.finditer(str(text or ""))}
+    if "xhigh" in found:
+        found.discard("high")           # "extra high effort" holds the words "high effort"
+    found.discard("")
+    return next(iter(found)) if len(found) == 1 else ""
+
+
+def _his_words(manager: Any, req: Any) -> str:
+    """His own words for this request, or "" when it is not known to be his."""
     try:
         own = bool(manager is not None and manager._asked_by_owner(req))
     except Exception:  # noqa: BLE001 -- not known to be his: his words do not count
         own = False
-    return (named(words_of(req), arg) if own else "") or default_model()
+    return words_of(req) if own else ""
+
+
+def effort_for(manager: Any, req: Any, arg: Any = "") -> str:
+    """The effort this request's agent runs at: the one he named, else "" (the agent CLI's own default). The launch
+    call's `effort` counts only when his words carry that word, as its `model` does."""
+    words = _his_words(manager, req)
+    said = effort_from_words(words)
+    if said:
+        return said
+    given = normalize_effort(arg)
+    return given if given and re.search(rf"\b{given}\b", words, re.I) else ""
 
 
 def mark(model: Any) -> str:
