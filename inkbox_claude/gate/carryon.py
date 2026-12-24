@@ -400,7 +400,8 @@ async def _go_on(manager: Any, req: Any, what: str) -> None:
             words = GO_ON
         else:
             words = "continue"
-    elif what != SCHEDULE:
+    elif what != SCHEDULE and not st.get("feed_source"):
+        # (A timer's run and work the system started itself are never opened in a saved session: from their own prompt.)
         session = _session_of(req) or None
         words = GO_ON if session else ""
     for key in ("running", "timed_out", "final_status", "summary", "raw", "error", "ok"):

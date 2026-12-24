@@ -190,6 +190,12 @@ def test_a_run_whose_caller_delivers_its_result_is_carried_on_quietly(tmp_path):
     assert req.state == "done" and sent == []
 
 
+def test_work_the_system_started_itself_starts_over_from_its_own_prompt(tmp_path, sessions):
+    sid = sessions("feed", {"type": "user"})
+    m, sent, req = go(tmp_path, lambda b: ask(b, "running", {"feed_source": "mail", carryon.LIVE_SESSION: sid}))
+    assert [(rid, words) for rid, _, words in m.executor.how] == [(req.id, "")] and req.state == "done"
+
+
 # -- approved ----------------------------------------------------------------------------------------------------
 
 def test_an_approved_request_that_never_started_starts(tmp_path):
