@@ -6,15 +6,18 @@ seen, so a failure reads as a reason ("a card was sent: 'Is this done ...'"), no
 
 The requests a check about "the request" looks at are the ones this turn made or started a run for
 (subject_requests); a message that made none fails a check that needs one, and says so.
+
+This module is also loaded by the worker, from the copy of this folder that runs alone as `blatbot_replay`
+(runner._tool_copy), before the clock and the walls are up: at import it reads nothing of the bot. What a check needs
+from the gate it reads when it judges a card (_card_words), which only the runner does.
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Tuple
-
-from .. import cardrules, cardtemplates
-from ..writekinds import WOULD
 
 Result = Tuple[bool, str]
 
@@ -48,6 +51,14 @@ _HEADING = re.compile("\ue003([^\ue003\ue004]+)\ue004")
 _LABELLED = re.compile("\ue003([^\ue003\ue004:]+):\ue004 ?(.*)")
 
 
+@functools.lru_cache(maxsize=None)
+def _card_words() -> SimpleNamespace:
+    """The fixed words cards are laid out with, from the gate's own modules: never imported when this module loads."""
+    from inkbox_claude.gate import cardrules, cardtemplates, writekinds
+    return SimpleNamespace(approval=cardrules.APPROVAL_NEEDED, openings=cardrules.OPENINGS, opening_of=cardrules.opening_of,
+                           fallback=cardtemplates.APPROVAL_FALLBACK, phrases=frozenset(writekinds.WOULD.values()))
+
+
 def _visible(text: Any) -> str:
     """A card's words as he sees them (formatting marks left out)."""
     return re.sub(r"[\ue000-\uf8ff]|</?[biuq]>|</?blockquote[^>]*>", "", str(text or ""))
@@ -73,7 +84,7 @@ def _laid_out(text: Any) -> Dict[str, Any]:
         if heading and heading.group(1).startswith("Original "):
             block = []
             out["originals"].append(block)
-        elif heading and heading.group(1) in WOULD.values():
+        elif heading and heading.group(1) in _card_words().phrases:
             block = []
             out["work"].append(block)
         elif block is None and shown.startswith("↩"):
@@ -93,7 +104,7 @@ def _laid_out(text: Any) -> Dict[str, Any]:
 
 def _is_task_card(text: Any) -> bool:
     """A suggested task's card or an approval: the original it rests on is on it, whole."""
-    return _laid_out(text)["header"].startswith(cardrules.OPENINGS)
+    return _laid_out(text)["header"].startswith(_card_words().openings)
 
 
 def _said_on(text: Any) -> str:
@@ -207,8 +218,8 @@ def no_card_repeating(o: Dict[str, Any], arg: Any) -> Result:
         words = str(c.get("text") or "")
         if _is_task_card(words):
             card = _laid_out(words)
-            action = card["header"][len(cardrules.opening_of(card["header"])):].strip()
-            words = "\n".join([action if action != cardtemplates.APPROVAL_FALLBACK else "", *card["other"],
+            action = card["header"][len(_card_words().opening_of(card["header"])):].strip()
+            words = "\n".join([action if action != _card_words().fallback else "", *card["other"],
                                *(w for b in card["work"] for n, w in b if n not in WORK_FRAME)])
         for line in words.splitlines():
             plain = " ".join(re.sub(r"[↩·•*_`]|\d{1,2}:\d{2}\s*[AP]M", " ", line).lower().split())
@@ -487,7 +498,7 @@ def card_layout(o: Dict[str, Any], arg: Any) -> Result:
         text = c.get("text")
         card = _laid_out(text)
         problems = []
-        if not card["header"].startswith(cardrules.APPROVAL_NEEDED):
+        if not card["header"].startswith(_card_words().approval):
             problems.append(f"not an approval's header {_short(card['header'], 50)!r}")
         if arg.get("header") and not _regex(arg["header"]).search(card["header"]):
             problems.append(f"header {_short(card['header'], 50)!r}")
@@ -527,7 +538,7 @@ def card_buttons_at_most(o: Dict[str, Any], arg: Any) -> Result:
         return False, "no card"
     labels = _labels(cards[0])
     counted = labels
-    if _laid_out(cards[0].get("text"))["header"].startswith(cardrules.APPROVAL_NEEDED) and labels[-1:] == ["More"]:
+    if _laid_out(cards[0].get("text"))["header"].startswith(_card_words().approval) and labels[-1:] == ["More"]:
         counted = labels[:-1]
     return (len(counted) <= int(arg), ", ".join(labels))
 

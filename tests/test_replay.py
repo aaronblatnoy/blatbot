@@ -7,8 +7,12 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -498,6 +502,35 @@ def test_the_worker_takes_the_step_switch_and_the_memory_switch():
     assert "--runs" in src and "--understand" in src and "--no-brain" in src
     src = inspect.getsource(worker.main)
     assert '"--understand"' in src and '"--no-brain"' in src and "bound_brain(at)" in src
+
+
+# ---- the worker starts from the copy of the tool that runs alone --------------------------------------------
+
+def _as_the_worker(tmp_path, *argv):
+    """A process started as runner.run_case starts a worker: the replay folder copied alone as `blatbot_replay`, beside
+    the code under test, and nothing else of this checkout in reach."""
+    tool, code = runner._tool_copy(str(tmp_path)), str(Path(__file__).resolve().parents[1])
+    env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONPATH": os.pathsep.join([code, tool]), "GATE_DB_PATH": "postgresql://127.0.0.1:1/not_a_replay_copy"}
+    return subprocess.run([sys.executable, *argv], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+
+
+def test_the_worker_starts_and_reads_its_case_from_the_copied_tool(tmp_path):
+    case = tmp_path / "probe.yaml"
+    case.write_text("id: probe\nevents: [1]\nexpect:\n  - check: {card_layout: {parts: 4}}\n")
+    r = _as_the_worker(tmp_path, "-m", "blatbot_replay.worker", "--case", str(case), "--out", str(tmp_path / "out.json"))
+    # It got past its imports and its case, to its own refusal of a database that is no replay copy.
+    assert r.returncode == 2 and "refusing: GATE_DB_PATH is not a replay copy" in r.stderr, r.stderr[-600:]
+
+
+def test_every_module_of_the_copied_tool_loads_with_none_of_the_bots_code(tmp_path):
+    names = sorted(p.stem for p in Path(runner.__file__).parent.glob("*.py") if not p.stem.startswith("__"))
+    assert {"cases", "checks", "rewind", "runner", "sandbox", "worker"} <= set(names)
+    # Gate code is imported only after the clock and the walls are up (worker.main).
+    r = _as_the_worker(tmp_path, "-c", "import importlib, sys\n"
+                       f"for n in {names!r}: importlib.import_module('blatbot_replay.' + n)\n"
+                       "print([m for m in sys.modules if m.split('.')[0] == 'inkbox_claude'])")
+    assert r.returncode == 0 and r.stdout.strip() == "[]", r.stderr[-600:] or r.stdout
 
 
 # ---- the machine's Claude login is never refreshed inside the sandbox ----------------------------------------
