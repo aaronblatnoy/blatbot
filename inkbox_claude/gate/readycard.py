@@ -290,17 +290,10 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
         # arrive decision's title, else the work it was given, else the run's own header when it names an action,
         # else the task it was given (cardtemplates.task_header). A result (nothing to approve) keeps its header.
         own = header if not cardtemplates.task_action(header).startswith("Review ") else ""
-        # The work's own held write, said by the held-call describer ("Change Riley Park's title on the club site"):
-        # when the card carries one, it is the card's main write, and the header names it (cardspec.main_write).
-        work = ""
-        try:
-            first = next(iter(carried(req)), None)
-            work = ownertext.one_line(str((will_lines(req, first) or [""])[0])) if first else ""
-        except Exception:  # noqa: BLE001 - the header is named by the next candidate
-            work = ""
-        header = cardtemplates.task_header(ownertext.one_line(str(offer.get("title") or "")), work,
-                                           ownertext.one_line(str(p.get("action") or "")), own,
-                                           ownertext.one_line(str(p.get("task") or "")), header, req=req)
+        header = one_task_header(req, confirm, cardtemplates.task_header, [
+            ownertext.one_line(str(offer.get("title") or "")), ownertext.one_line(str(p.get("action") or p.get(ASKED) or "")),
+            ownertext.one_line(str(got.get("header") or "")) if email_item(req) else "", own,
+            ownertext.one_line(str(p.get("task") or "")), header])
     if (p.get(MARK) or {}).get(REPLACES):
         header = replaced_header(header)
     source = ownertext.one_line(str(got.get("source") or "")) or code_source(req)
@@ -323,6 +316,31 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
 
 CAUSE_NOT_FOUND = "Cause not found"
 FOUND, WILL_DO = "Found", "Will do"
+
+
+def one_task_header(req: Any, confirm: Optional[Dict[str, Any]], made: Any, named: List[str]) -> str:
+    """The header of a suggested task's card, naming the one thing its card is for. The names a run gives an email that
+    asks for both ("Set up the repository and reply to Dana") are for both: a reply's card is named by the reply (who
+    wrote, about what), a work card by the part that is the work, else by what its held call does."""
+    from . import cardrules
+    c = confirm if confirm is not None else _confirm(req)
+    if work_card(req):
+        said = ""
+        try:
+            said = ownertext.one_line(str((will_lines(req, {"tool": c.get("tool"), "args": c.get("args") or {},
+                                                            READY: ready_fields(req, c)}) or [""])[0]))
+        except Exception:  # noqa: BLE001 - named by what the run called it
+            logger.debug("[ready] #%s no words for its call", getattr(req, "id", 0), exc_info=True)
+        return made(*[x for x in (cardrules.without_reply(n) for n in named) if x], said, req=req)
+    if email_card_kind(req) and not reply_only_if_held(req):
+        kept = [n for n in named if cardrules.is_reply_action(n) and not cardrules.names_two(n)]
+        item = prepared(req).get("item") or {}
+        who = "" if _no_person(req) else _who(req)
+        # One that says what the reply is about first; "Reply to Dana" alone last.
+        said = cardrules.reply_header(who, item.get("subject") or item.get("title") or "")
+        about = [n for n in kept if re.search(r"\b(?:about|on|with|that|to)\b", cardrules.without_name(n, who))]
+        return made(*about, said, *kept, req=req)
+    return made(*named, req=req)
 
 
 def suggested_task(req: Any) -> bool:
@@ -565,7 +583,8 @@ def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: s
         return {"heading": would["merge"], "lines": [("Repository", who), ("Pull request", content)],
                 "body": "; ".join(fields_)}
     if kind == "agent":
-        return {"heading": would["merge"], "lines": [("Repository", who)], "body": content}
+        repo = ownertext.one_line(str(args.get("repo") or ""))
+        return {"heading": would["start"], "lines": [("Repository", repo)], "body": content}
     if kind == "calendar":
         return {"heading": would["create"],
                 "lines": [("Event", ownertext.one_line(str((d or {}).get("title") or args.get("summary") or who))),
@@ -621,10 +640,24 @@ def task_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any =
     if is_fix(req):
         steps = [read_step(req)]
     notes = [str(n) for n in card_notes(req, c) if str(n).strip()]
+    will: List[List[str]] = []
     changed = ownertext.one_line(str((p.get(MARK) or {}).get("changed") or ""))
     if changed:
         notes.append(changed)
-    product = _product(req, c, d, option) if (c.get("tool") or d) else None
+    if work_card(req) and str((d or {}).get("kind") or "") not in askcard._MESSAGE_KINDS | {"agent", "merge", "calendar"}:
+        # A change an email asks for: what the held call does, in plain words, under its own phrase.
+        product = None
+        kind, _label = _write_label(req, str(c.get("tool") or ""), dict(c.get("args") or {}), str(c.get("kind") or ""),
+                                    manager)
+        write = {"tool": c.get("tool"), "args": c.get("args") or {}, READY: ready_fields(req, c)}
+        will = [will_lines(req, write, manager)]
+        writes = [{**w, "own": False, "kind": kind} for w in writes]
+    else:
+        product = _product(req, c, d, option) if (c.get("tool") or d) else None
+    if work_card(req) and c.get("tool"):
+        # One button for its one write, saying the channel it goes on ("Send on iMessage").
+        writes = [{**writes[0], "label": _write_label(req, str(c["tool"]), dict(c.get("args") or {}),
+                                                      str(c.get("kind") or ""), manager)[1]}]
     files = []
     if product is None or not any(str(x).startswith("File:") for x in product.get("items") or []):
         import os
@@ -634,7 +667,7 @@ def task_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any =
     return {"kind": "school" if schoolwork_of(req) else ("fix" if is_fix(req) else "ready"), "rid": rid,
             "header": f["header"], "source": f["source"], "rests_on": original is not None or bool(item),
             "original": original, "missing": str((original_of(req) or {}).get("missing") or ""),
-            "done": True, "steps": steps, "product": product, "will_do": [], "notes": notes, "writes": writes,
+            "done": True, "steps": steps, "product": product, "will_do": will, "notes": notes, "writes": writes,
             "edit": True, "files": files, "call": {"tool": str(c.get("tool") or ""), "args": c.get("args") or {}}}
 
 
@@ -840,8 +873,8 @@ def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
     from . import replydraft
     if draft_card(req):
         return [str(n) for n in (prepared(req).get(DRAFT_CARD) or {}).get("notes") or [] if str(n).strip()]
-    if not email_item(req):
-        # Not about an email: the sender line when it requests a write for an unconfirmed item, then what was not
+    if not email_item(req) or work_card(req):
+        # Not a reply's card: the sender line when it requests a write for an unconfirmed item, then what was not
         # prepared (gate/blockedwrites.py).
         from . import blockedwrites
         c1 = confirm if confirm is not None else _confirm(req)
@@ -849,13 +882,7 @@ def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
     item = prepared(req).get("item") or {}
     c0 = confirm if confirm is not None else _confirm(req)
     resp = held_response(c0) if reply_only_if_held(req) else card_response(req, confirm)
-    out = replydraft.notes_for(resp, work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
-    # The work's write is the generic hand-off because nothing could be added for who sent it (gate/mailwork.py).
-    from . import mailwork
-    c = confirm if confirm is not None else _confirm(req)
-    line = mailwork.card_note(prepared(req), [str(c.get("tool") or "")] + [str(e.get("tool") or "")
-                                                                           for e in carried(req)])
-    return out + ([line] if line and line not in out else [])
+    return replydraft.notes_for(resp)
 
 
 def text(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> str:
@@ -898,17 +925,26 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
 # -- a card about an email: its data, for the one builder (gate/cardspec.py) --------------------------------------
 #
 # The owner, 2026-12-18, about a card for an email asking him for work that had only Edit and Skip: "what happened to
-# the suggested writes? that's a must have." So a card about an email always carries its suggested writes, in this
-# order: the work the email asks for when a held call does it (carried on this card from its own request, CARRIES),
-# Send, Draft; then Edit and Skip. A write that truly cannot be offered is said in one line (no_write_line).
+# the suggested writes? that's a must have." So a card about an email always carries its reply's Send and Draft, then
+# Edit and Skip; the work the email asks for has a card of its own (work_card). A write that truly cannot be offered is
+# said in one line (no_write_line).
 
-CARRIES = "carries"          # prepare status: the other writes of the same work, each its own request, on this card
+WORK_CARD = "work_card"      # prepare status: the request's card is the work an email asks for, not its reply
+ASKED = "asked"              # prepare status of such a card: the work, as the decision on the email named it
+# Read only from cards made before each write had its own (until 2026-12-23): no card carries another's write now.
+CARRIES = "carries"          # prepare status: the other writes of the same work, each its own request, on that card
 CARRIED_BY = "carried_by"    # prepare status of such a write: the request whose card carries it
 
 
 def email_card_kind(req: Any) -> bool:
     """A request whose card is a card about an email (work done first for an arriving email, not school work)."""
-    return marked(req) and email_item(req) and not schoolwork_of(req) and not is_fix(req)
+    return marked(req) and email_item(req) and not schoolwork_of(req) and not is_fix(req) and not work_card(req)
+
+
+def work_card(req: Any) -> bool:
+    """The card of the work an email asks for (prepare.py _email_cards): the email and the one thing that would be
+    done, never its reply, which has its own card."""
+    return marked(req) and bool(prepared(req).get(WORK_CARD))
 
 
 def email_link_of(item: Dict[str, Any]) -> str:
@@ -999,28 +1035,14 @@ def card_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any
 
 def requested_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None, *,
                      open_: Optional[bool] = None) -> List[Dict[str, Any]]:
-    """Every write requested for this card, in button order, each with its held call: the work's own write (each
-    carried request, by the write table), then the reply's (Send, Draft, both on the held reply call), else the held
-    call's own write when no option names it. `open`: it still waits on his tap (this request, and a carried one's
-    own request, pending). The suggestion record is made from these (gate/suggestionrecord.py)."""
+    """The write requested for this card, as its buttons, each with its held call: the reply's (Send, Draft, both on
+    the held reply call), else the held call's own write when no option names it. `open`: it still waits on his tap.
+    The suggestion record is made from these (gate/suggestionrecord.py)."""
     c = confirm if confirm is not None else _confirm(req)
     rid = int(getattr(req, "id", 0) or 0)
     if open_ is None:
         open_ = str(getattr(req, "state", "pending") or "pending") == "pending"
     out: List[Dict[str, Any]] = []
-    for entry in prepared(req).get(CARRIES) or []:
-        if not isinstance(entry, dict) or not entry.get("id"):
-            continue
-        other = manager.store.get_request(int(entry["id"])) if manager is not None else None
-        if manager is not None and other is None:
-            continue
-        oc = ((other.status or {}).get("confirm") or {}) if other is not None else {}
-        tool, args = str(entry.get("tool") or ""), entry.get("args") or {}
-        kind, label = _write_label(req, tool, args, str(entry.get("kind") or ""), manager)
-        out.append({"label": label, "data": f"ask:{int(entry['id'])}:yes", "kind": kind or "run", "tool": tool,
-                    "args": dict(args), "ready": dict(entry.get(READY) or {}), "rid": int(entry["id"]),
-                    "why": str(oc.get("why") or entry.get("why") or ""),
-                    "open": bool(open_) and (other is None or other.state == "pending")})
     opts = options_for(req, c)
     held = {"tool": str(c.get("tool") or ""), "args": dict(c.get("args") or {}), "ready": ready_fields(req, c),
             "rid": rid, "why": str(c.get("why") or ""), "open": bool(open_)}
@@ -1541,15 +1563,6 @@ def _record_item(store: Any, p: Dict[str, Any], outcome: str, why: str, card: Op
         logger.warning("[ready] %s: its outcome could not be recorded (%s)", ref, exc)
 
 
-def offer_with_note(offer: Dict[str, Any]) -> Dict[str, Any]:
-    """The offer as it goes out after its work could not be prepared: one short first step saying so."""
-    from . import cardrules
-    out = dict(offer)
-    plan = [str(s) for s in (out.get("plan") or []) if str(s).strip()]
-    out["plan"] = [COULD_NOT_PREPARE] + plan[:cardrules.PLAN_MAX - 1]
-    return out
-
-
 async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     """The work could not be done first (the run failed, timed out, ended with nothing, or its write failed the
     check twice): the offer it would have been goes out now, saying so, so the item is never lost. Once. Work about
@@ -1597,21 +1610,18 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     sent: List[int] = []
     try:
         from . import replydraft
-        out_offer = offer_with_note(offer)
+        out_offer = dict(offer)         # what would be done, never that preparing it failed (the log says that)
         if original_of(fresh) is not None and out_offer.get("attachments") is None:
             # The original read when the work started goes on the offer as it is (never read twice).
             out_offer["attachments"] = [dict(original_of(fresh))]
         if replydraft.suggests_reply(out_offer):
-            # An offer to reply is a reply, drafted, never a plan to write one (the owner, 2026-12-19): no step saying
-            # the work could not be prepared, and the reply the run wrote, when it wrote one, is its draft. One with
-            # none gets the direct draft where it is sent (suggestions._deliver), or the plain notice.
-            out_offer["plan"] = [s for s in out_offer.get("plan") or [] if s != COULD_NOT_PREPARE] or list(
-                offer.get("plan") or [])
+            # An offer to reply is a reply, drafted, never a plan to write one (the owner, 2026-12-19): the reply the
+            # run wrote, when it wrote one, is its draft. One with none gets the direct draft where it is sent
+            # (suggestions._deliver), or the plain notice.
             kept = replydraft.stored(p) or held_reply(p)
             if kept is not None and not replydraft.valid(out_offer.get(replydraft.FIELD)):
                 out_offer[replydraft.FIELD] = kept
-        sent = await suggestions._deliver(manager, slot, [out_offer], together=True,
-                                          origin=mark.get("origin") or None)
+        sent = await suggestions._deliver(manager, slot, [out_offer], origin=mark.get("origin") or None)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its offer could not be sent (%s)", req.id, type(exc).__name__)
     card_id = sent[0] if sent else None
@@ -2036,7 +2046,7 @@ def pending_card(store: Any, rid: Any, source: str) -> Any:
         req = store.get_request(int(rid))
     except (TypeError, ValueError):
         return None
-    if req is None or req.state != "pending" or not marked(req) or not email_item(req):
+    if req is None or req.state != "pending" or not marked(req) or not email_item(req) or work_card(req):
         return None
     if str(_status(req).get("feed_source") or "") != str(source or "") or prepared(req).get(CARRIED_BY):
         return None

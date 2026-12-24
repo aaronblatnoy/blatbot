@@ -166,9 +166,8 @@ def test_the_phrase_over_the_work_is_the_write_tables_one_per_kind():
                      "merge": "I would merge", "save": "I would save", "share": "I would share",
                      "create": "I would add", "change": "I would change", "post": "I would post",
                      "delete": "I would delete", "pay": "I would pay", "start": "I would start",
-                     "archive": "I would archive", "label": "I would label", "mark_read": "I would mark it read",
-                     "also": "I would also"}
-    assert cardspec.REPLY_HEADING == WOULD["reply"] and cardspec.WILL_DO == WOULD["also"]
+                     "archive": "I would archive", "label": "I would label", "mark_read": "I would mark it read"}
+    assert cardspec.REPLY_HEADING == WOULD["reply"]
     assert set(cardspec.PRODUCTS) <= set(WOULD.values())
 
 
@@ -311,12 +310,11 @@ Done: your title now reads Commodore.
 
 Best,
 Alex"""
-# The header names the work: its write first under its own phrase, the reply after it under "I would also".
-WORK_FIRST = ("Suggested task: Change Riley Park's title on the club site\n\n" + ORIGINAL_PART
-              + "\n\nI would change\n" + CHANGE_BLOCK + "\n\nI would also\n" + REPLY_BLOCK)
-# The header names the reply: the reply first, the work after it under "I would also".
-REPLY_FIRST = ("Suggested task: Reply to Riley Park about the club site title\n\n" + ORIGINAL_PART
-               + "\n\nI would reply\n" + REPLY_BLOCK + "\n\nI would also\n" + CHANGE_BLOCK)
+# The two cards of an email that needs a reply and work: each one task, named by its header.
+WORK_CARD = ("Suggested task: Change Riley Park's title on the club site\n\n" + ORIGINAL_PART
+             + "\n\nI would change\n\n" + CHANGE_BLOCK)
+REPLY_CARD = ("Suggested task: Reply to Riley Park about the club site title\n\n" + ORIGINAL_PART
+              + "\n\nI would reply\n" + REPLY_BLOCK)
 RILEY = {"id": "m1", "from": "Riley Park <riley@example.net>", "to": "Lakeside Rowing <rowing@example.net>",
          "date": "Fri, 18 Dec 2026 17:21:00 -0500", "subject": "Club",
          "body": "Hi, can you change my title on the club website from captain to commodore?\n\nThanks,\nRiley"}
@@ -324,16 +322,27 @@ RILEY_REPLY = {"to": ["Riley Park <riley@example.net>"], "cc": [], "subject": "R
                "body": "Hi Riley,\n\nDone: your title now reads Commodore.\n\nBest,\nAlex"}
 
 
-def _riley(action):
-    return {"kind": "email ready", "rid": 7, "header": "", "actions": [action],
+def _riley():
+    return {"kind": "email ready", "rid": 7, "header": "", "actions": ["Reply to Riley Park about the club site title"],
             "source": "Riley Park · email · 5:21 PM",
             "original": originals.card_message(originals.email_of(RILEY)), "link": "",
             "response": replydraft.as_message(RILEY_REPLY, frm="rowing@example.net"),
-            "steps": ["Read Riley Park's email", "Wrote the reply"], "notes": [],
-            "will_do": [["Change Riley Park's title on the club site",
-                         cardspec.change_line("Riley Park's title on the club site", "Captain", "Commodore")]],
-            "writes": [{"label": "Change title", "data": "ask:8:yes"}, {"label": "Send", "data": "ask:7:yes"},
-                       {"label": "Draft", "data": "ask:7:draft"}]}
+            "steps": ["Read Riley Park's email", "Wrote the reply"], "notes": [], "will_do": [],
+            "writes": [{"label": "Send", "data": "ask:7:yes"}, {"label": "Draft", "data": "ask:7:draft"}]}
+
+
+CHANGE = [["Change Riley Park's title on the club site",
+           cardspec.change_line("Riley Park's title on the club site", "Captain", "Commodore")]]
+
+
+def _riley_work():
+    msg = originals.card_message(originals.email_of(RILEY))
+    from inkbox_claude.gate import emailcard
+    return {"kind": "ready", "rid": 8, "actions": ["Change Riley Park's title on the club site"],
+            "source": "Riley Park · email · 5:21 PM", "rests_on": True, "done": True, "steps": [], "product": None,
+            "original": {"kind": "email", "lines": [(n, v) for n, v in emailcard.header_lines(msg)], "body": RILEY["body"],
+                         "link": ""},
+            "will_do": CHANGE, "notes": [], "writes": [{"label": "Change title", "data": "ask:8:yes", "kind": "change"}]}
 
 
 def _reply_facts():
@@ -341,44 +350,46 @@ def _reply_facts():
             "original": RILEY["body"], "response": dict(RILEY_REPLY), "bundled": False}
 
 
-@pytest.mark.parametrize("action,want,buttons", [
-    ("Change Riley Park's title on the club site", WORK_FIRST, ["Change title", "Send", "Draft", "Edit", "Skip"]),
-    ("Reply to Riley Park about the club site title", REPLY_FIRST, ["Send", "Draft", "Change title", "Edit", "Skip"]),
-], ids=["the work is main", "the reply is main"])
-def test_the_main_write_comes_first_under_its_own_phrase_and_the_rest_under_i_would_also(action, want, buttons):
-    text, markup = cardspec.email_card(_riley(action))
-    assert visible(text) == want
-    assert [b["text"] for row in markup for b in row] == buttons          # the main write's button first
+def test_a_reply_and_the_work_it_goes_with_are_two_cards_of_one_task_each():
+    text, markup = cardspec.email_card(_riley())
+    assert visible(text) == REPLY_CARD
+    assert [b["text"] for row in markup for b in row] == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate("email ready", text, markup, []) == []
-    # The reply rules hold in either place: its whole reply and its original, or the card is refused.
+    # The reply rules hold: its whole reply and its original, or the card is refused.
     assert cardspec.reply_problems("email ready", text, _reply_facts()) == []
     assert cardspec.validate("email ready", text, markup, [], reply=_reply_facts()) == []
     lines = visible(text).split("\n")
     at = cardspec._response_heading(lines)
-    cut = "\n".join(lines[:at + 1] + [ln for ln in lines[at + 1:] if "Commodore." not in ln and "Hi Riley" not in ln])
-    assert cardspec.REPLY_RULES["draft words"] in cardspec.reply_problems("email ready", cut, _reply_facts())
+    short = "\n".join(lines[:at + 1] + [ln for ln in lines[at + 1:] if "Commodore." not in ln and "Hi Riley" not in ln])
+    assert cardspec.REPLY_RULES["draft words"] in cardspec.reply_problems("email ready", short, _reply_facts())
     gone = "\n".join(ln for ln in lines if not ln.startswith(("Hi, can you", "Thanks,", "Riley")) or ln == "Riley")
     assert cardspec.reply_problems("email ready", gone, _reply_facts())
-    # Once sent, the reply's heading says so, wherever it stood.
+    # Once sent, the reply's heading says so.
     after = cardspec.settled(text, "sent", "Sent to Riley Park.")
     assert cardspec.SENT in visible(after).split("\n") and cardspec.validate("email settled", after, None, []) == []
+    data = _riley_work()
+    work, work_markup, _ = cardspec.task_card(data)
+    assert visible(work) == WORK_CARD
+    assert [b["text"] for row in work_markup for b in row] == ["Change title", "Edit", "Skip"]
+    assert cardspec.validate("ready", work, work_markup, [], task=data) == []
 
 
-def test_a_card_whose_first_work_block_is_i_would_also_fails():
-    text, markup = cardspec.email_card(_riley("Change Riley Park's title on the club site"))
-    shown = text.split("\n\n")
-    heads = [i for i, p in enumerate(shown) if visible(p).split("\n")[0] in ("I would change", "I would also")]
-    swapped = shown[:heads[0]] + shown[heads[1]:] + shown[heads[0]:heads[1]]
-    assert cardspec.task_rule("also first") in cardspec.validate("email ready", "\n\n".join(swapped), markup, [])
-    # A suggested task with no work product: its first further write is the main one, under its own phrase.
+def test_a_builder_given_a_second_task_never_shows_it_and_the_check_refuses_one():
+    # Handed the reply and the work at once, the card is the reply alone.
+    both = _riley()
+    both.update(will_do=CHANGE, writes=[{"label": "Change title", "data": "ask:8:yes"}] + both["writes"])
+    assert visible(cardspec.email_card(both)[0]) == REPLY_CARD
     data = _data("message")
     data.update(product=None, will_do=[["Post the times on the club site"], ["Pin the post"]],
-                writes=[{"label": "Post", "data": "ask:10:yes", "kind": "post"}, {"label": "Pin", "data": "ask:11:yes"}])
+                writes=[{"label": "Post", "data": "ask:10:yes", "kind": "post"}])
     task_text, task_markup, _ = cardspec.task_card(data)
-    assert [h for h, _l, _r in cardspec.blocks_of(task_text)] == ["I would post", "I would also"]
+    assert [h for h, _l, _r in cardspec.blocks_of(task_text)] == ["I would post"] and "Pin" not in visible(task_text)
     assert cardspec.validate("ready", task_text, task_markup, [], task=data) == []
-    bad = task_text.replace(B0 + "I would post" + B1 + "\n\n", B0 + "I would also" + B1 + "\n", 1)
-    assert cardspec.task_rule("also first") in cardspec.validate("ready", bad, task_markup, [], task=data)
+    for heading in ("I would also", "I would send"):
+        second = task_text + "\n\n" + B0 + heading + B1 + "\nWhat: Pin the post"
+        assert cardspec.task_rule("one task") in cardspec.validate("ready", second, task_markup, [], task=data)
+    added = task_markup + [[{"text": "Pin", "callback_data": "ask:11:yes"}]]
+    assert cardspec.task_rule("one task") in cardspec.validate("ready", task_text, added, [], task=data)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -440,7 +451,7 @@ def test_a_too_long_original_shows_its_opening_and_its_link_never_a_cut_sentence
     assert cardspec.validate("ready", text, markup, [], task=data) == []
 
 
-def test_several_offers_on_one_card_are_each_a_suggested_task():
+def test_several_offers_on_one_card_are_refused():
     first, second = dict(OFFER), dict(OFFER, rid=17, actions=["Draft the agenda for the board call"],
                                        source="Board call · invite · 4:00 PM")
     rows = [[{"text": "Draft: Prep for your 2pm", "callback_data": "ask:17:o0"}],
@@ -449,5 +460,5 @@ def test_several_offers_on_one_card_are_each_a_suggested_task():
     heads = [ln for ln in visible(text).split("\n") if ln.startswith("Suggested task: ")]
     assert heads == ["Suggested task: Prep for your 2pm with Dana Reyes",
                      "Suggested task: Draft the agenda for the board call"]
-    assert [b["text"] for row in markup for b in row][-2:] == ["Skip", "More"]      # More: each one's steps
-    assert cardspec.validate("offers", text, markup, []) == []
+    # Cards like this one, sent before 2026-12-23, are still read; the check lets no new one out.
+    assert cardspec.task_rule("one task") in cardspec.validate("offers", text, markup, [])

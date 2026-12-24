@@ -81,7 +81,7 @@ BURST_S = 20.0                  # items arriving this close together are one eva
 SWEEP_FROM_HOUR = 9             # the daily sweep: the first minute in this window, New York time
 SWEEP_UNTIL_HOUR = 21
 SWEEP_LAPSE_S = 6 * 3600        # the sweep lets unanswered offers older than this lapse
-BUNDLE = "suggestion_bundle"    # request status of the first offer on a card that carries several
+BUNDLE = "suggestion_bundle"    # request status of the first offer on a card that carried several (before 2026-12-23)
 PASS_WINDOW_S = 45 * 60         # a slot later than this after its time is skipped
 EXPIRE_S = 24 * 3600            # an unanswered suggestion lapses after this
 LOOKBACK_S = 7 * 24 * 3600      # how far back requests are read
@@ -1869,13 +1869,12 @@ async def offer(manager: Any, item: Dict[str, Any], *, origin: str, now: Optiona
     return await _deliver(manager, f"{origin}-{datetime.now(TZ).strftime('%Y-%m-%dT%H:%M:%S')}", kept)
 
 
-async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *, together: bool = False,
+async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *,
                    origin: Optional[Dict[str, Any]] = None, aligned: bool = False) -> List[Any]:
     """Send each offer to the owner on his Telegram chat with the bot as a card; on iMessage only when
-    Telegram cannot reach him (ownerroute picks the fallback). `together`: offers from items that arrived
-    together go out as ONE card (a Yes for each, one No for all), carried by the first offer's request. An offer
-    about an email always goes out on a card of its own, with its response in the body (gate/replydraft.py), and never
-    without one. Returns the ids sent, in order; `aligned`: one entry per offer given (None when it was not sent)."""
+    Telegram cannot reach him (ownerroute picks the fallback). One card for each offer (the owner,
+    2026-12-23: "wouldn't it make more sense to have one suggested task per message?"). An offer about an email has its
+    response in the body (gate/replydraft.py), and never goes without one. Returns the ids sent, in order; `aligned`: one entry per offer given (None when it was not sent)."""
     store = manager.store
     task_id = _shared_task(store)
     extra = {"origin": dict(origin)} if origin else None
@@ -1899,14 +1898,7 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *, toge
                 continue
             item["response"] = drafted
         ok.append(item)
-    rest = [it for it in ok if not replydraft.suggests_reply(it)]
-    alone = [it for it in ok if replydraft.suggests_reply(it)]
-    if together and len(rest) > 1:
-        for it, rid in zip(rest, await _deliver_together(manager, slot, rest, task_id, origin=origin)):
-            got[id(it)] = rid
-    else:
-        alone = ok
-    for item in alone:
+    for item in ok:
         await with_attachments(manager, item)
         req = _record(store, slot, item, task_id, extra)
         text = message_for(req.id, item["text"])
@@ -2090,38 +2082,6 @@ def _record(store: Any, slot: str, item: Dict[str, Any], task_id: int, extra: Op
            (req.id, slot, item["text"], item["task"], item["why"], json.dumps(item["refs"]),
             key_of(item["text"]), item.get("kind") or "other", time.time()))
     return req
-
-
-async def _deliver_together(manager: Any, slot: str, items: List[Dict[str, Any]], task_id: int,
-                            origin: Optional[Dict[str, Any]] = None) -> List[int]:
-    """Several offers on one card: each is its own suggestion and request (answered, deduped and lapsing on
-    its own); the first carries the card and the list of all of them (BUNDLE)."""
-    store = manager.store
-    extra = {"origin": dict(origin)} if origin else None
-    for item in items:
-        await with_attachments(manager, item)
-    reqs = [_record(store, slot, item, task_id, extra) for item in items]
-    bundle = [{"id": r.id, "title": it.get("title") or "", "text": it["text"], "why": it["why"],
-               "kind": it.get("kind") or "",
-               "needs": it.get("needs") or "yes", "plan": list(it.get("plan") or []),
-               "writes": list(it.get("writes") or []), "sources": offer_record(it)["sources"],
-               "attachments": offer_record(it)["attachments"]}
-              for r, it in zip(reqs, items)]
-    first = reqs[0]
-    store.put_status(first.id, BUNDLE, bundle)
-    try:
-        files = [f for it in items for f in card_files(it)]
-        await manager.send_to_approver(message_for(first.id, items[0]["text"]), kind="proactive", ask=first.id,
-                                       topic="suggestions", channel="telegram",
-                                       **({"extra_meta": extra} if extra else {}), **({"files": files} if files else {}))
-        logger.info("[suggest] %s sent %s to the owner on one card", slot, ", ".join(f"#{r.id}" for r in reqs))
-        return [r.id for r in reqs]
-    except Exception as exc:
-        logger.warning("[suggest] %s could not be sent: %s", ", ".join(f"#{r.id}" for r in reqs), exc)
-        for r in reqs:
-            _set_status(store, r.id, "failed")
-            store.set_state(r.id, "failed", status={"suggestion_id": r.id, "error": str(exc)})
-        return []
 
 
 def bundle_of(store: Any, sid: int) -> List[Dict[str, Any]]:

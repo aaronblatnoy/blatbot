@@ -147,6 +147,48 @@ def _task_problem(action: str) -> str:
     return _shape_problem(action)
 
 
+_REPLY_WORDS = r"(?:reply|answer|respond|write back|email back|get back|draft (?:the |a |an )?(?:reply|answer|response))"
+_REPLY_ACTION_RE = re.compile(rf"^{_REPLY_WORDS}\b", re.I)
+_THEN_REPLY_RE = re.compile(rf"\s*(?:,\s*)?(?:\b(?:and|then|and then)\s+)(?:also\s+)?{_REPLY_WORDS}\b.*$", re.I)
+_REPLY_THEN_RE = re.compile(rf"^{_REPLY_WORDS}\b.*?\s(?:and|then|and then)\s+(?:also\s+)?([a-z]+)\b(?=\s)", re.I)
+
+
+def is_reply_action(header: Any) -> bool:
+    """The action a header names is a reply."""
+    return bool(_REPLY_ACTION_RE.match(task_action(header) or _plain(header)))
+
+
+def _reply_then(action: str) -> int:
+    """Where the second action of "Reply to Dana and book the hall" starts, 0 when the reply is the only one."""
+    m = _REPLY_THEN_RE.match(action)
+    return m.start(1) if m and _is_lead(m.group(1).casefold()) else 0
+
+
+def without_name(header: Any, who: Any) -> str:
+    """A reply's header after who it goes to ("about the vendor rating"), "" when it says nothing more."""
+    action = task_action(header) or _plain(header)
+    name = " ".join(str(who or "").split())
+    rest = _REPLY_ACTION_RE.sub("", action, count=1).strip()
+    at = rest.casefold().find(name.casefold()) if name else -1
+    return rest[at + len(name):].strip(" .") if at >= 0 else re.sub(r"^to\s+\S+\s*", "", rest).strip(" .")
+
+
+def names_two(header: Any) -> bool:
+    """The header names a reply and another action: two tasks."""
+    action = task_action(header) or _plain(header)
+    return bool(_reply_then(action) or (not _REPLY_ACTION_RE.match(action) and _THEN_REPLY_RE.search(action)))
+
+
+def without_reply(header: Any) -> str:
+    """The work a header names, the reply it names beside it left out ("" when it names only a reply)."""
+    action = task_action(header) or _plain(header)
+    at = _reply_then(action)
+    if at:
+        action = action[at:]
+        return action[:1].upper() + action[1:]
+    return "" if _REPLY_ACTION_RE.match(action) else _THEN_REPLY_RE.sub("", action).rstrip(" ,;")
+
+
 def task_action(header: Any) -> str:
     """The action a suggested task's header names (after SUGGESTED_TASK), "" when it is not one."""
     head = _plain(header)

@@ -175,7 +175,7 @@ def test_the_incident_email_with_the_wave_off_rule_on_is_prepared_not_a_draft_ca
     assert rec["outcome"] == "prepared" and "not_prepared_first" not in rec["decision"]
 
 
-def test_the_incident_card_carries_the_works_write_send_draft_edit_skip(held_reply, monkeypatch):
+def test_the_incident_gives_the_reply_and_the_work_a_card_each(held_reply, monkeypatch):
     m = held_reply
     mailbox(monkeypatch, READS + [SEND, DRAFT])
     req = prepared(m)
@@ -184,34 +184,43 @@ def test_the_incident_card_carries_the_works_write_send_draft_edit_skip(held_rep
     assert m.store.note_prepared_why(req.id, "The title change Riley asked for.", ready=READY)
     assert check(m, req, SITE, dict(SITE_ARGS))[0] == "deny"
     req = finish(m, req)
-    assert req.state == "pending" and m.send_to_approver.await_count == 1      # ONE card for both writes
-    carried = req.status["prepare"][readycard.CARRIES]
-    assert [c["tool"] for c in carried] == [SITE]
-    child = m.store.get_request(carried[0]["id"])
+    assert req.state == "pending" and m.send_to_approver.await_count == 2      # one card for each task
+    child = work_of(m, req)
     assert child.state == "pending" and child.status["confirm"]["tool"] == SITE
     text, markup = card(m, req)
     shown = telegram.visible(text)
     # Labelled, in the one order, no quoted block, no paperclip line, no file.
-    assert labels(markup) == [WORK_LABEL, "Send", "Draft", "Edit", "Skip"]
-    assert markup[0][0]["callback_data"] == f"ask:{child.id}:yes"
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     lines = shown.split("\n")
-    assert lines[0].startswith("Suggested task: ") and not cardrules.header_problem(lines[0])
+    assert lines[0].startswith("Suggested task: Reply to Riley Park") and not cardrules.header_problem(lines[0])
     assert lines[2] == "↩ Riley Park · email · 5:21 PM"
-    # The header names the work: its write is the main block, under its own phrase; the reply follows under
-    # "I would also", whole and labelled.
-    blocks = cardspec.blocks_of(text)
-    assert [(h, r) for h, _l, r in blocks] == [("I would change", False), (cardspec.WILL_DO, True)]
+    assert [(h, r) for h, _l, r in cardspec.blocks_of(text)] == [("I would reply", True)]
     o, d = lines.index(cardspec.ORIGINAL), cardspec._response_heading(lines)
     assert o < d and lines[o + 1].startswith("From: Riley Park") and lines[d + 1] == f"From: {ACCOUNT}"
-    assert f"{B0}{cardspec.ORIGINAL}{B1}" in text and f"{B0}{cardspec.WILL_DO}{B1}" in text
+    assert f"{B0}{cardspec.ORIGINAL}{B1}" in text and f"{B0}{cardspec.REPLY_HEADING}{B1}" in text
     assert "Sent:" not in shown and "📎" not in shown and no_quotes(text)
     assert cardspec.validate("email ready", text, markup, readycard.attachments(req, manager=m)) == []
     assert readycard.attachments(req, manager=m) == []
-    # The reply says the work is being done, and the work's write is on the card: nothing promised that is not there.
+    # The reply says the work is being done, and the work's write waits on its own card.
     assert "being changed" in shown and "once the edit is approved" not in shown
+    work, work_markup = card(m, child)
+    said = telegram.visible(work)
+    assert labels(work_markup) == [WORK_LABEL, "Edit", "Skip"]
+    assert work_markup[0][0]["callback_data"] == f"ask:{child.id}:yes"
+    assert [(h, r) for h, _l, r in cardspec.blocks_of(work)] == [("I would change", False)]
+    assert "Original email\nFrom: Riley Park" in said and "being changed" not in said
+    assert "eply" not in said.split("\n")[0] and cardspec.kind_of(child) == "ready"
+    assert cardspec.validate("ready", work, work_markup, [], task=cardspec.task_data(m, child)) == []
 
 
-def test_the_incident_with_no_tool_for_the_work_says_so_in_one_line(held_reply, monkeypatch):
+def work_of(m, req):
+    """The request that holds the work an email asks for, beside its reply's."""
+    other = [i for i in req.status["prepare"]["family"] if i != req.id]
+    assert len(other) == 1
+    return m.store.get_request(other[0])
+
+
+def test_the_incident_with_no_tool_for_the_work_is_its_reply_and_says_nothing_of_the_work(held_reply, monkeypatch):
     m = held_reply
     mailbox(monkeypatch, READS + [SEND, DRAFT])
     req = prepared(m, action="", response=dict(RESPONSE, body=LOOKING), work_not_done="no agent here can do it")
@@ -222,7 +231,7 @@ def test_the_incident_with_no_tool_for_the_work_says_so_in_one_line(held_reply, 
     text, markup = card(m, req)
     shown = telegram.visible(text)
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
-    assert "The work it asks for was not prepared: no agent here can do it" in shown
+    assert "not prepared" not in shown and "no agent here" not in shown
     assert "look into" in shown and not replydraft.promises_work({"body": LOOKING})
     assert cardspec.validate("email ready", text, markup, []) == []
 
@@ -279,7 +288,7 @@ def test_a_mailbox_that_allows_neither_gives_the_line_and_only_edit_and_skip(hel
 
 
 # ---------------------------------------------------------------------------------------------
-# the taps on a card that carries two writes
+# the taps on the two cards of one email
 # ---------------------------------------------------------------------------------------------
 
 def two_write_card(m, monkeypatch):
@@ -300,12 +309,16 @@ def two_write_card(m, monkeypatch):
 def test_the_works_button_does_the_work_and_the_reply_keeps_its_buttons(held_reply, monkeypatch):
     m = held_reply
     req, text, markup = two_write_card(m, monkeypatch)
-    child = req.status["prepare"][readycard.CARRIES][0]["id"]
-    out = asyncio.run(askcard.tap(m, tap_of(child, "yes", text=text)))
+    child = work_of(m, req)
+    said, buttons = card(m, child)
+    meta = {"ask_request_id": child.id, "telegram_buttons": buttons, "card_for": f"#{child.id}",
+            "card_hash": askcard.card_hash(child)}
+    row = m.store.add_outbox(f"tg:{OWNER_TG}", f"tg:{OWNER_TG}", "telegram", said, meta, "approval")
+    m.store.set_outbox_state(row, "sent", provider_message_id=f"tg:{OWNER_TG}:56")
+    out = asyncio.run(askcard.tap(m, tap_of(child.id, "yes", text=said, msg_id="56")))
     assert out["result"] == "approved"
-    assert m.store.get_request(child).state != "pending"
-    left = m.calls["markups"][-1]
-    assert labels(left) == ["Send", "Draft", "Edit", "Skip"]              # the reply is still his to send
+    assert m.store.get_request(child.id).state != "pending"
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]            # the reply is still his to send
     assert m.store.get_request(req.id).state == "pending"
 
 
@@ -326,12 +339,9 @@ def spec_data(**kw):
     orig = originals.email_of(ROW)
     resp = replydraft.as_message(RESPONSE, frm=ACCOUNT)
     data = {"kind": "email ready", "rid": 7, "header": READY["header"], "source": READY["source"],
-            "actions": ["Change Riley Park's title on the club site"],          # the header names the work
+            "actions": ["Reply to Riley Park about the club site title"],
             "original": orig, "link": "", "response": resp, "steps": READY["plan"], "notes": [],
-            "will_do": [["Change Riley Park's title on the club site",
-                         cardspec.change_line("Riley Park's title on the club site", "Captain", "Commodore")]],
-            "writes": [{"label": "Change title", "data": "ask:8:yes"}, {"label": "Send", "data": "ask:7:yes"},
-                       {"label": "Draft", "data": "ask:7:draft"}]}
+            "will_do": [], "writes": [{"label": "Send", "data": "ask:7:yes"}, {"label": "Draft", "data": "ask:7:draft"}]}
     data.update(kw)
     return data
 
@@ -350,8 +360,8 @@ def _drop_line(text, line):
     return "\n".join(x for x in text.split("\n") if x != line)
 
 
-REPLY_AT = _b(cardspec.WILL_DO) + "\n" + _b("From:")        # the reply, under "I would also" (the work is main)
-MAIN_AT = _b("I would change")
+REPLY_AT = _b(cardspec.REPLY_HEADING) + "\n" + _b("From:")
+MAIN_AT = _b(cardspec.REPLY_HEADING)
 
 
 def _swap_blocks(text):
@@ -360,9 +370,8 @@ def _swap_blocks(text):
     return text[:o] + text[d:].rstrip() + "\n\n" + text[o:d].rstrip()
 
 
-def _reply_first(text):
-    w, r = text.index(MAIN_AT), text.index(REPLY_AT)
-    return text[:w] + text[r:].rstrip() + "\n\n" + text[w:r].rstrip()
+def _second_task(text, heading):
+    return text + "\n\n" + _b(heading) + "\nWhat: Change Riley Park's title on the club site"
 
 
 def _btn(markup, drop=(), add=(), order=None):
@@ -384,12 +393,12 @@ BROKEN = [
     ("Sent used", lambda t, m, f: (t.replace(_b("Date:"), _b("Sent:"), 1), m, f), "'Sent' used"),
     ("an unknown header", lambda t, m, f: (t.replace(_b("Date:"), _b("Reply-To:"), 1), m, f), "an unknown header line"),
     ("no To on the draft", lambda t, m, f: (_drop_line(t, f"{_b('To:')} Riley Park <riley@example.net>"), m, f),
-     "no 'To' line in the 'I would also' block"),
+     "no 'To' line in the 'I would reply' block"),
     ("a quoted block", lambda t, m, f: (t.replace("Thanks for the note.", telegram.QUOTE_START + "Thanks for the note."
                                                   + telegram.QUOTE_END), m, f), "a quoted block"),
     ("a clip line", lambda t, m, f: (t + "\n\n📎 Draft reply", m, f), "a 📎 line"),
     ("a text file", lambda t, m, f: (t, m, [str(originals.folder() / "r7" / "Draft reply.txt")]), "a text file attached"),
-    ("no write and no why", lambda t, m, f: (t, _btn(m, drop=("Change title", "Send", "Draft")), f),
+    ("no write and no why", lambda t, m, f: (t, _btn(m, drop=("Send", "Draft")), f),
      "no write among the buttons and no line saying why"),
     ("more than one message", lambda t, m, f: (t.replace("Thanks for the note.", "word " * 900), m, f),
      "more than one message long"),
@@ -397,14 +406,20 @@ BROKEN = [
                                        m, f), "an identifier"),
     ("header not bold", lambda t, m, f: (t.replace(B0, "", 1).replace(B1, "", 1), m, f),
      "header not bold"),
-    ("label not bold", lambda t, m, f: (t.replace(REPLY_AT, cardspec.WILL_DO + "\n" + _b("From:")), m, f),
-     "the 'I would also' label not bold"),
-    ("the main write not first", lambda t, m, f: (_reply_first(t), m, f),
-     "the first work block is 'I would also'"),
+    ("label not bold", lambda t, m, f: (t.replace(REPLY_AT, cardspec.REPLY_HEADING + "\n" + _b("From:")), m, f),
+     "the 'I would reply' label not bold"),
+    ("a second task", lambda t, m, f: (_second_task(t, "I would change"), m, f), cardspec.TASK_RULES["one task"]),
+    ("the old heading of a second task", lambda t, m, f: (_second_task(t, "I would also"), m, f),
+     cardspec.TASK_RULES["one task"]),
+    ("a button for a second task", lambda t, m, f: (t, _btn(m, add=[{"text": "Change title",
+                                                                     "callback_data": "ask:8:yes"}]), f),
+     cardspec.TASK_RULES["one task"]),
+    ("a line about what was not prepared", lambda t, m, f: (
+        t + "\n\nThe work it asks for was not prepared: a read was refused", m, f), cardspec.TASK_RULES["not prepared"]),
     ("the header of an older card", lambda t, m, f: (t.replace(B0 + "Suggested task: ", B0, 1), m, f),
      "the header is not 'Suggested task: ' and the action"),
-    ("steps on the card at rest", lambda t, m, f: (t.replace("\n\n" + _b(cardspec.WILL_DO), "\n\n" + _b(
-        cardspec.WHAT_I_DID) + "\n1. Read Riley Park's email\n\n" + _b(cardspec.WILL_DO), 1), m, f),
+    ("steps on the card at rest", lambda t, m, f: (t.replace("\n\n" + MAIN_AT, "\n\n" + _b(
+        cardspec.WHAT_I_DID) + "\n1. Read Riley Park's email\n\n" + MAIN_AT, 1), m, f),
      "a steps section ('What I did') on the card at rest"),
     ("the reply's words with no label", lambda t, m, f: (t.replace(_b("Message:") + "\nHi Riley", "Hi Riley", 1), m, f),
      "has no label ('Message:')"),
@@ -414,18 +429,16 @@ BROKEN = [
     ("no source line", lambda t, m, f: (_drop_line(t, ownertext_trigger() + telegram.ITALIC[0] + "↩ " + READY["source"]
                                                    + telegram.ITALIC[1]), m, f), "no source line"),
     ("three notes", lambda t, m, f: (t + "\n\n" + "\n".join([replydraft.NOT_CHECKED, "Left blank: the date",
-                                                             "The work it asks for was not prepared: no tool"]), m, f),
+                                                             "This mailbox allows no send from here"]), m, f),
      "more than 2 note lines"),
     ("a More button", lambda t, m, f: (t, _btn(m, add=[{"text": "More", "callback_data": "ask:7:more"}]), f),
      "a More button"),
-    ("Draft before Send", lambda t, m, f: (t, _btn(m, order=["Change title", "Draft", "Send", "Edit", "Skip"]), f),
+    ("Draft before Send", lambda t, m, f: (t, _btn(m, order=["Draft", "Send", "Edit", "Skip"]), f),
      "Send not before Draft"),
-    ("work after Send", lambda t, m, f: (t, _btn(m, order=["Send", "Draft", "Change title", "Edit", "Skip"]), f),
-     "the work's write not before Send and Draft"),
-    ("Edit and Skip not last", lambda t, m, f: (t, _btn(m, order=["Edit", "Skip", "Change title", "Send", "Draft"]), f),
+    ("Edit and Skip not last", lambda t, m, f: (t, _btn(m, order=["Edit", "Skip", "Send", "Draft"]), f),
      "buttons not ending in Edit, Skip"),
     ("a Yes button", lambda t, m, f: (t, _btn(m, drop=("Send",), add=[{"text": "Yes", "callback_data": "ask:7:yes"}],
-                                          order=["Change title", "Draft", "Yes", "Edit", "Skip"]), f),
+                                          order=["Draft", "Yes", "Edit", "Skip"]), f),
      "a Yes, No, Approve, Reject or Allow button"),
 ]
 
@@ -448,17 +461,17 @@ def test_every_card_kind_is_registered_with_the_rules_every_card_keeps():
     for kind in ("suggestion", "offers", "ready", "fix", "held", "question", "access", "start", "school", "result",
                  "notice", "card") + cardspec.EMAIL_KINDS:
         rules = cardspec.SPECS[kind]["rules"]
-        assert {"header", "no quoted block", "no text file", "no identifier", "one message"} <= set(rules)
+        assert {"header", "no quoted block", "no text file", "no identifier", "one message", "one task",
+                "never what was not prepared"} <= set(rules)
     for kind in cardspec.EMAIL_KINDS:
         names = [s["name"] for s in cardspec.SPECS[kind]["sections"]]
-        assert names[:7] == ["header", "source", "original", "steps", "done", "will_do", "response"]
+        assert names[:7] == ["header", "source", "original", "steps", "done", "work", "response"]
         labels_ = [s.get("label") for s in cardspec.SPECS[kind]["sections"] if s.get("label")]
-        assert labels_[:5] == [cardspec.ORIGINAL, cardspec.WHAT_I_DID, cardspec.DONE, cardspec.WILL_DO,
-                               cardspec.REPLY_HEADING]
+        assert labels_[:4] == [cardspec.ORIGINAL, cardspec.WHAT_I_DID, cardspec.DONE, cardspec.REPLY_HEADING]
         steps = next(s for s in cardspec.SPECS[kind]["sections"] if s["name"] == "steps")
         # A suggested task's steps are never on its card at rest (they stay in its record).
         assert steps["required"] is (kind in ("email own", "email own result", "email result"))
-    assert cardspec.WILL_DO == "I would also" and cardspec.REPLY_HEADING == "I would reply"
+    assert cardspec.REPLY_HEADING == "I would reply"
     assert cardspec.validate("held", "", [], []) == ["no header", "no button"]
     assert cardspec.validate("held", telegram.QUOTE_START + "x" + telegram.QUOTE_END, [[{"text": "Run"}]], []) == \
         ["a quoted block"]

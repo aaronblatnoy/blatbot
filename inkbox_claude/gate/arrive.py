@@ -1370,7 +1370,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             if late and len(offers) > 1:
                 sent = _on_the_held_card(manager, slot, offers, owners, held_since, origin)
             else:
-                sent = await suggestions._deliver(manager, slot, offers, together=True, origin=origin, aligned=True)
+                sent = await suggestions._deliver(manager, slot, offers, origin=origin, aligned=True)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[arrive] %s: the card could not be sent (%s)", source, exc)
         for i, d in enumerate(owners):

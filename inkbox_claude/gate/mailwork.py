@@ -67,14 +67,9 @@ NEEDS_WEB = "the work needs the web"
 OTHER_SENDER = "a later message in the thread is from someone else"
 WITHHELD = "its words may concern patient information, so they are not sent to the scope decision"
 ROLES_SHORT = "{who}'s roles do not let them {what}"
-# The card's one line when the work's button is the generic hand-off because nothing was added (cardspec NOTE_STARTS
-# carries its opening).
-ON_START = "The work it asks for goes to an agent on Start: {why}"
-ON_START_OPENING = ON_START.split("{", 1)[0].rstrip()
 # The receiving system whose sender check counts, by the mail tools a mailbox is read with. Only Google mailboxes are
 # read by code today (gate/mailquote.py).
 PROVIDER_CHECK = {"gmail": "mx.google.com"}
-_QUIET = (NOTHING_MORE, NO_JUDGMENT, WITHHELD)
 
 
 # -- the scopes that can fetch an address ------------------------------------------------------------------------
@@ -539,22 +534,6 @@ def carried_over(prepared: Dict[str, Any], scopes: List[str]) -> Tuple[List[str]
         fetch = set(fetching_scopes())
         return [s for s in scopes if s not in fetch], out
     return list(scopes), out
-
-
-# -- the card ------------------------------------------------------------------------------------------------------
-
-def card_note(prepared: Dict[str, Any], tools: List[str]) -> str:
-    """The card's one line when the work's write on it is the generic hand-off (start_agent) because nothing could be
-    added; "" otherwise."""
-    from .workactions import START_AGENT
-    rec = (prepared or {}).get(KEY)
-    rec = rec if isinstance(rec, dict) else {}
-    why = str(rec.get("not_added") or "")
-    if rec.get("added") or not why or why in _QUIET:
-        return ""
-    if START_AGENT not in [str(t or "") for t in tools or []]:
-        return ""
-    return ON_START.format(why=ownertext.one_line(why, 140).rstrip("."))
 
 
 # -- a later message in the same thread ----------------------------------------------------------------------------

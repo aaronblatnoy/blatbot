@@ -212,14 +212,14 @@ def test_the_original_must_be_there_named_by_its_writer_and_labelled():
     assert cardspec.REPLY_RULES["could not prepare"] in cardspec.reply_problems("email offer", said, _reply_facts())
 
 
-def test_a_reply_is_never_one_of_several_offers_on_one_card(tmp_path, monkeypatch):
+def test_every_offer_has_a_card_of_its_own(tmp_path, monkeypatch):
     m, channel = _real(tmp_path, monkeypatch)
     prep = sg.structured({"kind": "prep", "title": "Prep for the Tuesday meeting", "text": "I will make a prep.",
                           "task": "Make a one-page prep for Tuesday.", "why": "Tuesday", "refs": [],
                           "plan": ["Read the Tuesday agenda in your calendar", "Write a one-page prep for you"]})
     reply = sg.structured(dict(OFFER))
-    sent = asyncio.run(sg._deliver(m, "test", [reply, prep], together=True))
-    assert len(sent) == 2 and len(_cards(channel)) == 2                         # the reply went on its own card
+    sent = asyncio.run(sg._deliver(m, "test", [reply, prep]))
+    assert len(sent) == 2 and len(_cards(channel)) == 2                         # each on its own card
     # A card of offers that carried a reply anyway is refused (its record says so: suggestionrecord bundle).
     first = m.store.get_request(sent[1])
     first.status[sg.BUNDLE] = [{"id": 1, "kind": "reply"}, {"id": 2, "kind": "prep"}]

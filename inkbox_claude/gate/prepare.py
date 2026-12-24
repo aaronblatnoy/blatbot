@@ -472,7 +472,7 @@ def max_holds(prepared: dict) -> int:
     if prepared.get("parent") or prepared.get("single") or prepared.get("revised") or prepared.get("followup"):
         return 1
     if prepared.get("action"):
-        return 2    # the reply to the sender and the held start_agent, each its own card
+        return 2    # the reply to the sender and the held start_agent, each its own card (_email_cards)
     try:
         return max(1, min(3, int(settings.get("PREPARE_MAX_HOLDS") or 1)))
     except (TypeError, ValueError):
@@ -1229,6 +1229,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 p.pop(readycard.DRAFT_CARD, None)
                 readycard.keep_held_response(p, held)
                 if readycard.email_item(fresh) and not readycard.reply_only_if_held(fresh) and \
+                        readycard.held_response(held) is not None and \
                         readycard.card_response(fresh, saved["confirm"]) is None:
                     import logging
                     logging.getLogger(__name__).warning("[prepare] #%s an email card with no response to show", req.id)
@@ -1262,7 +1263,9 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                                            schoolwork.submission_files(held.get("args") or {}))}
             req.status = saved
             record(manager.store, req.id, "pending")
-            if p.get("more") and not p.get("family"):
+            if readycard.email_card_kind(req) and (len(holds_of(p)) > 1 or readycard.held_response(held) is None):
+                await _email_cards(manager, req, saved, holds_of(p))
+            elif p.get("more") and not p.get("family"):
                 await ask_family(manager, req, saved)
             else:
                 await manager.ask_confirmation(req, saved)
@@ -1332,10 +1335,9 @@ def _again_for_the_write(manager: Any, req: Any, saved: dict, p: dict) -> bool:
 
 
 async def _reply_with_work(manager: Any, req: Any, saved: dict, p: dict) -> str:
-    """Work done first for an email whose run held the work's write: the reply goes on the same card with its Send and
-    Draft (the owner, 2026-12-18: a card that held a site change had no Send and no Draft for its reply). When the run
-    held no reply, its call is built by code from the response kept on the request (readycard.draft_card_call, the
-    mailbox's own send or draft tool) and becomes the card's own write, the work's writes carried on it. A reply that
+    """Work done first for an email whose run held the work's write: the reply gets its Send and Draft too, on its own
+    card (_email_cards). When the run held no reply, its call is built by code from the response kept on the request
+    (readycard.draft_card_call, the mailbox's own send or draft tool). A reply that
     says he will look into what the card already does (replydraft.looks_into) is a failed check: the run once more,
     told why (DOING_WHY), then ONE direct draft. "again" when the run was started again; "" otherwise."""
     import logging
@@ -1372,13 +1374,13 @@ async def _reply_with_work(manager: Any, req: Any, saved: dict, p: dict) -> str:
     built = readycard.draft_card_call(req, resp, replydraft.mailbox_tools(source, p.get("item") or {}))
     replydraft.keep(p, resp)
     if built is None:
-        log.info("[prepare] #%s its reply cannot be a call from here: the card says why", req.id)
+        log.info("[prepare] #%s its reply cannot be a call from here: its own card says why", req.id)
         return ""
     ready = dict(work[0].get(readycard.READY) or {})
     ready.pop("changes", None)
     reply = {**built, readycard.READY: ready}
     p["held"], p["more"] = reply, work
-    log.info("[prepare] #%s the reply's call was built from its response; the work's writes go with it", req.id)
+    log.info("[prepare] #%s the reply's call was built from its response; the work has its own card", req.id)
     return ""
 
 
@@ -1400,9 +1402,6 @@ async def ask_family(manager: Any, req: Any, saved: dict) -> None:
     p = saved["prepare"]
     holds = holds_of(p)
     from . import readycard
-    if p.get(readycard.MARK) and readycard.email_item(req) and not readycard.schoolwork_of(req):
-        await _one_email_card(manager, req, saved, holds)
-        return
     members = [req]
     for n, hold in enumerate(holds[1:], start=2):
         child = manager.store.create_prepared_child(req.id, hold, n)
@@ -1439,39 +1438,78 @@ async def ask_family(manager: Any, req: Any, saved: dict) -> None:
         await manager.ask_confirmation(member, member.status)
 
 
-async def _one_email_card(manager: Any, req: Any, saved: dict, holds: list) -> None:
-    """Work done first for an email that took more than one write (the reply and the work the email asks for): ONE
-    card about the email carries them all (the owner, 2026-12-18: "what happened to the suggested writes? that's a
-    must have"). The reply is the card's own request; each other write is a request of its own, decided on its own,
-    whose button is on that card (readycard.CARRIES, readycard.card_writes) and which gets no card of its own."""
-    from . import readycard
+async def _email_cards(manager: Any, req: Any, saved: dict, holds: list) -> None:
+    """Work done first for an email: one card for each thing he approves (the owner, 2026-12-23: "why does the suggested
+    task for the actually doing the request have an email response, and why does the email response suggested task
+    have the actual work to be done"). The reply is the request's own card, with the whole reply; each other write is
+    a request of its own (readycard.WORK_CARD) whose card says only what it would do. A reply that no call from here
+    can carry (its mailbox allows none) still gets its card, saying so, beside the work's."""
+    from . import readycard, replydraft
     p = saved["prepare"]
-    first = next((i for i, h in enumerate(holds) if readycard.held_response(h) is not None), 0)
+    source_p = dict(p)
+    replies = [h for h in holds if readycard.held_response(h) is not None]
+    work = [h for h in holds if readycard.held_response(h) is None]
+    unsent = None
+    if not replies and not readycard.reply_only_if_held(req):
+        unsent = replydraft.stored(p) if replydraft.valid(replydraft.stored(p)) else None
+    # The request's own card: its reply, else its first piece of work.
+    first = (replies or ([] if unsent else work[:1]))[:1]
+    others = [h for h in holds if not any(h is f for f in first)]
+    for stale in ("held", "more", "family", readycard.CARRIES, readycard.WORK_CARD):
+        p.pop(stale, None)
     if first:
-        # The reply is the card's own write; the work's writes go with it.
-        holds = [holds[first]] + holds[:first] + holds[first + 1:]
-        p["held"], p["more"] = holds[0], holds[1:]
-        saved["confirm"] = confirm_for(holds[0], p.get("item") or {})
-        p.pop(readycard.DRAFT_CARD, None)
-        readycard.keep_held_response(p, holds[0])
-    carries = []
-    for n, hold in enumerate(holds[1:], start=2):
-        child = manager.store.create_prepared_child(req.id, hold, n)
-        if child is None:
-            continue
-        mp = dict((child.status or {}).get("prepare") or {})
-        mp[readycard.CARRIED_BY] = int(req.id)
-        status = {**(child.status or {}), "prepare": mp, "confirm": confirm_for(hold, mp.get("item") or {})}
-        manager.store.set_state(child.id, "pending", status=status)
-        record(manager.store, child.id, "pending")
-        carries.append({"id": int(child.id), "tool": str(hold.get("tool") or ""), "args": dict(hold.get("args") or {}),
-                        "kind": status["confirm"].get("kind") or "",
-                        readycard.READY: dict(hold.get(readycard.READY) or {})})
-    p[readycard.CARRIES] = carries
-    p["family"] = [int(req.id)] + [c["id"] for c in carries]
+        p["held"] = first[0]
+        saved["confirm"] = confirm_for(first[0], p.get("item") or {})
+        if isinstance(first[0].get(readycard.READY), dict):
+            p[readycard.READY] = first[0][readycard.READY]
+        if replies:
+            p.pop(readycard.DRAFT_CARD, None)
+            readycard.keep_held_response(p, first[0])
+        elif not readycard.reply_only_if_held(req):
+            p[readycard.WORK_CARD] = True
+    children = [c for c in (_work_child(manager, req, h, n, source_p) for n, h in enumerate(others, start=2))
+                if c is not None]
+    family = [int(req.id)] + [int(c.id) for c in children]
+    p.update(family=family, needs=[])
+    for child in children:
+        child.status["prepare"].update(family=family, needs=[])
     saved["prepare"] = p
     req.status = saved
-    await manager.ask_confirmation(req, saved)
+    if first:
+        await manager.ask_confirmation(req, saved)
+    else:
+        saved.pop("confirm", None)
+        manager.store.set_state(req.id, "running", status=saved)
+        await readycard.send_draft_card(manager, req, unsent, why="no call from here can carry its reply", checked=True,
+                                        ready=dict(p.get(readycard.READY) or {}))
+    for child in children:
+        await manager.ask_confirmation(child, child.status)
+
+
+def _work_child(manager: Any, req: Any, hold: dict, n: int, p: dict) -> Any:
+    """A write of an email's work as a request of its own, ready for its card; None when he already answered the same
+    write (the email's card was edited and prepared again)."""
+    from . import askcard, mailwork, readycard
+    for at in range(n, n + 30, 3):
+        child = manager.store.create_prepared_child(req.id, hold, at)
+        if child is None:
+            return None
+        was = (child.status or {}).get("confirm") or {}
+        if not was.get("tool") or child.state == "pending":
+            break
+        if askcard.held_hash(str(was["tool"]), was.get("args")) == askcard.held_hash(str(hold.get("tool") or ""),
+                                                                                      hold.get("args")):
+            return None
+    else:
+        return None
+    mp = dict((child.status or {}).get("prepare") or {})
+    # What the email is and who sent it, as the request it was prepared with has them.
+    mp.update({k: p[k] for k in ("original", "email", "checked", mailwork.KEY) if k in p})
+    mp.update({"held": hold, readycard.WORK_CARD: True, readycard.ASKED: str(p.get("action") or "")})
+    if isinstance(hold.get(readycard.READY), dict):
+        mp[readycard.READY] = hold[readycard.READY]
+    child.status = {**(child.status or {}), "prepare": mp, "confirm": confirm_for(hold, mp.get("item") or {})}
+    return child
 
 
 _CHAT_REPLY_TOOLS = ("telegram_send", "send_message")
