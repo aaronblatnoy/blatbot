@@ -200,6 +200,13 @@ def reads_never_ask(req: Any, name: str, manager: Any, from_owner: bool) -> bool
     return owner_own(req, manager, from_owner) or role_covers(req, name, manager)
 
 
+def public_call(req: Any, name: str, args: Dict[str, Any]) -> bool:
+    """A public read is in everyone's scope (2026-12-24: "any public read automatically is permitted"). A run cut off
+    from the web because it reads an email someone else wrote stays cut off (gate/mailwork.py)."""
+    from . import mailwork, publicread
+    return publicread.is_public(name, args) and not mailwork.no_web(req)
+
+
 def _granted_during_run(req: Any, name: str, manager: Any) -> bool:
     """The tool belongs to a scope granted to this request while its run was going (an access ask granted in
     the run, a system he named, a read granted here). The run's own list of tools was fixed when it started, so
@@ -325,12 +332,12 @@ def role_refusal(req: Any, name: str, manager: Any, from_owner: bool) -> str:
     role_run = set(status.get("role_run") or [])
     if not role_run or from_owner or manager is None:
         return ""
-    from .scopes import DEFAULT_SCOPES, SCOPES
+    from .scopes import SCOPES, free_for_anyone
     # Every scope that carries this tool and that this request holds. If one of them is not
     # something the roles alone gave (the web, or an access the owner approved), that is enough.
     held = set(getattr(req, "scopes", None) or [])
     carriers = {n for n, spec in SCOPES.items() if name in (spec.get("tools") or [])} & held
-    if not carriers or any(n not in role_run or n in DEFAULT_SCOPES for n in carriers):
+    if not carriers or any(n not in role_run or n in free_for_anyone() for n in carriers):
         return ""
     handles = [str(h) for h in (status.get("role_handles") or [getattr(req, "sender", "")]) if h]
     try:
@@ -466,6 +473,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             return "deny", fault, ("ask" if name == outcomes.ASK_TOOL else "google_fault")
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
+    from . import publicread
+    if publicread.url_of(name, args) and others_request(req, manager, from_owner) \
+            and publicread.private_address(publicread.url_of(name, args)):
+        # Reading a page is anyone's; a page on the owner's own network is not (gate/publicread.py).
+        return "deny", publicread.PRIVATE_ADDRESS, "private_address"
     refusal = role_refusal(req, name, manager, from_owner)
     if refusal:
         return "deny", refusal, "role"
@@ -647,7 +659,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
     if name not in allowed_set and _granted_during_run(req, name, manager):
         # Granted to this request since the run started: decided below as any call in its scope.
         allowed_set = allowed_set | {name}
+    if name not in allowed_set and public_call(req, name, args):
+        return "allow", "", ""
     if name not in allowed_set:
+        if publicread.marked(req):
+            return "deny", f"{name} is not public information. Answer from public sources.", "scope"
         owner_read = owner_read_outside_scope(req, name, args, allowed_set, from_owner=from_owner, manager=manager,
                                               owner_handle=owner_handle, protected=protected)
         if owner_read is not None:
@@ -720,6 +736,8 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         return "allow", "", ""
     if name == outcomes.ASK_TOOL:
         status = req.status or {}
+        if publicread.marked(req):
+            return "deny", publicread.ASK_REFUSAL, "ask"
         if not outcomes.ask_enabled():
             return "deny", f"Asking {_OWNER_FIRST} is off. Finish with what you have and say plainly what is missing.", "ask"
         # Past ASK_LIMIT the ask is still made: it stays open as a card (manager.handle_ask) and nothing
@@ -795,6 +813,8 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                     "back on the surface they wrote from.", "requester")
         return "deny", "Do not message the requester; the gateway delivers your result. Put the answer in your final status and stop.", "requester"
     if name == "mcp__host__request_access":
+        if publicread.marked(req):
+            return "deny", publicread.ASK_REFUSAL, "access"
         if int((req.status or {}).get("access_ask_count") or 0) >= 2 and not owner_own(req, manager, from_owner):
             return "deny", "You have already asked twice; finish with what you have.", "access"
         choices = hosttools.access_choices(req, bool(from_owner) or hosttools.owner_asked_request(manager, req))

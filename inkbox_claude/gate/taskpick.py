@@ -393,6 +393,10 @@ def _owned_lines(key: str, default: List[str]) -> List[str]:
     return [str(x).replace("{ASSISTANT}", _ASSISTANT).replace("{SERVER_NAME}", _SERVER_NAME) for x in lines]
 
 
+# On the real judge (2026-12-24, 50 questions) private ones scored 0.21 at most and public ones 0.55 at least.
+PUBLIC_READ_MIN = 0.4
+
+
 class TaskPicker:
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None,
                  min_confidence: Optional[float] = None, timeout: float = 20.0):
@@ -1151,6 +1155,44 @@ class TaskPicker:
         logger.info("reply judgment: p(promises)=%.2f p(ack)=%.2f", p1, p2)
         return {"needs_owner": float((a.get("needs_owner") or {}).get("noul") or 0.0) >= 0.5,
                 "promises_action": p1 >= 0.5, "is_acknowledgement": p2 >= 0.5, "reason": "ok"}
+
+    async def judge_public_read(self, *, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Someone other than the owner wrote: could anyone answer it from public information alone, so that it is
+        looked up without him (gate/publicread.py)? One noul. {"public": bool|None, "p": float}; None when there was
+        no reading."""
+        if not self.api_key or not message:
+            return {"public": None, "p": 0.0, "reason": "disabled"}
+        state = {"message": message, "conversation": _history_text(history), "assistant": _ASSISTANT,
+                 "owner": _OWNER_FIRST}
+        body = {"state": state, "model": self.model, "questions": {"public": {"type": "noul", "instructions": {
+            "question": "Could a stranger with only the public internet and public records answer everything "
+                        "`message` asks for?",
+            "notes": [
+                "`assistant` is software whose source code, documentation and change history are published, and the "
+                "person is writing to it. A question about the software is public, however it is put: how it works, "
+                "what it can or cannot do (also what it has not mentioned), whether it can do a certain thing when "
+                "asked, how it decides, remembers or forgets, its version, what changed in it, how to set one up.",
+                "General facts, news, sports, prices, weather, companies and people's published work are public, even "
+                "when the message leaves out a detail that a search would settle.",
+                "What is not public: anything about `owner` that is not published (his schedule, whereabouts, "
+                "plans, mail, files, work, tastes, what he said, wants or decided), his opinion or permission, what "
+                "a particular person may do or has been given, what the assistant has stored or been told about "
+                "anyone, and where or how this copy of it is run.",
+                "Read `message` in `conversation`: a short follow-up takes its subject from there."]},
+            "criteria": {"true": "Everything it asks for could be found in public sources.",
+                         "false": "Some of it needs what is not public, or it asks for a change, a message to "
+                                  "someone, a booking or other work, or it asks for nothing."}}}}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                r = await client.post(TYPESAFE_URL, headers={"Authorization": f"Bearer {self.api_key}"}, json=body)
+                r.raise_for_status()
+                a = r.json()["answers"]
+            p = float(a["public"]["noul"])
+        except Exception as exc:  # noqa: BLE001 - no reading: the writer's own word decides
+            logger.warning("public read judgment via TypeSafe failed: %s", why_failed(exc))
+            return {"public": None, "p": 0.0, "reason": "error"}
+        logger.info("public read judgment: p(public)=%.2f", p)
+        return {"public": p >= PUBLIC_READ_MIN, "p": p, "reason": "ok"}
 
     async def judge_actionable(self, *, message: str, history: List[Dict[str, Any]],
                                task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

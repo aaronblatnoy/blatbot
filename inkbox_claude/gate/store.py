@@ -717,7 +717,11 @@ HELD_KEPT_KEYS = ("held_from",)
 # That a restart carried the request on, and when it was asked for (carryon.KEY): read when its answer goes out, after the
 # run's own status is in.
 CARRY_KEPT_KEYS = ("carried_on",)
-KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS + HELD_KEPT_KEYS + CARRY_KEPT_KEYS
+# A lookup answered from public sources alone stays marked as one: it never asks the owner, and it counts toward the
+# asker's hourly lookups after it ends (gate/publicread.py KEY).
+PUBLIC_KEPT_KEYS = ("public_read",)
+KEPT_KEYS = (CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS + HELD_KEPT_KEYS + CARRY_KEPT_KEYS
+             + PUBLIC_KEPT_KEYS)
 
 
 class TaskRequired(RuntimeError):
@@ -5599,6 +5603,23 @@ class Store:
         with self._lock:
             rows = self._db.execute("SELECT * FROM requests WHERE state='pending' ORDER BY id").fetchall()
         return [Request.from_row(r) for r in rows]
+
+    def public_reads_since(self, sender: str, since: float) -> int:
+        """How many requests of this person's were answered from public sources since then (gate/publicread.py)."""
+        with self._lock:
+            rows = self._db.execute("SELECT status_json FROM requests WHERE sender=? AND created_at>=?",
+                                    (sender, since)).fetchall()
+        return sum('"public_read": true' in (r["status_json"] or "") for r in rows)
+
+    def public_read_for(self, chat_id: str, inbound_id: Optional[int]) -> Optional[Request]:
+        """The lookup from public sources that this inbound message started, if it started one."""
+        if not inbound_id:
+            return None
+        with self._lock:
+            r = self._db.execute("SELECT * FROM requests WHERE chat_id=? AND inbound_id=? ORDER BY id DESC LIMIT 1",
+                                 (chat_id, inbound_id)).fetchone()
+        req = Request.from_row(r) if r else None
+        return req if req is not None and (req.status or {}).get("public_read") else None
 
     def pending_for_thread(self, chat_id: str, *, sender: Optional[str] = None) -> Optional[Request]:
         """The most recent not-yet-finished request on this thread -- or, when `sender`

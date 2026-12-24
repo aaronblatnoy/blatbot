@@ -49,6 +49,7 @@ class DecideState(TypedDict, total=False):
     # the reply writer's outputs (DeepSeek)
     reply: Optional[str]
     needs_owner: bool
+    public_read: Any
     owner_action: Optional[str]
     reply_verdict: Dict[str, Any]
     task_title: Optional[str]
@@ -221,6 +222,7 @@ async def write_reply(state: DecideState, config: RunnableConfig) -> Dict[str, A
     verdict = (await picker.judge_reply(reply=out.reply, message=state["message"])
                if out.reply and hasattr(picker, "judge_reply") else {})
     return {"needs_owner": out.needs_owner or bool(verdict.get("needs_owner")),
+            "public_read": out.public_read,
             "owner_action": out.owner_action, "reply_verdict": verdict, "reply": out.reply, "task_title": out.task_title, "task_summary": out.task_summary,
             "schedule": out.schedule, "schedule_command": out.schedule_command,
             "access_command": out.access_command}
@@ -352,7 +354,8 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
         # and the offer is not sent (the typing indicator shows the work).
         logger.info("[gate %s] reply offered to look it up; doing it instead", s.chat_id)
         state = await _act_instead(state, config)
-    out = RouterOutput(needs_owner=state.get("needs_owner", False), owner_action=state.get("owner_action"),
+    out = RouterOutput(needs_owner=state.get("needs_owner", False), public_read=state.get("public_read"),
+                       owner_action=state.get("owner_action"),
                        reply=state.get("reply"), task=state["task_choice"], task_title=state.get("task_title"),
                        task_summary=state.get("task_summary"), schedule=state.get("schedule"),
                        schedule_command=state.get("schedule_command"),

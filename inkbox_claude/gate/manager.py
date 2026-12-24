@@ -27,6 +27,7 @@ from .jevagent import JevAgent, enabled as jev_agent_enabled
 from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
 from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, NO_AUTOMATIC_SCOPES, OWNER_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
+from . import publicread
 from .scopes import DEFAULT_SCOPES, needs_asking
 from . import scopes as scopes_mod
 from .store import Person, Request, Store, TaskRequired, task_key, sha256
@@ -659,6 +660,51 @@ class GateSession:
             logger.exception("[gate %s] could not work out the sender's access; it waits", self.chat_id)
             return False
         return bool(access["allowed"]) and bool(access["inside"]) and access["runs"]
+
+    _public_asked: Optional[Tuple[str, bool]] = None      # the last message judged by public_ask, and its answer
+
+    async def public_ask(self, body: str, out: Any = None) -> bool:
+        """Whether someone else's message is a public read (gate/publicread.py): anyone could answer it from public
+        sources, so it is looked up and answered with nothing asked of the owner, whoever wrote it. The typed
+        judgment decides; without one, the writer's own word (`out`). Never for a question about permissions, and
+        never when the owner allows no lookups (GATE_PUBLIC_SCOPES). Judged once per turn."""
+        from . import ownerdeferral
+        if (self.is_approver() or not str(body or "").strip() or scopes_mod.implied_for_anyone()
+                or ownerdeferral.permissions_question(body)):
+            return False
+        if self._public_asked is not None and self._public_asked[0] == body:
+            return self._public_asked[1]
+        said = None
+        judge = getattr(self.m.task_picker, "judge_public_read", None)
+        if judge is not None:
+            try:
+                said = (await judge(message=body, history=self.m.store.history(self.record_id, limit=20)[:-1])
+                        or {}).get("public")
+            except Exception as exc:  # noqa: BLE001 - no reading
+                logger.warning("[gate %s] judging a public question failed (%s)", self.chat_id, type(exc).__name__)
+        if said is None:
+            return bool(getattr(out, "public_read", None))
+        self._public_asked = (body, bool(said))
+        return bool(said)
+
+    def _look_up_publicly(self, out: Any, task: Optional[Dict[str, Any]], body: str,
+                          prior: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Turn a public question into a request that runs now on the public set alone, whatever the writer said
+        about the owner. Returns its task."""
+        from .router import RouterRequest
+        free = set(scopes_mod.free_for_anyone())
+        out.needs_owner, out.reply, out.confirm_start = False, None, False
+        task = task or self.m.resolve_task(self, out, message=body)
+        asked = out.request
+        out.request = RouterRequest(
+            prompt=(asked.prompt if asked is not None else self.build_task_prompt(body, prior, task))
+            + publicread.note(),
+            scopes=[s for s in (asked.scopes if asked is not None else []) if s in free]
+            or [s for s in ("web",) if s in scopes_mod.SCOPES],
+            summary=asked.summary if asked is not None else wording.work_name(body))
+        self._judged_scopes = list(out.request.scopes)
+        logger.info("[gate %s] a public question; looked up without asking %s", self.chat_id, _OWNER_FIRST)
+        return task
 
     def _contact_notes(self) -> str:
         c = (self.reply_meta or {}).get("contact") or {}
@@ -2676,6 +2722,9 @@ class GateSession:
             return False
         from . import ownerdeferral
         if ownerdeferral.is_deferral(reply):
+            if await self.public_ask(body):
+                logger.info("[gate %s] plain talk deferred a public question; the usual flow looks it up", self.chat_id)
+                return False
             return await ownerdeferral.open_ask(self, body)
         await self.hold_answer_for_later_messages()
         sent = await self.send_to_sender(reply, role="answer")
@@ -2909,6 +2958,7 @@ class GateSession:
         judgment picked the sender's own running run, those steps hand it to that run with this same verdict)."""
         self._early_steer = None
         self._settles_waiting = None
+        self._public_asked = None       # judged with this turn's conversation, never an earlier one's
         if self.mode == "voice" or not str(body or "").strip() or (self.reply_meta or {}).get("reaction"):
             return False
         # A stop or a fixed check-in phrase keeps its own handling. A question is not left out here (the looser
@@ -2952,6 +3002,10 @@ class GateSession:
         if rel == "own_running":
             return False
         if rel == "own_waiting":
+            if await self.public_ask(body):
+                # Anyone could answer it: it never waits on an ask of theirs that does (gate/publicread.py).
+                logger.info("[gate %s] a public question; it does not wait with #%s", self.chat_id, target.id)
+                return False
             return await self.m.join_waiting_request(self, target, body)
         if rel == "others_running":
             return await self._steer_into_run(target, body, body, by_owner=True)
@@ -3351,6 +3405,8 @@ class GateSession:
                 out.needs_owner = False
                 if ownerdeferral.is_deferral(out.reply or ""):
                     out.reply = None
+            elif out.schedule is None and await self.public_ask(body, out):
+                task = self._look_up_publicly(out, task, body, prior)
             else:
                 # His to decide for a reason other than a tool (about him, private, his view, permissions), a plain
                 # reply he must make (no request), or nothing it needs is inside this person's access: it waits.
@@ -3499,7 +3555,7 @@ class GateSession:
         # The same ask as the one waiting (the steer judgment said so): it may still run on the sender's own roles,
         # and its answer then closes the waiting one (GateSessionManager.close_waiting_it_answered).
         same_ask = waiting_here is not None and waiting_here.id == self._settles_waiting
-        if waiting_here is not None and not same_ask:
+        if waiting_here is not None and not same_ask and not await self.public_ask(body, out):
             self.m.store.add_message(self.record_id, "system", f"A request is already awaiting {_OWNER_FIRST}; new request not created.")
             if out.reply:
                 return await self.send_to_sender(out.reply, role="ack")
@@ -3515,6 +3571,10 @@ class GateSession:
             # for", and every run's stored files) never asks the owner, in a group or anywhere else. Beyond it,
             # their own roles' scopes; a request nothing of which is inside that waits for his yes.
             access = self.own_access(out.request.scopes or [])
+            if not access["runs"] and await self.public_ask(body, out):
+                # The judgment named more than a public question needs: it runs on the public set alone.
+                task = self._look_up_publicly(out, task, body, prior)
+                access = self.own_access(out.request.scopes)
             t, allowed, free = access["trust"], access["allowed"], access["free"]
             usable = usable_access(allowed, free)
             trusted = access["runs"]
@@ -3537,6 +3597,11 @@ class GateSession:
                             self.chat_id, t.get("person") or self._sender(), sorted(out.request.scopes))
             else:
                 outside_roles = sorted({s for s in access["needed"] if s not in usable})
+        # A public question's run never asks the owner anything, also when their roles give it more to read with.
+        public = trusted and await self.public_ask(body, out)
+        if public and publicread.over_limit(self.m.store, self._sender()):
+            logger.info("[gate %s] over the hourly public lookups; told to try later", self.chat_id)
+            return await self.send_to_sender(publicread.LIMIT_LINE, role="answer")
         if same_ask and not trusted:
             # It would wait for him too: one card for the one ask is enough.
             self.m.store.add_message(self.record_id, "system", f"A request is already awaiting {_OWNER_FIRST}; new request not created.")
@@ -3568,7 +3633,8 @@ class GateSession:
             # every tool call re-reads the roles (permhook.role_refusal), not only this routing.
             try:
                 self.m.store.set_state(req.id, "approved", status={
-                    **(req.status or {}), "role_run": sorted(out.request.scopes or []),
+                    **(req.status or {}), **({publicread.KEY: True} if public else {}),
+                    "role_run": sorted(out.request.scopes or []),
                     "role_handles": self.handles()})
                 req = self.m.store.get_request(req.id) or req
             except Exception:
@@ -3728,6 +3794,14 @@ class GateSession:
             # Final delivery guard also covers legacy writers and a run's own final prose.
             # Structured router/run deferrals take their dedicated paths before this.
             origin = self.m.store.get_request(int((extra_meta or {}).get("_request_id") or 0))
+            looked_up = origin if publicread.marked(origin) else self.m.store.public_read_for(
+                self.chat_id, self.inbound_id) if origin is None else None
+            if looked_up is not None:
+                # A public lookup answered this message: they get what it found, never a promise to ask him.
+                found = self._finished_progress_reply(looked_up) if looked_up.state == "done" else ""
+                return await self.send_to_sender(
+                    found if found and not ownerdeferral.is_deferral(found) else publicread.NOT_FOUND, role,
+                    extra_meta=extra_meta)
             body = getattr(origin, "original_message", "") or next(
                 (r["text"] for r in reversed(self.m.store.history(self.record_id, limit=20))
                  if r.get("kind") == "inbound"), text)
@@ -7109,6 +7183,11 @@ class GateSessionManager:
         short status in the reply style, then, when a decision is needed, one question with up to four
         buttons (the ask tool's options). The group or person who asked gets nothing from this."""
         from . import blob, buildreq
+        if publicread.marked(self.store.get_request(req.id) or req):
+            # A public lookup never becomes a question to him: the asker hears it did not finish.
+            logger.info("[gate] #%s a public lookup ended with no answer; the asker is told", req.id)
+            await self.get(req.chat_id).send_to_sender(publicread.NOT_FINISHED, role="answer")
+            return
         who = self._ask_who(req) or "Someone"
         first = who.split()[0]
         text = ownertext.strip_ids(str(closing or "")).strip()
@@ -7233,7 +7312,8 @@ class GateSessionManager:
                 self.store.set_state(req.id, "running", status=saved)
                 return ("Not available: " + ", ".join(LABELS.get(s, s) for s in barred) + f" is {_OWNER_FIRST}'s own and only "
                         "for his own requests. Continue with what you have; do not ask for it again.")
-        covered = [s for s in wanted if s in DEFAULT_SCOPES or not (in_group and knowledge.is_vault_scope(s)) and (
+        free = scopes_mod.free_for_anyone()
+        covered = [s for s in wanted if s in DEFAULT_SCOPES or s in free or not (in_group and knowledge.is_vault_scope(s)) and (
                    s in role_scopes or owner_asked or (_owner_request(self, req) and s not in EXPLICIT_ONLY_SCOPES))]
         uncovered = [s for s in wanted if s not in covered]
         if uncovered and owner_asked:

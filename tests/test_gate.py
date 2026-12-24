@@ -2596,7 +2596,8 @@ def test_a_member_runs_with_everything_their_role_allows(tmp_path):
                                  request=RouterRequest(prompt="book", scopes=["calendar"], summary="book"))
     asyncio.run(m.get("c1").handle_inbound("book tuesday", "email", stranger_meta()))
     r = m.store.get_request(1)
-    assert set(r.scopes) == {"calendar", "contacts"}
+    from inkbox_claude.gate import scopes as sc
+    assert set(r.scopes) == {"calendar", "contacts"} | (set(sc.public_scopes()) - set(sc.DEFAULT_SCOPES))
     assert r.state in ("approved", "running", "done")
 
 

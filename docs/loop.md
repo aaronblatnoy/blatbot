@@ -340,6 +340,7 @@ it is not a claim that a background maintenance task is a user-message decision.
 | `inkbox_claude/gate/taskpick.py::TaskPicker.judge_group_reply` | `<definition>` | 1 | Outside / review |
 | `inkbox_claude/gate/taskpick.py::TaskPicker.judge_ledger_tree` | `<definition>` | 1 | Outside / review |
 | `inkbox_claude/gate/taskpick.py::TaskPicker.judge_proof_feedback` | `<definition>` | 1 | Outside / review |
+| `inkbox_claude/gate/taskpick.py::TaskPicker.judge_public_read` | `<definition>` | 1 | Outside / review |
 | `inkbox_claude/gate/taskpick.py::TaskPicker.judge_reply` | `<definition>` | 1 | Outside / review |
 | `inkbox_claude/gate/taskpick.py::TaskPicker.judge_scopes` | `<definition>` | 1 | Outside / review |
 | `inkbox_claude/gate/taskpick.py::TaskPicker.judge_scopes_tree` | `<definition>` | 1 | Outside / review |

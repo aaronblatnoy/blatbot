@@ -210,6 +210,16 @@ SCOPE_TREE_LEAVES: Dict[str, Dict[str, object]] = {
     k: {leaf: (str(l.get("question") or leaf), list(l.get("grants") or [])) for leaf, l in (v.get("leaves") or {}).items()}
     for k, v in (_REGISTRY.get("systems") or {}).items()  # type: ignore[union-attr]
 }
+# The public-data tools this instance has a connection for: one read scope of the public web system, which anyone may use
+# (gate/publicread.py). Made here from the tools the registry's own scopes already carry.
+from . import publicread as _publicread  # noqa: E402
+if "public_web" in SCOPE_TREE_SYSTEMS and _publicread.SCOPE not in SCOPES and _publicread.record_tools(SCOPES):
+    SCOPES[_publicread.SCOPE] = {"description": _publicread.SCOPE_DESCRIPTION, "read": True, "server": None,
+                                 "tools": _publicread.record_tools(SCOPES), "include": [], "exclude": []}
+    READ_SCOPES.append(_publicread.SCOPE)
+    LABELS[_publicread.SCOPE] = ASK[_publicread.SCOPE] = _publicread.SCOPE_LABEL
+    SYNONYMS[_publicread.SCOPE] = ["public records", "public filings"]
+    SCOPE_TREE_LEAVES["public_web"][_publicread.SCOPE] = (_publicread.LEAF_QUESTION, [_publicread.SCOPE])
 
 
 # ---------------------------------------------------------------------------
@@ -674,7 +684,7 @@ def _public_setting() -> List[str]:
 
 def public_scopes() -> List[str]:
     """The public set: the scopes GATE_PUBLIC_SCOPES names (registry scopes only), else the public web system's
-    read scopes."""
+    read scopes and the public-data tools this instance has (publicread.SCOPE)."""
     named = _public_setting()
     if any(n.lower() == "none" for n in named):
         return []
