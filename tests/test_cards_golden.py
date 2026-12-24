@@ -198,7 +198,7 @@ def test_golden_email_ready_card(monkeypatch):
     req, confirm = ready_request()
     rest, markup, _full, _ = readycard.render(req, 52, "telegram")
     assert shown(rest) == EMAIL_READY
-    assert labels(markup) == [["Send", "Draft", "Edit", "Skip"]]
+    assert labels(markup) == [["Send", "Draft"], ["Edit", "Skip"]]
     # The original and the draft are on the card: never sent again as text files (2026-12-18).
     assert readycard.attachments(req, confirm) == []
     assert cardspec.validate("email ready", rest, markup, []) == []
@@ -310,7 +310,7 @@ def test_golden_meeting_note_task_card():
     assert shown(rest) == MEETING
     assert sg.card_files(offer) == []          # the card's quote shows the note whole (2026-12-18)
     # Its writes are save and send: only the soft one is offered before the list exists.
-    assert labels(markup) == [["Save", "Edit", "Skip", "More"]]
+    assert labels(markup) == [["Save", "Edit"], ["Skip", "More"]]
 
 
 def assignment_request(tmp_path):
@@ -434,8 +434,8 @@ def test_an_offer_only_ever_offers_soft_writes(writes, draft_pr, want):
 
 def test_an_offer_with_two_soft_writes_has_a_button_for_each_naming_its_write():
     rows = askcard.suggestion_buttons(9, can_run=True, more=False, actions=["draft", "save"])
-    assert rows == [[{"text": "Draft", "callback_data": "ask:9:yes"}, {"text": "Save", "callback_data": "ask:9:w_save"},
-                     {"text": "Edit", "callback_data": "ask:9:edit"}, {"text": "Skip", "callback_data": "ask:9:no"}]]
+    assert rows == [[{"text": "Draft", "callback_data": "ask:9:yes"}, {"text": "Save", "callback_data": "ask:9:w_save"}],
+                    [{"text": "Edit", "callback_data": "ask:9:edit"}, {"text": "Skip", "callback_data": "ask:9:no"}]]
     assert askcard.parse_data("ask:9:w_save") == (9, "w_save")
 
 

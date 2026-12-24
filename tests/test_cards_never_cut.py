@@ -7,7 +7,7 @@ and only when that makes it much shorter.
 * SECONDARY words, everything that explains the action (someone's words on the trigger line, an
   agent's brief past its task line, a long description), are whole at rest when short; when long, a
   model-written summary of all of it at rest (kept on the ask by a hash of its text, used only when much
-  shorter), or with no usable summary not at rest at all (the trigger line is who and when). The whole
+  shorter), or with no usable summary whole (someone's long words: the trigger line is who and when). The whole
   is always behind More; what the opened card cannot hold is sent under the card on the first More
   tap, once.
 * Nothing twice: words the card already shows whole get no summary or quote of them again.
@@ -144,15 +144,15 @@ def test_no_card_at_rest_or_opened_shows_a_cut_piece(manager, n):
     no_cut_parts(rest, more, im, *follow, *later)
     assert size(rest) <= askcard.CARD_ROOM and size(more) <= askcard.CARD_ROOM
     # Their long words (no model, so no summary) are not at rest: who and when only.
-    assert trigger_line(rest).startswith('↩ Rowan Ellis · ') and 'Two ideas' not in telegram.visible(rest)
+    assert trigger_line(rest).startswith('↩ Rowan Ellis · ') and 'Two ideas' not in trigger_line(rest)
     assert words(LONG_ASK) in words(im)
     if source and primary:
         # The message he approves: whole at rest, with what one card cannot hold sent with the card.
         shown = block_with(rest, source.split()[0]) if follow else telegram.visible(rest)
         assert words(source) in words(shown + ' ' + ' '.join(follow))
     elif source:
-        # A long explaining part: not at rest; whole opened (with what More sends) and on iMessage.
-        assert words(source)[:60] not in words(rest)
+        # A long explaining part with no summary: whole at rest (a card is never only its header), opened and on iMessage.
+        assert words(source) in words(telegram.visible(rest) + ' ' + ' '.join(follow))
         assert words(source) in words(telegram.visible(more) + ' ' + ' '.join(later)) and words(source) in words(im)
     assert labels[-1] == 'More'
 
@@ -327,13 +327,14 @@ def test_without_a_usable_summary_long_words_are_behind_more(manager, monkeypatc
         assert len(calls) == 2 and 'figures' in calls[1]              # told what was wrong, once
 
 
-def test_without_a_summary_a_three_paragraph_brief_is_behind_more(manager):
+def test_without_a_summary_a_three_paragraph_brief_is_whole_on_the_card(manager):
     req = chat_req(manager, '-2006:brief')
     rest, more, follow, later, im, labels = faces(manager, req, card(manager, req, AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}))
     shown = telegram.visible(rest)
     assert shown.split('\n')[0] == 'Build acme/tracker — Add a CSV export of the task list to the tracker.'
-    assert 'board page' not in shown and 'Definition of done' not in shown      # nothing past the headline
-    assert labels[-1] == 'More' and words(BRIEF) in words(more) and words(BRIEF) in words(im)
+    assert words(BRIEF) in words(shown)                    # never only the headline
+    # All of it is on the card, so there is nothing for More to open.
+    assert labels[-1] == 'Skip' and words(BRIEF) in words(im)
 
 
 # ---------------------------------------------------------------------------------------------

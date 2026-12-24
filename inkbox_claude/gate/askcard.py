@@ -100,9 +100,9 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|draft|o[0-3]|w_[a-z_]{2,12})$")
-# At most this many buttons side by side, so a card's buttons stay readable on a phone (a card with
-# a Draft button: the rest goes on a second row, in the same order).
-ROW_MAX = 4
+# At most this many buttons side by side (telegram.fit_rows, which also keeps every label whole on a phone: the rest
+# goes on the next row, in the same order).
+ROW_MAX = 3
 # A card whose own words say its call does nothing for the task (a placeholder, a no-op).
 _POINTLESS_RE = re.compile(r"\b(placeholder|no-op|does nothing|do(?:es)? not (?:help|serve|advance|move|check|"
                            r"answer|contribute)|nothing toward|unrelated to (?:the|your) (?:task|ask|request))\b", re.I)
@@ -372,7 +372,7 @@ def first_sentence(text: Any) -> str:
     """The first whole sentence of a text's first line, on one line; never a piece of one."""
     line = next((ln for ln in str(text or "").splitlines() if ln.strip()), "")
     flat = " ".join(line.split())
-    return _SENTENCE_END_RE.split(flat, maxsplit=1)[0] if flat else ""
+    return ownertext.split_outside_quotes(_SENTENCE_END_RE, flat, 1)[0] if flat else ""
 
 
 def whole_sentences(text: Any, limit: int) -> str:
@@ -445,7 +445,8 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         if args.get("deploy"):
             fields.append("then deploy")
         fields += merge_lines(req)
-        return {"kind": "merge", "who": who, "fields": fields, "content": url}
+        return {"kind": "merge", "who": who, "fields": fields, "content": url,
+                "words": merge_words(req, summary, url, bool(args.get("deploy")))}
     if tool == "mcp__host__start_agent":
         brief = str(args.get("brief") or "").strip()
         from . import wording
@@ -1241,6 +1242,11 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
         return out(_source_line(prepare.item_who(item, source), source.replace("_", " ").title() if source else "",
                                 short_when(item.get("when")), icon=icon),
                    prepare.item_words(item, source))
+    step = goal_step(req)
+    if step:
+        # A goal's step: its stored message is the run's own prompt, never his words.
+        return out(_source_line("Goal", short_when(getattr(req, "created_at", 0) or 0), icon="🎯"),
+                   " · ".join(x for x in (step["title"], step["step"]) if x))
     schedule_id = getattr(req, "schedule_id", None) if req is not None else None
     if schedule_id and manager is not None:
         try:
@@ -1314,13 +1320,14 @@ def _action(d: Dict[str, Any], content: str, fields: List[str], *, opened: bool,
             return _whole(brief), True
         if summary:
             return summary, False
-        if len(brief) > ACTION_SHORT:
-            return "", False          # long, no usable summary: behind More, never dumped at rest
         if lead:
             m = re.match(r"\s*" + r"\s+".join(map(re.escape, lead.split())), brief)
             if m:
                 brief = brief[m.end():].strip()
-        return brief, False
+        return _whole(brief) if len(brief) > ACTION_SHORT else brief, False
+    if kind == "merge":
+        # What it changes, what merging does and where to read it, whole at rest and opened alike.
+        return str(d.get("words") or ""), False
     if kind == HELD_CALL:
         # A held call no layout knows: the list code built from its own arguments (gate/heldcall.py), whole at rest
         # and opened alike, never a model's summary.
@@ -1350,8 +1357,9 @@ def _action(d: Dict[str, Any], content: str, fields: List[str], *, opened: bool,
         return _whole(email_body(content)), False
     words = action_words(d, content, fields)
     if not opened and len(words) > ACTION_SHORT:
-        # Long words that explain the action: their summary at rest, or nothing (behind More).
-        return summary, False
+        # Long words that explain the action: their summary at rest, else all of them (a card is never left with
+        # nothing but its header: 2026-12-23, a merge card that said only "Merge <repository>").
+        return summary or _whole(words), False
     return (_whole(words) if len(words) > ACTION_SHORT else words), False
 
 
@@ -1705,7 +1713,7 @@ def _summary_wants(d: Dict[str, Any], content: str, fields: List[str], trig: Dic
                    who: str) -> List[Tuple[str, str, str, Any]]:
     """(slot, the whole text, the instruction, the check) for each long part of this card."""
     wants: List[Tuple[str, str, str, Any]] = []
-    if d.get("kind") not in _MESSAGE_KINDS and d.get("kind") != HELD_CALL:
+    if d.get("kind") not in _MESSAGE_KINDS and d.get("kind") not in (HELD_CALL, "merge"):
         words = action_words(d, content, fields)
         if len(words) > ACTION_SHORT:
             what = (f"the brief the owner's assistant would give a coding agent working on {who}"
@@ -1940,6 +1948,9 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         whole = heldcall.whole_text(tool, args, req)
         if whole:
             full += "\n\n" + _q(whole, expandable=True)
+    account = goal_account(req, manager)
+    if account:
+        full += "\n\n" + account
     if extra_why:
         # The sibling cards of a several-write job: opened only, under the trigger.
         full += "\n\n" + _unmark(ownertext.one_line(ownertext.scrub(extra_why)))
@@ -2002,13 +2013,19 @@ def card_parts(card: str) -> Tuple[str, str]:
     return "", ""
 
 
+def _links_said(text: str) -> str:
+    """A card's links on a channel that shows none: the words, then the address."""
+    from .. import telegram
+    return telegram._LINK_RE.sub(lambda m: f"{m.group(2)} ({m.group(1).strip()})", str(text or ""))
+
+
 def plain_card(text: str) -> str:
     """A card in this layout as plain text, in the same order (iMessage, the console): the header,
     the action's exact words as they are, then the trigger's source line and their words, every
     part whole (iMessage has no More: the card is whole there). A quoted block in the trigger part
     keeps "> " in front of each of its lines."""
     from .. import telegram
-    raw = str(text or "")
+    raw = _links_said(text)
     head, sep, trig = raw.partition(ownertext.TRIGGER)
 
     def plain(part: str, quoted: bool = False) -> str:
@@ -2273,7 +2290,8 @@ def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = N
                           "people": cleantext.clean_text(d.get("people") or ""), "answer": d.get("answer") or "Answer",
                           "person": cleantext.clean_text(d.get("person") or ""), "edited": mark}
         if kind == "merge":
-            return kind, {"repo": who, "change": joined + [concrete], "edited": mark}
+            # What it changes is the card's own first line (merge_words): never said twice.
+            return kind, {"repo": who, "change": [], "edited": mark}
         if kind == "agent":
             target = cleantext.clean_text(str(args.get("repo") or args.get("target") or "").strip())
             from . import agentmodel
@@ -2458,6 +2476,7 @@ def offer_actions(offer: Dict[str, Any]) -> List[str]:
 def suggestion_buttons(rid: int, *, can_run: bool, more: bool = True, actions: Optional[List[str]] = None) -> list:
     """A suggestion's one button row, always in this order: its actions (the soft writes a tap performs: Draft,
     Save; gate/writekinds.py), Edit, Skip, More. No action when it needs his words."""
+    from .. import telegram
     from . import cardtemplates, writekinds
     kinds = list(actions) if actions is not None else (["draft"] if can_run else [])
     row = writekinds.action_buttons(rid, kinds) if can_run else []
@@ -2465,7 +2484,7 @@ def suggestion_buttons(rid: int, *, can_run: bool, more: bool = True, actions: O
     row.append({"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"})
     if more:
         row.append({"text": cardtemplates.MORE, "callback_data": f"ask:{int(rid)}:more"})
-    return [row[i:i + ROW_MAX] for i in range(0, len(row), ROW_MAX)]
+    return telegram.fit_rows([row])
 
 
 def card_problems(shown: str, markup: Any = None) -> List[str]:
@@ -2913,9 +2932,8 @@ def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = Tr
             row.append({"text": ALWAYS, "callback_data": f"ask:{int(rid)}:always"})
     if more:
         row.append({"text": more, "callback_data": f"ask:{int(rid)}:{'less' if more == HIDE else 'more'}"})
-    if draft and decide:
-        return [row[i:i + ROW_MAX] for i in range(0, len(row), ROW_MAX)]
-    return [row] if row else []
+    from .. import telegram
+    return telegram.fit_rows([row]) if row else []
 
 
 def offers_draft(req: Any) -> bool:
@@ -3194,6 +3212,63 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
     return shown, (markup or None), more, follow
 
 
+def merge_words(req: Any, summary: str, url: str, deploys: bool) -> str:
+    """The words of a merge card: what the pull request changes, what merging does, then its link, each under its
+    label. With no summary from the coding session, what it changes is the change that was asked for."""
+    from . import cardspec
+    code = (getattr(req, "status", None) or {}).get("code") or {} if req is not None else {}
+    said = " ".join(str(summary or "").split()) or first_sentence(code.get("change")) or \
+        " ".join(str(getattr(req, "summary", "") or "").split())
+    said = said[:1].upper() + said[1:]
+    if said and said[-1] not in ".!?":
+        said += "."
+    m = re.match(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", str(url or ""))
+    does = "Puts this on the main branch" + (", then deploys it." if deploys else ". Nothing is deployed by it.")
+    rows = [("What it changes", said), ("What merging does", does)]
+    if m:
+        rows.append(("Pull request", cardspec.link(str(url), f"Number {m.group(2)} on {m.group(1)}")))
+    return "\n\n".join([_b(f"{k}:") + " " + v for k, v in rows if v] + merge_lines(req))
+
+
+def goal_step(req: Any) -> Dict[str, Any]:
+    """The goal step a request carries out: {"goal": its id, "title", "step"}; {} for any other request. Its stored
+    message is the run's own prompt, so what started it is said from the goal, never from that text."""
+    from . import goalwork
+    if req is None or not goalwork.from_goal(req):
+        return {}
+    status = getattr(req, "status", None) or {}
+    event = status.get("goal_event") or {}
+    if not event and not ownertext.is_internal(getattr(req, "original_message", "")):
+        return {}
+    title = re.sub(r"^Goal:\s*", "", " ".join(str(getattr(req, "sender_name", "") or "").split()))
+    step = " ".join(str((event.get("activity") or {}).get("text") or getattr(req, "summary", "") or "").split())
+    return {"goal": goalwork.goal_of(req), "title": title, "step": "" if step.startswith("Goal:") else step}
+
+
+def goal_account(req: Any, manager: Any = None) -> str:
+    """Behind More on a card a goal led to: why (his goal and what it is for), then what the step's run did, in its
+    own sentences, with the time it said so; never its prompt or its closing JSON."""
+    step = goal_step(req)
+    if not step:
+        return ""
+    from . import cleantext, goals, plainout
+    status = getattr(req, "status", None) or {}
+    outcome = ""
+    try:
+        outcome = str((goals.get(manager.store, int(step["goal"])) or {}).get("outcome") or "")
+    except Exception:  # noqa: BLE001 - the goal's name alone says why
+        logger.debug("[cards] no goal read for #%s", getattr(req, "id", 0), exc_info=True)
+    raw = str(status.get("final_status") or getattr(req, "raw_output", "") or "")
+    did = cleantext.clean_text(plainout.clean(raw), code=True) or plainout.said(raw)
+    did = re.sub(r"(?m)^\s*[-*]\s+", "• ", re.sub(r"\*\*([^*\n]+)\*\*", r"\1", did)).strip()
+    why = " ".join(x for x in (f"It is a step of your goal “{step['title']}”." if step["title"] else "",
+                               outcome.rstrip(".") + "." if outcome.strip() else "") if x)
+    at = short_when(status.get("finished_at")) if status.get("finished_at") else ""
+    parts = [_b("Why:") + " " + _verbatim(why) if why else "",
+             _b("What was done" + (f", as of {at}" if at else "") + ":") + "\n" + _whole(_verbatim(did)) if did else ""]
+    return "\n\n".join(p for p in parts if p)
+
+
 def merge_lines(req: Any) -> List[str]:
     """The plain lines a merge card carries about what stands in its way: that its branch conflicts with the default
     branch, and what proof is missing and why (proof.card_line). Each leads to its button (merge_buttons)."""
@@ -3242,7 +3317,9 @@ def merge_buttons(req: Any, rid: int, markup: list) -> list:
                 break
         else:
             out.insert(0, [button])
-    return out
+    from .. import telegram
+    # Laid out again over all of them, with the button added: every label whole on a phone.
+    return telegram.fit_rows([[b for row in out for b in row]])
 
 
 def _person_access(req: Any) -> bool:
@@ -3498,6 +3575,8 @@ def split_follow(shown: str, more: str = "", *, on_more: Optional[List[str]] = N
         if not parts:
             return False
         part = max(parts, key=lambda x: (len(x), "\n" in x))
+        if len(part) <= ACTION_SHORT:
+            return False            # nothing long to give way: the card goes on, in order (cardspec.continued)
         views = {m.group(1) for f in faces for m in pattern.finditer(f)
                  if m.group(1) and m.group(1) != part and (m.group(1) == _flat(part) or part.endswith(m.group(1)))}
         need = max(over(faces[i]) for i in sizing if any(wrap(x) in faces[i] for x in {part} | views))
@@ -3796,7 +3875,11 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         # Opened: the whole card, the trigger in full included. An older card whose trigger was an
         # internal prompt (a reply wrapper) keeps its callback but never shows that trigger.
         if full:
-            from . import cleantext
+            from . import cleantext, plainout
+            plain = plainout.for_owner(full, req)
+            if plain != full:
+                # A card kept from before its builder left machine text out: what went on under it was that text.
+                full, meta = plain, {**meta, "card_more_follow": []}
             head_part, sep, trig_part = full.partition(ownertext.TRIGGER)
             if sep and ("THE MESSAGE THIS REPLIES TO" in trig_part or ownertext.is_internal(telegram.visible(trig_part))):
                 full = head_part.rstrip()
@@ -4287,6 +4370,8 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     carried = cardspec.asks_of(markup, int(rid))
     if carried:
         meta["card_asks"] = carried
+    # A card that goes on over several messages has its buttons on the last one, the message edited here.
+    rest = (cardspec.continued(rest) + follow)[-1]
     await telegram.edit_message(m.group(1), m.group(2), rest, buttons=markup)
     meta = {k: v for k, v in meta.items() if k not in ("card_more", "card_more_follow")}
     meta["telegram_buttons"] = markup

@@ -4570,9 +4570,15 @@ class GateSessionManager:
         if self._is_owner_target(target, meta):
             # No internal id ever reaches the owner, in any message, card or answer (ownertext.strip_ids).
             text = ownertext.strip_ids(text)
+            # Nor any prompt, JSON or tool name (gate/plainout.py): only text written for him.
+            from . import plainout
+            asked = self.store.get_request(int(meta["ask_request_id"])) if meta.get("ask_request_id") else None
+            text = plainout.for_owner(text, asked, piece=bool(meta.get("card_piece")))
+            if not text.strip() and meta.get("card_piece"):
+                return {"suppressed": True}
             fb = meta.get("_fallback")
             if isinstance(fb, dict) and fb.get("text"):
-                meta["_fallback"] = {**fb, "text": ownertext.strip_ids(fb["text"])}
+                meta["_fallback"] = {**fb, "text": plainout.for_owner(ownertext.strip_ids(fb["text"]), asked)}
         owner_reply = not exact and bool(meta.get("_owner_reply")) and not meta.get("_reply_shaped")
         if not exact and self._is_owner_target(target, meta) and not meta.get("ask_request_id"):
             # The owner, 2026-11-18: no decorative symbols in anything Blatbot sends him.
@@ -4671,6 +4677,7 @@ class GateSessionManager:
             # him passes here, so no path can send one that suggests a reply without its draft and its original.
             from . import cardspec
             refused = cardspec.reply_gate(self, text, mode, meta)
+            meta.pop("_card_text", None)
             if refused:
                 from . import replynotice
                 req = self.store.get_request(int(meta["ask_request_id"]))
@@ -5436,7 +5443,10 @@ class GateSessionManager:
                 extra["telegram_buttons"] = markup
                 extra["card_for"] = f"#{int(ask)}"
                 if full:
+                    # Opened, it goes on in order too: what one message cannot hold comes under it on More.
+                    full, *rest_of_it = cardspec.continued(full)
                     extra["card_more"] = full
+                    later = rest_of_it + later
                 if later and full:
                     extra["card_more_follow"] = later
                 if req is not None:
@@ -5469,10 +5479,17 @@ class GateSessionManager:
                 fb_meta = {**im_meta, **{k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}}
                 meta["_fallback"] = {"target": im_target, "mode": "imessage", "text": plain_text,
                                      "meta": fb_meta}
-            sent = await self.send(target, text, "telegram", meta, kind=kind, hold_exempt=True)
-            if follow and not (isinstance(sent, dict) and sent.get("suppressed")):
-                # An email or message too long for one card goes on whole, word for word, right under it.
-                await card_follow(chats, follow, silent=bool(meta.get("telegram_silent")))
+            if ask:
+                from . import cardspec
+                parts = cardspec.continued(text) + follow
+                if len(parts) > 1:
+                    # A card too long for one message goes on whole, word for word, over several, and its buttons
+                    # are on the last one: he has read all of it when he reaches them.
+                    await card_follow(chats, parts[:-1], silent=bool(meta.get("telegram_silent")),
+                                      reply_to=str(meta.pop("telegram_reply_to", "") or ""))
+                    meta["_card_text"], text = "\n\n".join(parts), parts[-1]
+                    meta["_prepared_exact"] = True
+            await self.send(target, text, "telegram", meta, kind=kind, hold_exempt=True)
             return
         if "imessage" not in chats:
             logger.warning("[gate] no chat with the owner to send to; dropped a %s", kind)
@@ -6112,14 +6129,14 @@ class GateSessionManager:
 
     def ask_label(self, req: Request) -> str:
         """An ask named inside a sentence, never by number: Dana Whitfield's “any follow
-        ups…”, or your “Can you give me links…”."""
+        ups on the lease”, or your “Can you give me the links”: their first sentence, whole."""
         held = (req.status or {}).get("held_message") or {}
         if held:
             return f"the message to {held.get('label') or 'someone'}"
         # Whose ask and their words: a four-word work name ("Dropped Check ur shared.") says neither.
         who = self._ask_who(req)
         whose = "your" if who == "You" else f"{who}'s"
-        words = ownertext.one_line(self._ask_words(req), 60)
+        words = (ownertext.sentences(self._ask_words(req)) or [""])[0].rstrip(".,;:").translate({0x201c: "‘", 0x201d: "’"})
         return f"{whose} “{words}”" if words else f"{whose} ask"
 
     def format_request(self, req: Request, revised: bool = False) -> str:

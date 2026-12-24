@@ -179,7 +179,8 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
 def buttons(rid: int, options: List[str], *, verb: str = "", more: str = "") -> list:
     """The card's buttons: one per option, then Edit and Skip, then More when part of it is folded. A held call
     no option names (an agent start, a submission) keeps its own verb as its one approval."""
-    from . import askcard, cardtemplates
+    from .. import telegram
+    from . import cardtemplates
     row = [{"text": LABELS[o], "callback_data": f"ask:{int(rid)}:{CHOICE[o]}"} for o in options]
     if not options and verb:
         row.append({"text": verb, "callback_data": f"ask:{int(rid)}:yes"})
@@ -187,7 +188,7 @@ def buttons(rid: int, options: List[str], *, verb: str = "", more: str = "") -> 
     row.append({"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"})
     if more:
         row.append({"text": more, "callback_data": f"ask:{int(rid)}:{'less' if more == cardtemplates.HIDE else 'more'}"})
-    return [row[i:i + askcard.ROW_MAX] for i in range(0, len(row), askcard.ROW_MAX)]
+    return telegram.fit_rows([row])
 
 
 def perform_option(req: Any) -> str:

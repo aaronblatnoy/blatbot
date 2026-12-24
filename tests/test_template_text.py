@@ -131,7 +131,7 @@ def test_card_verbs(tool, verb):
     _, rows = askcard.deliverable('Work', 4, 'telegram', req=req, edit=True, always=True)
     # An email is never always allowed: each one goes only on his press of Send (gate/sendpress.py).
     always = [] if tool == 'send_email' else ['Always allow']
-    assert [b['text'] for b in rows[0]] == [verb, 'Edit', 'Skip'] + always
+    assert [b['text'] for row in rows for b in row] == [verb, 'Edit', 'Skip'] + always
     assert rows[0][0]['callback_data'] == 'ask:4:yes'
 
 

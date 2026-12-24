@@ -550,7 +550,7 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     if kind not in ("email settled", "email result", "email own result"):
         row.append({"text": EDIT, "callback_data": f"ask:{rid}:edit"})
         row.append({"text": SKIP, "callback_data": f"ask:{rid}:no"})
-    buttons = [row[i:i + askcard.ROW_MAX] for i in range(0, len(row), askcard.ROW_MAX)] if row else None
+    buttons = _tg().fit_rows([row]) if row else None
     return text, buttons
 
 
@@ -853,7 +853,7 @@ def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         row.append({"text": cardtemplates.MORE, "callback_data": f"ask:{rid}:more"})
     else:
         full = ""
-    return text, [row[i:i + askcard.ROW_MAX] for i in range(0, len(row), askcard.ROW_MAX)], full
+    return text, _tg().fit_rows([row]), full
 
 
 def task_header(data: Dict[str, Any], req: Any = None) -> str:
@@ -1167,7 +1167,7 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     if cardids.find(vis):
         out.append("an identifier")
     if _size(raw) > _tg().CARD_FIT:
-        out.append("more than one message long")
+        out.append(TOO_LONG)
     if reply is not None:
         out.extend(reply_problems(kind, raw, reply))
     labels = _labels(buttons)
@@ -1981,6 +1981,48 @@ def _carried_out(req: Any) -> bool:
         return False
 
 
+TOO_LONG = "more than one message long"
+
+
+def continued(text: str, room: int = 0) -> List[str]:
+    """A card as the messages it takes, in order: one, else cut between blocks, else between lines, else between
+    sentences, every word in one of them. Its buttons go on the last (manager.send_to_approver). Never shortened."""
+    from . import askcard, ownertext, plainout
+    room = room or askcard.CARD_ROOM
+    if _size(text) <= room:
+        return [text]
+
+    # Each bit with what stood before it: a block, a line of a block too long for one message, a sentence of such a line.
+    bits: List[Tuple[str, str]] = []
+    for block in str(text).split("\n\n"):
+        lines = [block] if _size(block) <= room else block.split("\n")
+        for n, line in enumerate(lines):
+            whole = [line] if _size(line) <= room else [
+                x for s in ownertext.split_outside_quotes(ownertext._SENTENCE_END_RE, line)
+                for x in ([s] if _size(s) <= room else askcard._pieces(s, room))]
+            bits += [(" " if k else "\n" if n else "\n\n", x) for k, x in enumerate(whole)]
+    out: List[str] = []
+    for join, bit in bits:
+        if out and _size(out[-1] + join + bit) <= room:
+            out[-1] += join + bit
+        else:
+            out.append(bit)
+    # The last message, the one with the buttons, says something: the block before it comes along when it is a scrap.
+    while len(out) > 1 and _size(out[-1]) < 300 and "\n\n" in out[-2]:
+        out[-2], _, moved = out[-2].rpartition("\n\n")
+        if _size(moved + "\n\n" + out[-1]) > room:
+            out[-2] += "\n\n" + moved
+            break
+        out[-1] = moved + "\n\n" + out[-1]
+    return [x for x in (plainout._balanced(p).strip("\n") for p in out) if _visible(x).strip()]
+
+
+def _one_message(kind: str, where: str) -> bool:
+    """Whether a card must fit one message: only a card about an email on Telegram, whose builder puts the rest of a
+    long part under it. Any other card goes on in further messages (continued); no other channel has the limit."""
+    return where == "telegram" and is_email_kind(kind)
+
+
 def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optional[List[str]] = None, *,
             where: str = "telegram", kind: str = "") -> Tuple[str, Any, List[str]]:
     """THE check every card passes before it is sent: (the card to send, its buttons, its files). A card that keeps
@@ -2005,6 +2047,8 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     task = task_data(manager, req, kind, where) if is_task_kind(kind) and kind != OFFERS else None
     problems = validate(kind, text, marks, files, done=done, record=record, held=held, unconfirmed=unsure,
                         reply=reply, task=task)
+    if not _one_message(kind, where):
+        problems = [p for p in problems if p != TOO_LONG]
     if not problems:
         return text, buttons, kept_files
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
@@ -2015,6 +2059,8 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     if again is not None:
         second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done,
                           record=record, held=held, unconfirmed=unsure, reply=reply, task=task)
+        if not _one_message(kind, where):
+            second = [p for p in second if p != TOO_LONG]
         if not second:
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second
@@ -2323,7 +2369,8 @@ def reply_gate(manager: Any, text: str, mode: str, meta: Dict[str, Any]) -> List
     if reply is None:
         return []
     kind = kind_of(req)
-    problems = reply_problems(kind, text, reply)
+    # A card that takes several messages is checked whole: the one with its buttons is its last part.
+    problems = reply_problems(kind, str((meta or {}).get("_card_text") or text), reply)
     if problems:
         try:
             refuse(manager, req, problems, where=f"{mode} send")
