@@ -49,15 +49,15 @@ def _open_messages(manager: Any, rid: int) -> List[Any]:
             if int(((p.status or {}).get("held_message") or {}).get("for_request") or 0) == int(rid)]
 
 
-async def at_run_end(manager: Any, rid: int, since: float = 0.0) -> None:
+async def at_run_end(manager: Any, rid: int) -> None:
     """The check every run ends with (manager.execute, manager.deliver_late_result). Never raises."""
     try:
-        await _at_run_end(manager, int(rid), since)
+        await _at_run_end(manager, int(rid))
     except Exception:  # noqa: BLE001 - the run's own end stands
         logger.exception("[yes] #%s could not check what it waits on", rid)
 
 
-async def _at_run_end(manager: Any, rid: int, since: float) -> None:
+async def _at_run_end(manager: Any, rid: int) -> None:
     from . import steplimit
     req = manager.store.get_request(rid)
     if req is None or req.state not in ("waiting", "pending") or steplimit.waiting(req):
@@ -71,8 +71,8 @@ async def _at_run_end(manager: Any, rid: int, since: float) -> None:
             # Its messages were all answered while it still ran: nothing is left to wait for.
             manager.store.set_state(rid, "done", status={**status, "ok": True})
             return
-    elif not call or not _never_asked(manager, req, since):
-        return
+    elif not call or not _never_asked(manager, req, 0.0):
+        return                          # a card sent at any time counts: one may since have been updated in place
     logger.warning("[yes] #%s was left waiting on %s with no card; asking now", rid, call.get("tool"))
     await manager.ask_confirmation(req, status)
 
@@ -123,7 +123,7 @@ _WORD = re.compile(r"[^\W\d_]{4,}")
 _COMMON = frozenset("""waiting approval before until still anything nothing something everything starts start started agent
 there which about their would needs need ready message request please that this what when then them they will with from have
 been being just also only into over once here your his card cards sent send goes held hold open step steps work task done
-make made more some other it's its the and for""".split())
+make made more some several both others these those each every cards asks asked question questions two three other it's its the and for""".split())
 NOTHING_WAITS = "Nothing here is waiting for your yes."
 
 

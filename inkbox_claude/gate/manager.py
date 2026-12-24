@@ -9360,9 +9360,8 @@ class GateSessionManager:
 
     async def deliver_late_result(self, req: Request, status: Dict[str, Any]) -> None:
         """A run that outran its live timeout has now ended: its result goes out, then the check every run ends with."""
-        began = time.time()
         await self._deliver_late_result(req, status)
-        await yescheck.at_run_end(self, req.id, began)
+        await yescheck.at_run_end(self, req.id)
 
     @results.recorded
     async def _deliver_late_result(self, req: Request, status: Dict[str, Any]) -> None:
@@ -9594,11 +9593,10 @@ class GateSessionManager:
             if outer and "prepare" in (req.status or {}):
                 from . import blockedwrites
                 blockedwrites.run_started(self, req)   # a continued run's added connection is in use (taken off below)
-            began = time.time()
             result = await self._execute(req, notify, continuation=continuation,
                                          resume_session=resume_session)
             if outer:
-                await yescheck.at_run_end(self, req.id, began)
+                await yescheck.at_run_end(self, req.id)
                 from . import goals as _goals
                 _goals.after_run(self, req)   # ended before its result is true: an outcome goal
                 # Answered the same ask as one of its sender's asks still waiting for him: that one is closed.

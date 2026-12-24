@@ -50,6 +50,17 @@ def test_a_request_left_waiting_with_no_card_gets_it_as_the_run_ends(outbox, sta
     assert outbox.store.get_request(req.id).state == 'pending' and len(cards(outbox)) == 1
 
 
+def test_a_card_that_carries_another_requests_button_asks_about_both(outbox):
+    req = ask(outbox, status={'confirm': CALL}, **THEIRS)
+    outbox.store.set_state(req.id, 'pending')
+    assert not yescheck.asked(outbox, req.id)
+    outbox.store.add_outbox('tg:42', 'tg:42', 'telegram', 'One card.', {'ask_request_id': 9001, 'card_asks': [req.id]},
+                            'approval')
+    assert yescheck.asked(outbox, req.id) and not yescheck.asked(outbox, req.id * 10 + 1)
+    asyncio.run(yescheck.at_run_end(outbox, req.id))
+    assert not cards(outbox)
+
+
 def test_his_own_launch_left_waiting_simply_starts(outbox, monkeypatch):
     start = AsyncMock(return_value=workers.WorkResult('job', 'failed', error='an invented stop'))
     monkeypatch.setattr(workers, 'start', start)
@@ -149,6 +160,13 @@ def test_the_same_sentence_is_kept_while_its_card_is_open(outbox, claim):
     'You got a yes from Dana.', '<blockquote>It is waiting for your approval.</blockquote>\nDana wrote that.'])
 def test_other_sentences_are_never_touched(outbox, text):
     assert yescheck.no_false_wait(outbox, text, ask(outbox).id) == text
+
+
+def test_the_gateways_own_status_line_is_kept(outbox):
+    outbox.store.set_state(ask(outbox, status={'confirm': CALL}).id, 'pending')
+    for line in ('Several cards are waiting on your yes', 'A card is waiting on your yes',
+                 'The message to Bo is still waiting for your yes or no.'):
+        assert yescheck.no_false_wait(outbox, line) == line
 
 
 def test_an_unrelated_card_does_not_make_the_claim_true(outbox):
