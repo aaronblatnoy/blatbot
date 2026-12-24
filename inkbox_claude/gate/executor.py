@@ -866,6 +866,20 @@ class Executor:
             return req.chat_id
         return f"request:{req.id}"
 
+    def _note_live_session(self, req: Any, msg: Any) -> bool:
+        """The session this run is in, on the request the moment it opens, so a restart can go on in it
+        (gate/carryon.py). True once it is noted."""
+        data = getattr(msg, "data", None)
+        sid = str(getattr(msg, "session_id", None) or (data.get("session_id") if isinstance(data, dict) else "") or "")
+        if not sid:
+            return False
+        try:
+            from .carryon import LIVE_SESSION
+            self.manager.store.put_status(req.id, LIVE_SESSION, sid)
+        except Exception as exc:  # noqa: BLE001 - the run itself goes on
+            logger.warning("[gate] #%s its session could not be noted: %s", req.id, type(exc).__name__)
+        return True
+
     async def run(self, req: Request, context: str = "", prior_work: str = "", model: Optional[str] = None,
                   from_owner: bool = False, timezone: str = "America/New_York",
                   note: Optional[str] = None, *, _retried: bool = False, _auto_default: bool = False,
@@ -1642,7 +1656,10 @@ class Executor:
                 if isinstance(first, list) and len(first) == 1:
                     first = prompt_text
                 run_prompt = self._steerable_stream(req.id, first, steer_q, closing_texts, moving=moving)
+            noted = False
             async for msg in query(prompt=run_prompt, options=options):
+                if not noted and self.manager is not None:
+                    noted = self._note_live_session(req, msg)
                 if moving is not None and isinstance(msg, (AssistantMessage, UserMessage)):
                     moving.set()
                 if isinstance(msg, AssistantMessage):

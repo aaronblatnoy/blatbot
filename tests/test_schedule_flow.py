@@ -470,15 +470,23 @@ async def test_guard_stop_during_a_run_sends_no_next_run_line_and_nothing_refire
 
 
 @pytest.mark.asyncio
-async def test_guard_restart_recovery_leaves_an_ordinary_approved_request_alone(tmp_path):
+async def test_guard_restart_recovery_starts_an_ordinary_approved_request_that_never_ran(tmp_path):
+    """Approved, and the process died before its run began: it runs now (gate/carryon.py), it is never left there."""
     m, sent = make_manager(tmp_path)
+    ran = []
+
+    async def execute(req, notify=True, **kw):
+        ran.append(req.id)
+        return ""
+    m.execute = execute
     task = m.store.create_task("an ordinary task")
     req = m.store.create_request(chat_id="some-thread", sender="someone", sender_name="Someone",
                                  mode="imessage", subject="", original_message="do a thing",
                                  summary="do a thing", scopes=["web"], prompt="do a thing",
                                  state="approved", task_id=task["id"])
     await m.recover_interrupted()
-    assert m.store.get_request(req.id).state == "approved"
+    await asyncio.sleep(0.01)
+    assert ran == [req.id]
 
 
 @pytest.mark.asyncio
@@ -515,7 +523,37 @@ async def test_edit_proposal_expiry_reverts_an_active_schedule(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_restart_recovery_marks_interrupted_not_a_failure(tmp_path):
+async def test_a_timers_run_cut_off_by_a_restart_runs_again_as_itself(tmp_path):
+    m, sent, schedule, req = await _cut_off_timer_run(tmp_path)
+    ran = []
+
+    async def execute(again, notify=True, **kw):
+        ran.append(again.id)
+        return ""
+    m.execute = execute
+    before = len(sent)
+    await m.recover_interrupted()
+    await asyncio.sleep(0.01)
+    assert ran == [req.id]                       # the same request, not a new one
+    assert len(sent) == before                   # and nobody is told about a restart
+    assert m.store.get_schedule(schedule.id).consecutive_failures == schedule.consecutive_failures
+
+
+@pytest.mark.asyncio
+async def test_a_timers_run_that_had_already_changed_something_waits_for_its_next_time(tmp_path):
+    m, sent, schedule, req = await _cut_off_timer_run(tmp_path)
+    m.store.set_state(req.id, "running", status={**(req.status or {}), "tool_calls": ["mcp__crm__update_record"]})
+    await m.recover_interrupted()
+    run = m.store.last_schedule_run(schedule.id)
+    assert run["outcome"] == "interrupted"
+    updated = m.store.get_schedule(schedule.id)
+    assert updated.state == "active" and updated.next_run == schedule.next_run      # never a second time by itself
+    assert updated.consecutive_failures == schedule.consecutive_failures  # a restart is not a strike
+    assert "interrupted by a restart" in sent[-1][1]
+    assert "Next check" in sent[-1][1]
+
+
+async def _cut_off_timer_run(tmp_path):
     m, sent = make_manager(tmp_path)
     await _propose_via_manager(m, said="every 4 hours check the team page", scopes=["web"])
     schedule = m.store.schedules(states=["proposed"])[0]
@@ -530,17 +568,7 @@ async def test_restart_recovery_marks_interrupted_not_a_failure(tmp_path):
     await m.schedules.tick(now=activated.next_run)
     await asyncio.sleep(0)
     req = [r for r in m.store.requests_in_state("approved") if r.schedule_id == schedule.id][0]
-
-    before_failures = m.store.get_schedule(schedule.id).consecutive_failures
-    await m.recover_interrupted()
-
-    run = m.store.last_schedule_run(schedule.id)
-    assert run["outcome"] == "interrupted"
-    updated = m.store.get_schedule(schedule.id)
-    assert updated.state == "active"
-    assert updated.consecutive_failures == before_failures  # a restart is not a strike
-    assert "interrupted by a restart" in sent[-1][1]
-    assert "Next check" in sent[-1][1]
+    return m, sent, m.store.get_schedule(schedule.id), req
 
 
 @pytest.mark.asyncio

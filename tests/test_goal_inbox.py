@@ -282,14 +282,22 @@ def test_the_gateway_builds_its_inbox_in_one_place_with_every_handler():
     assert handlers and handlers <= given
 
 
-def test_a_step_whose_event_ended_without_starting_it_goes_back_at_start_up(ev, inbox):
+def test_a_step_whose_event_ended_without_starting_it_starts_at_start_up(ev, inbox):
     m = ev
     g, _ = started(m, None)
     lost, queued = (r for r in [v[0] for v in events_of(m, g).values()][:2])
     assert lost.state == queued.state == 'approved'
     m.store.insert_inbox_event(chat_id=OWNER_THREAD, source='goal', source_event_id='still-waiting', mode='goal', body='',
                                meta={'request_id': queued.id, 'goal_id': g['id']}, kind='goal')
-    run(GateSessionManager.recover_interrupted(m))
-    assert m.store.get_request(lost.id).state == 'failed'
-    assert next(a for a in acts_of(m, g).values() if a['id'] == lost.status['goal_event']['activity']['id'])['state'] == 'todo'
+    ran = []
+
+    async def execute(req, notify=True, **kw):
+        ran.append(req.id)
+
+    async def restart():
+        await GateSessionManager.recover_interrupted(m)
+        await asyncio.sleep(0.01)
+    m.execute = execute
+    run(restart())
+    assert ran == [lost.id]                                           # itself, never failed for the restart
     assert m.store.get_request(queued.id).state == 'approved'         # its own event is still in the inbox

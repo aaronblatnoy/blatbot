@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 MAX_TURNS = 30
 NUDGE_AT = 5            # the 5th identical call in a row is refused once with a nudge
 TURNS, LOOP = "turns", "loop"
+CUT = "cut"             # a restart stopped it after it had changed something, and its session is gone (gate/carryon.py)
 KEEP, STOP = "keep", "stop"
 KEEP_LABEL, STOP_LABEL = "Keep going", "Stop here"
 
@@ -35,6 +36,7 @@ NUDGE = ("Not run: this is the same {tool} call with the same arguments {n} time
          "Making it again ends the run.")
 STOP_REASON = "Stopped: the same {tool} call with the same arguments again after a nudge."
 CONTINUE = {TURNS: "continue",
+            CUT: "continue",
             LOOP: ("Keep going. Do not make the call you were repeating again; take another route, or finish "
                    "with what you have and say what is missing.")}
 
@@ -114,7 +116,7 @@ def applies(req: Any, status: Dict[str, Any]) -> bool:
 def headline(req: Any, reason: str) -> str:
     from . import cardtemplates, wording
     work = wording.work_name(getattr(req, "summary", "") or getattr(req, "original_message", "") or "")
-    why = "same step repeated" if reason == LOOP else f"{MAX_TURNS} steps used"
+    why = {LOOP: "same step repeated", CUT: "stopped after a change was made"}.get(reason, f"{MAX_TURNS} steps used")
     return cardtemplates.fill("step limit", {"work": work, "why": why}) or f"{KEEP_LABEL} on {work}"
 
 

@@ -74,6 +74,9 @@ os.environ.setdefault("FILE_STORE_DIR", _tempfile.mkdtemp(prefix="blatbot-test-f
 _conn_tmp = _tempfile.mkdtemp(prefix="blatbot-test-connections-")
 os.environ.setdefault("CONNECTIONS_HOME", _conn_tmp + "/connections")
 os.environ.setdefault("CONNECTIONS_ENV_FILE", _conn_tmp + "/.env")
+# Coding sessions keep what is under way on disk, for a restart to pick up: never in the real folder, where a running
+# service would pick a test's session up.
+os.environ.setdefault("GATE_DEV_DIR", _tempfile.mkdtemp(prefix="blatbot-test-dev-"))
 
 # A handful of tests build a LEGACY sqlite file by hand (raw sqlite3.connect +
 # executescript with the pre-people-model trust/people/synced_people tables,

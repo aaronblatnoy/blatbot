@@ -4652,12 +4652,15 @@ class GateSessionManager:
                         await self.group_reply_unsent(origin, target, meta, fixed)
                         return HELD_FOR_OWNER
                     text = fixed
+        from . import carryon
         if (running_for is not None and not hold_exempt and mode != "voice"
-                and bool(_settings.get("GATE_HOLD_SENDS_TO_OTHERS"))
-                and not self._is_owner_target(target, meta)):
+                and not self._is_owner_target(target, meta)
+                and (bool(_settings.get("GATE_HOLD_SENDS_TO_OTHERS"))
+                     # Whatever that setting says: work a restart carried on long after it was asked for.
+                     or carryon.late(self.store.get_request(running_for)))):
             origin = self.store.get_request(running_for)
             from . import approvedcall
-            if (origin is not None and not origin.schedule_id
+            if (origin is not None and (not origin.schedule_id or carryon.late(origin))
                     and not self._answers_owner_in_place(origin, target, chat_id)
                     and not approvedcall.pass_send(self.store, origin)
                     and not sendpress.passes_hold(self.store, origin.id, mode)):
@@ -5165,10 +5168,8 @@ class GateSessionManager:
         return [target]
 
     async def recover_interrupted(self) -> None:
-        """A run that was in flight when the process died leaves the sender watching a
-        typing indicator that never resolves. On startup, say so on the thread it was for,
-        and offer to run it again. It is not retried on its own: a half-finished run may
-        already have changed something, and doing it twice is worse than asking."""
+        """Start-up: everything the last process left under way carries on as itself (gate/carryon.py). A restart is
+        not a failure of the work, so nothing is failed for it and nobody is told about it."""
         try:
             from . import workround
             if workround.enabled():
@@ -5189,101 +5190,13 @@ class GateSessionManager:
         try:
             from . import workers
             workers.recover_interrupted()
-            for approved in self.store.requests_in_state("approved"):
-                if ("prepare" not in (approved.status or {}) and
-                        (approved.status or {}).get("confirm", {}).get("tool") == "mcp__host__start_agent"):
-                    asyncio.create_task(self.perform_confirmed(approved))
-            # "running" is a crash while the executor was mid-call. An "approved" row
-            # stuck in that state is only ever a schedule request (an ordinary request
-            # goes pending -> approved -> running in one call, with no gap a crash can
-            # land in) -- store.request_running_for_schedule treats an "approved" row as
-            # still in flight forever, so a missed one here means every later firing of
-            # that schedule silently skips. Non-schedule "approved" rows are left alone.
-            queued_timer_requests = self.store.active_timer_request_ids()
-            queued_followups = self.store.active_timer_followup_ids()
-            replied_requests, replied_followups = self.store.replied_timer_refs()
-            running = self.store.requests_in_state("running")
-            prepared = [r for r in running + self.store.requests_in_state("approved")
-                        if "prepare" in (r.status or {})]
-            from . import goalwork
-            for req in prepared:
-                if goalwork.from_goal(req) and req.id in queued_timer_requests:
-                    continue        # a goal's check still waiting in the inbox: its Decide step starts it
-                from . import prepare
-                await prepare.recover(self, req)
-            running = [r for r in running if "prepare" not in (r.status or {})]
-            # A goal's step made ready whose inbox event has ended without starting it (the event failed): nothing else
-            # would ever start it, so it goes back to its goal like one cut off mid-run.
-            left = [r for r in self.store.requests_in_state("approved")
-                    if (r.status or {}).get("goal_event") and "prepare" not in (r.status or {})
-                    and r.id not in queued_timer_requests]
-            for req in [r for r in running if (r.status or {}).get("goal_event")] + left:
-                # A goal's step cut off by a restart (its inbox event only started it): put back quietly for its
-                # goal's next look, never told to him as a failed request of his.
-                await goalwork.interrupted(self, req)
-            running = [r for r in running if not (r.status or {}).get("goal_event")]
-            for req in running:
-                if (req.status or {}).get("followup_id") in queued_followups:
-                    # The inbox will retry this follow-up. Retire the partial
-                    # request without telling the chat it was lost.
-                    self.store.set_state(req.id, "failed", status={"ok": False,
-                                         "error": "interrupted; inbox will retry"})
-                elif req.id in replied_requests or (req.status or {}).get("followup_id") in replied_followups:
-                    # A reply went out before the crash. Close the partial run
-                    # without running it twice or sending another notice.
-                    self.store.set_state(req.id, "failed", status={"ok": False,
-                                         "error": "interrupted after replying"})
-                    if req.schedule_id:
-                        await self.schedules.interrupted(req, already_replied=True)
-                    elif (req.status or {}).get("followup_id"):
-                        self.store.finish_followup(int(req.status["followup_id"]),
-                                                   "Interrupted after replying.")
-            stranded = [r for r in running
-                        if r.id not in queued_timer_requests and
-                        r.id not in replied_requests and
-                        (r.status or {}).get("followup_id") not in queued_followups and
-                        (r.status or {}).get("followup_id") not in replied_followups] + [
-                r for r in self.store.requests_in_state("approved") if r.schedule_id
-                and r.id not in queued_timer_requests and r.id not in replied_requests
-            ]
         except Exception:
-            logger.exception("[gate] could not look for interrupted runs")
-            return
-        for req in stranded:
-            try:
-                if (req.status or {}).get("quota_probe"):
-                    status = dict(req.status)
-                    status.pop("quota_probe", None)
-                    status.update(hold_reason="usage limit", held_at=req.created_at,
-                                  held_reset=self.executor.quota_state().get("reset_time") or "")
-                    self.store.set_state(req.id, "pending", status=status)
-                    continue
-                self.store.set_state(req.id, "failed",
-                                     status={"ok": False, "error": "interrupted by a restart",
-                                             "summary": "interrupted by a restart", "raw": "", "tool_calls": []})
-                self.store.set_thread(req.chat_id, "idle")
-                self.task_note(req, "failed", f"Interrupted by a restart: {req.summary}", state="open")
-                if req.schedule_id:
-                    # A restart is not a failed run: schedules.interrupted() records its own
-                    # outcome, does not count toward the three-strikes pause, and re-fires the
-                    # schedule once immediately if that is warranted -- finished()/run_outcome
-                    # would wrongly treat this as a failure and pause after three restarts.
-                    await self.schedules.interrupted(req)
-                    logger.info("[gate] reported interrupted scheduled request #%s", req.id)
-                    continue
-                failed = self.store.get_request(req.id) or req
-                line = wording.failure_message(wording.plain_title(self.store, failed), failed.status or {})
-                session = self.get(req.chat_id)
-                note = f"Task #{req.id} failed: {req.summary}\nResult:\ninterrupted by a restart"
-                about = _ownerroute.begin_about(req.id)     # told in the chat the request lives in
-                try:
-                    if not await session.notify_failure(line, note, inbound_id=req.inbound_id):
-                        await self.send_to_approver(line, kind="notice", failure=failed)
-                finally:
-                    _ownerroute.end_about(about)
-                logger.info("[gate] told %s about interrupted request #%s", req.chat_id, req.id)
-            except Exception:
-                logger.exception("[gate] could not report interrupted request #%s", req.id)
+            logger.exception("[gate] could not settle interrupted file workers")
+        try:
+            from . import carryon
+            await carryon.recover(self)
+        except Exception:
+            logger.exception("[gate] could not carry interrupted work on")
 
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
@@ -5668,8 +5581,9 @@ class GateSessionManager:
     def _answers_owner_in_place(self, origin: Request, target: str, chat_id: str = "") -> bool:
         """The owner asked in a chat and the reply goes back to that same chat: he is reading
         it there, so it needs no second yes. A send to any other chat or person is still
-        held."""
-        if not self._asked_by_owner(origin):
+        held, and so is any message to a group of work a restart carried on for too long (carryon.late)."""
+        from . import carryon
+        if not self._asked_by_owner(origin) or carryon.late(self.store.get_request(origin.id) or origin):
             return False
         homes = {str(origin.chat_id or "")}
         # The same task carried on from another chat (he answered an ask in his own thread
@@ -6589,6 +6503,9 @@ class GateSessionManager:
                 return None
             if (req.status or {}).get("released_alone") or status.get("released_alone"):
                 return None     # a held request the usage limit let run on its own never writes to anyone unasked
+            from . import carryon
+            if carryon.late(self.store.get_request(req.id) or req):
+                return None     # nor does work a restart carried on long after he asked for it
             deferred = status.get("deferred") or {}
             if deferred and deferred.get("kind") != "send":
                 return None
@@ -7366,6 +7283,10 @@ class GateSessionManager:
                 c = {}
         else:
             self.store.set_state(req.id, "running")
+        # On the record while the call is under way: a restart in the middle of it is known for what it is.
+        from . import carryon
+        if c:
+            self.store.put_status(req.id, carryon.CARRYING, {"tool": str(c.get("tool") or ""), "at": time.time()})
         if not c:
             status = {"ok": False, "error": "no confirmed call on record", "summary": "no confirmed call on record", "raw": "", "tool_calls": []}
         else:
@@ -7422,6 +7343,7 @@ class GateSessionManager:
                     status = await caller.perform(c["tool"], c["args"])
                 finally:
                     sendpress.carried_done(token)
+        self.store.put_status(req.id, carryon.CARRYING, None)
         ok = bool(status.get("ok"))
         if ok and c:
             # Sent: the copy saved in his drafts with the card goes to Trash (never changes the outcome).
@@ -9585,7 +9507,11 @@ class GateSessionManager:
         if outer:
             self._run_tasks[req.id] = task  # type: ignore[assignment]
             self._prepare_run_session(req, self.get(req.chat_id))
-        fresh_ask = outer and not continuation and resume_session is None
+        from . import carryon
+        fresh_ask = (outer and not continuation and resume_session is None
+                     and carryon.KEY not in (getattr(req, "status", None) or {}))
+        if outer:
+            carryon.note_quiet(self.store, req, notify)
         try:
             if (fresh_ask and req.mode == "telegram" and not req.schedule_id
                     and self._is_owner_request(req) and not self.get(req.chat_id).in_group()):
@@ -9761,6 +9687,7 @@ class GateSessionManager:
     @results.recorded
     async def _execute(self, req: Request, notify: bool = True, *, continuation: str = "",
                        resume_session: Optional[str] = None) -> str:
+        from . import carryon
         self.store.set_state(req.id, "running")
         self._give_joined_words(req.id)
         if sha256(req.prompt) == req.prompt_sha256:
@@ -9835,6 +9762,10 @@ class GateSessionManager:
             # The owner stopped it while the executor ran: nothing is recorded, phrased or sent.
             session.typing_stop()
             return ""
+        if (status.get("resume_failed") and continuation and carryon.KEY in (req.status or {})
+                and not (req.status or {}).get("deferred_decision")):
+            # The session a restart cut off could not be picked up after all: started over when that is safe.
+            status = await carryon.start_over(self, req, context, status)
         if status.get("resume_failed") and (req.status or {}).get("deferred_decision"):
             try:
                 status = await self._fallback_deferred(req, context)

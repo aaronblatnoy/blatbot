@@ -641,7 +641,9 @@ def test_recover_held_preparation_restores_ask_and_running_confirm_never_replays
     manager.store.claim_confirmation(req.id)
     manager.store.begin_prepared_call(req.id)
     asyncio.run(prepare.recover(manager, manager.store.get_request(req.id)))
-    assert manager.store.get_request(req.id).state == 'failed'
+    # Cut off while it was being carried out: never done twice, never failed; its card is open again.
+    fresh = manager.store.get_request(req.id)
+    assert fresh.state == 'pending' and fresh.status['confirm']['tool'] == WRITE
     manager.caller.perform.assert_not_called()
 
 
@@ -653,8 +655,13 @@ def test_recover_approved_confirm_and_unfinished_read_phase(manager):
     manager.caller.perform.assert_awaited_once_with(WRITE, ARGS)
     req2, _ = make_request(manager, 'not-yet-prepared')
     manager.execute = AsyncMock()
-    asyncio.run(prepare.recover(manager, req2))
-    manager.execute.assert_awaited_once_with(req2, notify=False)
+
+    async def restart():
+        await prepare.recover(manager, req2)
+        await asyncio.sleep(0.01)           # in the background: the start-up never waits for it
+    asyncio.run(restart())
+    assert [c.args[0].id for c in manager.execute.await_args_list] == [req2.id]
+    assert manager.execute.await_args.kwargs == {'notify': False}
 
 
 def test_tapbacks_and_console_use_the_same_prepared_decision(manager):
