@@ -1,6 +1,6 @@
 {
  "email reply": {
-  "telegram": "Reply to Dana Whitfield\n\nRe: Review the outline\nto Dana Whitfield, cc team@example.org\n\nThe outline looks good.\n\nBest,\nRobin\n\n↩ Dana Whitfield: Could you review it today?",
+  "telegram": "Approval needed: Reply to Dana Whitfield about Review the outline\n\n↩ Dana Whitfield · email\n\nOriginal email\nFrom: Dana Whitfield\nTo: Mail\nSubject: Review the outline\n\nMessage: Could you review it today?\n\nI would reply\nFrom: owner@example.org\nTo: Dana Whitfield <dana@example.org>\nCc: team@example.org\nSubject: Re: Review the outline\n\nMessage:\nThe outline looks good.\n\nBest,\nRobin\n\nCould not be shown: the rest of the email",
   "buttons": [
    "Send",
    "Edit",
@@ -8,7 +8,7 @@
   ]
  },
  "email": {
-  "telegram": "Email Sam Rivera\n\nFriday's plan\n\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin\n\n↩ email Sam about Friday · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Email Sam Rivera about Friday's plan\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: email Sam about Friday\n\nI would send\nTo: Sam Rivera <sam.rivera@example.com>\nSubject: Friday's plan\n\nMessage:\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin",
   "buttons": [
    "Send",
    "Edit",
@@ -16,25 +16,25 @@
   ]
  },
  "email draft": {
-  "telegram": "Draft to sam.rivera@example.com\n\nFriday's plan\n\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin\n\n↩ draft a note to Sam about Friday · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Save a draft to sam.rivera@example.com about Friday's plan\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: draft a note to Sam about Friday\n\nI would save\nTo: sam.rivera@example.com\nSubject: Friday's plan\n\nMessage:\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin",
   "buttons": [
    "Draft",
    "Edit",
    "Skip",
-   "Always allow"
+   "More"
   ]
  },
  "Telegram message": {
-  "telegram": "Telegram Weekend Hikers — See you at the trailhead at 7.\n\n↩ tell the hikers when we meet · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Send a Telegram message to Weekend Hikers\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: tell the hikers when we meet\n\nI would send\nTo: Weekend Hikers\nOn: Telegram\n\nMessage: See you at the trailhead at 7.",
   "buttons": [
    "Send",
    "Edit",
    "Skip",
-   "Always allow"
+   "More"
   ]
  },
  "text": {
-  "telegram": "Text Sam Rivera — Running ten minutes late.\n\n↩ text Sam that I'm late · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Text Sam Rivera\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: text Sam that I'm late\n\nI would send\nTo: Sam Rivera\nOn: text message\n\nMessage: Running ten minutes late.",
   "buttons": [
    "Send",
    "Edit",
@@ -42,52 +42,48 @@
   ]
  },
  "held message": {
-  "telegram": "Message Sam Rivera — The north trail is closed this weekend.\n\nTo: Sam Rivera\nOn: Telegram\n\nI would send this to Sam Rivera. Nothing has been sent yet:\n\n↩ tell Sam the trail is closed · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Send a Telegram message to Sam Rivera\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: tell Sam the trail is closed\n\nI would send\nTo: Sam Rivera\nOn: Telegram\n\nMessage: The north trail is closed this weekend.",
   "buttons": [
    "Send",
-   "Skip",
-   "More"
-  ]
- },
- "calendar: add": {
-  "telegram": "Add Team lunch on Fri 12/18 12:00 PM\n\nTeam lunch\nFri 12/18 12:00 PM → 1:00 PM ET\n\n↩ put team lunch on friday · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Create",
-   "Edit",
-   "Skip",
-   "Always allow",
-   "More"
-  ]
- },
- "calendar: invite": {
-  "telegram": "Invite Sam Rivera to Team lunch on Fri 12/18 12:00 PM\n\nTeam lunch\nFri 12/18 12:00 PM → 1:00 PM ET\n\n↩ invite Sam to team lunch on friday · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Create",
-   "Edit",
-   "Skip",
-   "More"
-  ]
- },
- "calendar: change": {
-  "telegram": "Change Team lunch on Fri 12/18 1:00 PM\n\nTeam lunch\nFri 12/18 1:00 PM → 2:00 PM ET\n\n↩ move team lunch to 1 · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Update",
-   "Edit",
-   "Skip",
-   "Always allow",
-   "More"
-  ]
- },
- "calendar: cancel": {
-  "telegram": "Cancel Team lunch\n\n↩ cancel team lunch · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Delete",
    "Edit",
    "Skip"
   ]
  },
+ "calendar: add": {
+  "telegram": "Approval needed: Add Team lunch on Fri 12/18 12:00 PM\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: put team lunch on friday\n\nI would add\nEvent: Team lunch\nWhen: Fri 12/18 12:00 PM → 1:00 PM ET",
+  "buttons": [
+   "Create",
+   "Edit",
+   "Skip",
+   "More"
+  ]
+ },
+ "calendar: invite": {
+  "telegram": "Approval needed: Invite Sam Rivera to Team lunch on Fri 12/18\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: invite Sam to team lunch on friday\n\nI would add\nEvent: Team lunch\nWhen: Fri 12/18 12:00 PM → 1:00 PM ET\nGuests: Sam Rivera <sam.rivera@example.com>",
+  "buttons": [
+   "Create",
+   "Edit",
+   "Skip"
+  ]
+ },
+ "calendar: change": {
+  "telegram": "Approval needed: Change Team lunch on Fri 12/18 1:00 PM\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: move team lunch to 1\n\nI would change\n\nEvent: Team lunch\nWhen: Fri 12/18 1:00 PM → 2:00 PM ET",
+  "buttons": [
+   "Update",
+   "Edit",
+   "Skip",
+   "More"
+  ]
+ },
+ "calendar: cancel": {
+  "telegram": "Approval needed: Cancel Team lunch\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: cancel team lunch\n\nI would delete\n\nEvent: Team lunch",
+  "buttons": [
+   "Delete",
+   "Skip"
+  ]
+ },
  "merge": {
-  "telegram": "Merge acme/shop\n\nWhat it changes: Fixing the cart total on the checkout page.\n\nWhat merging does: Puts this on the main branch. Nothing is deployed by it.\n\nPull request: Number 12 on acme/shop\n\n↩ fix the cart total on the shop · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Merge pull request 12 into acme/shop\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: fix the cart total on the shop\n\nI would merge\nRepository: acme/shop\nPull request: Number 12\n\nSummary: Fixing the cart total on the checkout page.\nMerging it: puts this on the main branch. Nothing is deployed by it.",
   "buttons": [
    "Merge",
    "Edit",
@@ -95,7 +91,7 @@
   ]
  },
  "agent": {
-  "telegram": "Build acme/shop — Fix the cart total on the checkout page.\n\nIt double counts the shipping line when a coupon is applied.\n\n↩ the cart total is wrong on the shop, fix it · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Start a coding agent on acme/shop\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: the cart total is wrong on the shop, fix it\n\nI would start\nRepository: acme/shop\n\nBrief:\nFix the cart total on the checkout page. It double counts the shipping line when a coupon is applied.",
   "buttons": [
    "Start",
    "Edit",
@@ -103,7 +99,7 @@
   ]
  },
  "agent without its brief": {
-  "telegram": "Start agent on the server — Make the example repo private.\n\n↩ lock down the repo · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Start work: lock down the repo\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: lock down the repo\n\nI would start\n\nBrief: lock down the repo",
   "buttons": [
    "Start",
    "Edit",
@@ -111,15 +107,14 @@
   ]
  },
  "submission": {
-  "telegram": "Submit Biology 101, Lab report 3 — files: lab3.pdf\n\n↩ turn in my lab report · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Submit Lab report 3 for Biology 101\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: turn in my lab report\n\nI would submit\nCourse: Biology 101\nAssignment: Lab report 3\nOn: the course site\n\nFile: lab3.pdf",
   "buttons": [
    "Submit",
-   "Edit",
    "Skip"
   ]
  },
  "reaction": {
-  "telegram": "React 👍 to Sam Rivera\n\n↩ thumbs up Sam's message · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: React 👍 to Sam Rivera\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: thumbs up Sam's message\n\nI would send\nTo: Sam Rivera\n\nMessage: 👍",
   "buttons": [
    "Send",
    "Edit",
@@ -127,38 +122,33 @@
   ]
  },
  "web step": {
-  "telegram": "Click Send Reset Link\n\nI would click Send Reset Link on the tracker sign-in page.\n\n↩ reset my tracker password · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Click Send Reset Link\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: reset my tracker password\n\nI would run\n\nWhat: Click Send Reset Link\nDetail: I would click Send Reset Link on the tracker sign-in page.",
   "buttons": [
    "Click Send Reset Link",
-   "Edit",
    "Skip"
   ]
  },
  "page console read": {
-  "telegram": "Read the console of the open page\n\nI would check the browser console error messages to see why the logos do not move.\n\n↩ why do the logos not move on the club site? · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Read the console of the open page\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: why do the logos not move on the club site?\n\nI would run\n\nWhat: Read the console of the open page\nDetail: I would check the browser console error messages to see why the logos do not move.",
   "buttons": [
    "Read console",
-   "Edit",
    "Skip"
   ]
  },
  "other tool": {
-  "telegram": "Mark the harbor deal won: update Harbor renewal\n\nUpdate Harbor renewal on Example Crm\nStage: won\nThen: Mark the harbor deal won\n\n↩ You · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Update Harbor renewal on Example Crm\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: mark the harbor deal won\n\nI would change\n\nWhat: Update Harbor renewal on Example Crm\nStage: won\nThen: Mark the harbor deal won",
   "buttons": [
    "Update Harbor renewal",
    "Edit",
    "Skip",
-   "Always allow",
    "More"
   ]
  },
  "other tool, one-word name": {
-  "telegram": "Restart the tracker: restart\n\nRestart on Example Deploy\nThen: Restart the tracker\n\n↩ You · Fri 12/12 5:40 PM",
+  "telegram": "Approval needed: Restart on Example Deploy\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: restart the tracker\n\nI would change\n\nWhat: Restart on Example Deploy\nThen: Restart the tracker",
   "buttons": [
    "Restart",
-   "Edit",
-   "Skip",
-   "More"
+   "Skip"
   ]
  },
  "access": {

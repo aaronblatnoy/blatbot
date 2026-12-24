@@ -1165,7 +1165,7 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
     status = {**(req.status or {}), "ok": False, "held": True,
               "understood": {k: d.get(k) for k in ("refers_to", "wants", "forward") if d.get(k)},
               "confirm": {"tool": outcomes.SEND_TOOL, "args": args, "about": [dest["who"]], "kind": "send",
-                          "trigger_words": own, "compact": True}}
+                          "trigger_words": own}}
     await m.ask_confirmation(req, status)
     return f"forward held for his yes on #{req.id} (to {dest['to']}, {len(files)} file(s))"
 

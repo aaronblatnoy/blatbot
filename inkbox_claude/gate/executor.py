@@ -50,7 +50,7 @@ from . import secretsend
 from . import googleaccounts
 from . import permhook
 from . import callclass
-from . import sendpress
+from . import heldedit, sendpress
 from . import groupask
 from . import workactions
 from .. import imagememory
@@ -1257,9 +1257,12 @@ class Executor:
                         run_output_dirs.append(path)
                 decision_record = {} if prepare_run else (req.status or {}).get("deferred_decision") or {}
                 pending_record = (req.status or {}).get("deferred") or {}
+                # The held call as his card shows it: the run's own, or the one his words after Edit made of it.
+                approved_args = heldedit.resumed(pending_record, args)
                 if (name != workactions.START_AGENT and tool_use_id == decision_record.get("id") and tool_use_id not in consumed_decisions
-                        and name == pending_record.get("name") and args == pending_record.get("input")):
+                        and name == pending_record.get("name") and approved_args is not None):
                     consumed_decisions.add(tool_use_id)
+                    asked_args, args = args, approved_args
                     decision = "allow" if decision_record.get("allow") else "deny"
                     reason = "" if decision == "allow" else (decision_record.get("reason") or
                         f"{_OWNER_FIRST} said no to this. Finish with what you have, or say plainly what could not be done.")
@@ -1272,7 +1275,8 @@ class Executor:
                     if decision == "deny":
                         denied_steps.append({"tool": name, "args": dict(args), "ok": False,
                                              "denied": f"{_OWNER_FIRST} refused"})
-                    return _secret_masked(signature.hook_result(permhook.hook_result(decision, reason), name, args), name, args)
+                    return _secret_masked(signature.hook_result(heldedit.told_run(
+                        permhook.hook_result(decision, reason), args, asked_args), name, args), name, args)
                 decision, reason, kind = permhook.decide(
                     req, name, permhook.absolute_read_args(name, args, self.cwd), allowed_set, from_owner=from_owner,
                     protected=self.protected, manager=self.manager,

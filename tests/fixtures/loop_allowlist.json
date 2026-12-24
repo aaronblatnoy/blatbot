@@ -13,7 +13,7 @@
       "body": "339f05efd074645fd2b64e79d74355af68943175d707f084e08cfa8f900e9031"
     },
     "inkbox_claude/gate/askcard.py::rerender -> .telegram.edit_message": {
-      "body": "2c31b1e4fc0857c0fec0535d4af6046c93342d254134c8c20c410f82f4a3d0b1",
+      "body": "8187dbb59462d463d5cfafa5678df9971f55e93e35c77515c350f87184e7b257",
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::settle -> .telegram.edit_message": {
@@ -45,7 +45,7 @@
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
-      "body": "828fb6c424d6edb48beb1fc933eeafddc8cdea9185fb89d05ce7d58e866f7c33",
+      "body": "0815618f028d129b2790f54e2734f17f30716160981e2ef9c1a10ed318e011b0",
       "count": 2
     },
     "inkbox_claude/gate/proofreview.py::_show -> .telegram.edit_buttons": {
@@ -207,7 +207,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "219951104408b05738c77f06a29ba78cbb37cdca37d2bb35cdf79b6f683119e7",
+      "body": "fa37adc27bd5f5ad8ccbe99fdb38c756671378fd8babba6388372def3913b1b4",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {

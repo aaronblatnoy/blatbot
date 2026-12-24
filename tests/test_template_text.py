@@ -128,10 +128,12 @@ def test_failed_probe_is_throttled_and_survives_restart(tmp_path, monkeypatch):
                                       ('post_message','Post'), ('update_event','Update')])
 def test_card_verbs(tool, verb):
     req = SimpleNamespace(status={'confirm': {'tool': tool, 'args': {}}}, summary='Work')
+    req.id = 4
     _, rows = askcard.deliverable('Work', 4, 'telegram', req=req, edit=True, always=True)
     # An email is never always allowed: each one goes only on his press of Send (gate/sendpress.py).
     always = [] if tool == 'send_email' else ['Always allow']
-    assert [b['text'] for row in rows for b in row] == [verb, 'Edit', 'Skip'] + always
+    # These calls hold no content, so there is nothing for Edit to change (gate/heldedit.py).
+    assert [b['text'] for row in rows for b in row] == [verb, 'Skip'] + always
     assert rows[0][0]['callback_data'] == 'ask:4:yes'
 
 
@@ -139,9 +141,11 @@ def test_card_headline_uses_real_draft():
     req = SimpleNamespace(status={'confirm': {'tool': 'send_email', 'args': {
         'to': 'Dana Whitfield', 'subject': 'Donors tab status',
         'body': 'Hi Dana,\n\nLive under My desk, 3 donors loaded.'}}}, summary='details note')
+    req.id = 3
     text, _ = askcard.deliverable('Sam → Dana: details note', 3, 'telegram', req=req)
-    assert askcard.telegram_visible(text).split('\n', 1)[0] == 'Email Dana Whitfield'
-    assert len(text) <= 90
+    shown = askcard.telegram_visible(text)
+    assert shown.split('\n', 1)[0] == 'Approval needed: Email Dana Whitfield about Donors tab status'
+    assert shown.endswith('Message:\nHi Dana,\n\nLive under My desk, 3 donors loaded.')
 
 
 def failed_button(m, req, action, message_id='17'):

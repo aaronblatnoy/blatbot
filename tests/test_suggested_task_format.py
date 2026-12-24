@@ -166,7 +166,8 @@ def test_the_phrase_over_the_work_is_the_write_tables_one_per_kind():
                      "merge": "I would merge", "save": "I would save", "share": "I would share",
                      "create": "I would add", "change": "I would change", "post": "I would post",
                      "delete": "I would delete", "pay": "I would pay", "start": "I would start",
-                     "archive": "I would archive", "label": "I would label", "mark_read": "I would mark it read"}
+                     "archive": "I would archive", "label": "I would label", "mark_read": "I would mark it read",
+                     "run": "I would run"}
     assert cardspec.REPLY_HEADING == WOULD["reply"]
     assert set(cardspec.PRODUCTS) <= set(WOULD.values())
 
@@ -248,12 +249,15 @@ def test_nothing_is_ever_attached_as_a_text_file(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------------------------
 
 def test_a_card_for_something_he_asked_for_keeps_its_own_header(monkeypatch):
-    for kind in ("held", "question", "access", "start", "result", "notice", "card", "email own", "email own result",
+    for kind in ("question", "access", "start", "result", "notice", "card", "email own", "email own result",
                  "email result"):
         assert "task sections" not in cardspec.SPECS[kind]["rules"]
         assert "Suggested task header" not in cardspec.SPECS[kind]["rules"]
-    held = B0 + "Merge example/trail-map: fix the legend colors" + B1 + "\n\nThe pull request."
-    assert cardspec.validate("held", held, [[{"text": "Merge", "callback_data": "ask:3:yes"}]], []) == []
+    # An approval has the same sections under its own header (the owner, 2026-12-24), never a suggested task's.
+    held, suggested = cardspec.SPECS["held"], cardspec.SPECS["ready"]
+    assert held["rules"] == suggested["rules"]
+    assert [s["name"] for s in held["sections"]] == [s["name"] for s in suggested["sections"]]
+    assert (held["sections"][0]["starts"], suggested["sections"][0]["starts"]) == ("Approval needed: ", "Suggested task: ")
     # Work done first for his own email (he asked: gate/mailwork.py) is not a suggested task; a result keeps its own.
     req = SimpleNamespace(id=4, state="pending", status={"prepare": {readycard.MARK: {"ref": "mail:x"},
                                                                      "item": {"key": "mail:x"}, "task": "Do it"},

@@ -435,7 +435,8 @@ def test_the_ask_is_in_the_first_person_with_the_exact_words():
     said = m.send_to_approver.await_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(said)
-    assert shown.startswith("Text Dana Whitfield — Running late, 10 min.")
+    assert shown.startswith("Approval needed: Text Dana Whitfield\n")
+    assert "I would send\nTo: Dana Whitfield\nOn: text message\n\nMessage: Running late, 10 min." in shown
     assert "from your Messages" not in said
 
 

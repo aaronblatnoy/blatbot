@@ -1914,7 +1914,7 @@ def test_destructive_call_asks_the_owner_and_runs_only_on_yes(tmp_path):
         await s.handle_inbound("cancel sam rivera's quant interview", "imessage", approver_meta())
         await asyncio.sleep(0.15)
         assert performed == []                                                   # nothing changed yet
-        ask = [t for _, t, *_ in sent if t.startswith("Cancel ")]
+        ask = [t for _, t, *_ in sent if t.startswith("Approval needed: Cancel ")]
         assert len(ask) == 1 and "Sam Rivera and Lakeside at HVC (Quant)" in ask[0]
         assert m.store.get_request(1).state == "pending"
         await s.handle_inbound("#1 yes", "imessage", approver_meta())
@@ -2693,11 +2693,10 @@ def test_confirmation_fallback_is_plain(tmp_path):
                          "about": ['"Sam Rivera and Lakeside at HVC (Quant)" Fri 10/2 3:00 PM']}}
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
-    # What it will do, then who asked and their words (2026-12-10), on iMessage as plain text.
-    assert text.startswith("Cancel Sam Rivera")
-    assert "↩ Sarah Kim: hey can we push the meeting to 4" in text
-    assert len(text) <= 400
-    assert text.splitlines()[0].endswith(" PM") and "Why" not in text
+    # What it will do, who asked, their words, then the event (2026-12-24), on iMessage as plain text.
+    assert text.startswith("Approval needed: Cancel Sam Rivera and Lakeside at HVC (Quant)\n\n↩ Sarah Kim · iMessage")
+    assert "Message: hey can we push the meeting to 4" in text
+    assert "When: Fri 10/2 3:00 PM" in text and "Why" not in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
     assert sent[-1][3].get("ask_request_id") == req.id
@@ -2714,17 +2713,15 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    head = "Email Sarah Kim"
-    tail = "Meeting: 4pm works."
-    assert sent[-1][1].splitlines()[0] == head and tail.replace(": ", "\n\n") in sent[-1][1]
-    assert "↩ hey can we push the meeting to 4" in sent[-1][1]
-    assert len(sent[-1][1]) <= 400
+    head = "Approval needed: Email Sarah Kim about Meeting"
+    tail = "To: Sarah Kim\nSubject: Meeting\n\nMessage: 4pm works."
+    assert sent[-1][1].splitlines()[0] == head and tail in sent[-1][1]
+    assert "Message: hey can we push the meeting to 4" in sent[-1][1]
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)
     asyncio.run(m.ask_confirmation(req, status))
-    assert sent[-1][1].splitlines()[0] == head and tail.replace(": ", "\n\n") in sent[-1][1]
-    assert "↩ hey can we push the meeting to 4" in sent[-1][1]
-    assert len(sent[-1][1]) <= 400
+    assert sent[-1][1].splitlines()[0] == head and tail in sent[-1][1]
+    assert "Message: hey can we push the meeting to 4" in sent[-1][1]
     assert gm._draft_text({"internal_option": True}) == (
         "There's a message to send, but I couldn't lay out its parts plainly."
     )

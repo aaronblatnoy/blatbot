@@ -212,7 +212,9 @@ def test_the_held_call_carries_the_model_and_the_card_shows_it_as_one_value(mana
         args = fresh.status['confirm']['args']
         assert args['model'] == shown.lower() and args['repo'] == 'fictional-owner/project'
         card = asyncio.run(askcard.held_card(manager, fresh, fresh.status['confirm']))
-        assert telegram.visible(card).startswith(f'Build fictional-owner/project · {shown} — Fix the cart total.')
+        assert telegram.visible(card).startswith('Approval needed: Start a coding agent on fictional-owner/project\n')
+        assert (f'I would start\nRepository: fictional-owner/project\nModel: {shown}\n\nBrief: Fix the cart total.'
+                in telegram.visible(card))
 
 
 def test_the_run_naming_a_model_he_did_not_is_ignored_and_one_he_named_is_kept(manager):

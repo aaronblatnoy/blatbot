@@ -118,11 +118,12 @@ def test_a_merge_card_says_what_it_merges_what_merging_does_and_where_it_is(phon
     ask(phone.m, req)
     assert len(phone.shown) == 1
     text, rows = phone.last()
-    assert text.startswith("Merge club-org/tide-tables\n\nWhat it changes: Adding the tide tables of the northern "
-                           "harbours and the two stations missing from the December notice")
-    assert "What merging does: Puts this on the main branch, then deploys it." in text
-    assert f"Pull request: Number 75 on club-org/tide-tables <{PR}>" in text
-    assert "Goal: Keep the tide tables current · Add the northern harbours" in text and "You asked" not in text
+    assert text.startswith("Approval needed: Merge pull request 75 into club-org/tide-tables\n\n↩ Goal")
+    assert ("I would merge\nRepository: club-org/tide-tables\nPull request: Number 75") in text
+    assert "Summary:\nAdding the tide tables of the northern harbours and the two stations missing from the December notice" in text
+    assert "Merging it: puts this on the main branch, then deploys it." in text
+    assert f"Pull request: Number 75 <{PR}>" in text
+    assert "↩ Goal · Keep the tide tables current · Add the northern harbours" in text and "You asked" not in text
     assert rows == [["Merge", "Capture proof"], ["Edit", "Skip", "More"]]
     assert_written_for_him(text)
 
@@ -130,8 +131,8 @@ def test_a_merge_card_says_what_it_merges_what_merging_does_and_where_it_is(phon
 def test_a_merge_with_no_summary_still_says_what_it_changes_and_that_nothing_deploys(phone):
     ask(phone.m, merge_of_a_goal(phone.m, summary="", deploy=""))
     text, _ = phone.last()
-    assert "What it changes: Add the stations." in text
-    assert "Nothing is deployed by it." in text
+    assert "Summary: Add the stations." in text
+    assert "Merging it: puts this on the main branch. Nothing is deployed by it." in text
 
 
 def test_more_shows_why_and_what_was_done_never_the_runs_prompt(phone):
@@ -141,7 +142,7 @@ def test_more_shows_why_and_what_was_done_never_the_runs_prompt(phone):
     text, rows = phone.last()
     assert "Why: It is a step of your goal “Keep the tide tables current”." in text
     assert "What was done, as of" in text and "• Being added: 47 stations, all in the northern harbours." in text
-    assert "What it changes:" in text and rows == [["Merge", "Edit"], ["Skip", "Hide"]]
+    assert "Summary:" in text and rows == [["Merge", "Edit"], ["Skip", "Hide"]]
     assert_written_for_him(*phone.texts())
     phone.tap(req.id, "less")
     assert "What was done" not in phone.last()[0]
@@ -168,10 +169,10 @@ def test_a_card_too_long_for_one_message_goes_on_and_its_buttons_are_on_the_last
     req = merge_of_a_goal(phone.m, summary=long)
     ask(phone.m, req)
     texts, rows = phone.texts(), [r for _, r in phone.shown.values()]
-    assert len(texts) > 1 and texts[0].startswith("Merge club-org/tide-tables")
+    assert len(texts) > 1 and texts[0].startswith("Approval needed: Merge pull request 75 into club-org/tide-tables")
     assert not any(rows[:-1]) and rows[-1] == [["Merge", "Edit"], ["Skip", "More"]]
     whole = " ".join(" ".join(texts).split())
-    assert long in whole and "Pull request:" in texts[-1] and "…" not in whole
+    assert long in whole and "Merging it:" in texts[-1] and "…" not in whole
     assert "Station 0 " in texts[0] and all(t.rstrip().endswith((".", "PM", "AM")) for t in texts)
 
 

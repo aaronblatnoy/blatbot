@@ -152,15 +152,15 @@ def test_the_card_names_the_role_the_title_and_who_holds_it_never_the_text(tmp_p
     got, said = _card(tmp_path, monkeypatch, take_back)
     card = got["telegram"]
     lines = [ln for ln in card.split("\n") if ln.strip()]
-    assert lines[0] == head
-    assert "Lee Second and Pat Member hold that role now." in lines
-    assert any(ln.startswith("↩") and said in ln for ln in lines)
+    assert lines[0] == "Approval needed: " + head
+    assert "What: Lee Second and Pat Member hold that role now." in lines
+    assert any(ln.startswith("↩ You") for ln in lines) and f"Message: {said}" in lines
     assert got["buttons"] == (["Stop sharing", "Skip"] if take_back else ["Share", "Skip"])
     for shown in (card, got["opened"], telegram.visible(got["imessage"])):
         assert PASSWORD not in shown and "shift-lead" not in shown
         assert "saved_text_share" not in shown and "on the server" not in shown.lower()
         assert "saved text" not in shown.lower()                       # named by its title in quotes
-    assert got["console"]["headline"] == head and "saved text" not in str(got["console"]).lower()
+    assert got["console"]["headline"] == "Approval needed: " + head and "saved text" not in str(got["console"]).lower()
 
 
 # -- approved: written and audited; given to the role, nobody else --------------------------------------------------

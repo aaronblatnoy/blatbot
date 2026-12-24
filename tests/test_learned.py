@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude.console import api, prepared
-from inkbox_claude.gate import learned, outcomes, permhook, prepare, settings, suggestions
+from inkbox_claude.gate import heldedit, learned, outcomes, permhook, prepare, settings, suggestions
 from inkbox_claude.gate.store import Store
 
 from test_prepare import ARGS, ITEM, WRITE, check, make_request, manager, park  # noqa: F401
@@ -179,7 +179,12 @@ def test_a_held_send_he_asked_for_also_teaches(manager, monkeypatch):
                                state='pending', task_id=tid)
     confirm = {'tool': WRITE, 'args': ARGS, 'kind': 'send', 'about': ['x']}
     store.set_state(req.id, 'pending', status={'confirm': confirm})
-    ask = asks({'scope': 'voice', 'text': 'Keep notes to the team to two sentences.'})
+    # The edit changes the held email itself (gate/heldedit.py), then his yes teaches the note.
+    teach = asks({'scope': 'voice', 'text': 'Keep notes to the team to two sentences.'})
+    async def ask(system, prompt):
+        if system == heldedit.SYSTEM:
+            return json.dumps({'changes': {'body': 'The plan is ready. More on Friday.'}})
+        return await teach(system, prompt)
     monkeypatch.setattr(prepare, 'ask_model', ask)
     manager.send_approval_text = AsyncMock()
     manager.perform_confirmed = AsyncMock()
@@ -188,7 +193,8 @@ def test_a_held_send_he_asked_for_also_teaches(manager, monkeypatch):
         assert (await manager.decide_request(req.id, 'yes', source=pressed_send(manager, req)))['ok']
         await settle_tasks()
     asyncio.run(run())
-    assert ask.calls[0][1]['his_change'] == ['Two sentences only.'] and ask.calls[0][1]['source'] == 'owner'
+    assert store.get_request(req.id).status['confirm']['args']['body'] == 'The plan is ready. More on Friday.'
+    assert teach.calls[0][1]['his_change'] == ['Two sentences only.'] and teach.calls[0][1]['source'] == 'owner'
     assert [(n['scope'], n['evidence']) for n in notes(manager)] == [('voice', [req.id])]
     manager.perform_confirmed.assert_awaited_once()
 

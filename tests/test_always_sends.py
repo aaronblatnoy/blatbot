@@ -218,9 +218,9 @@ def test_his_tap_makes_a_rule_and_the_next_text_goes_with_one_notice(owner):
     assert labels_of(kw.get('buttons')) == ['Stop always allowing']
     for raw in ('owner@example.org', 'mcp__', str(rules[0]['id']) + ':'):
         assert raw not in seen
-    # Laid out as its card: the card he would have had is the notice without its mark.
+    # Laid out as its card: the card he would have had is the notice without its mark, and without asking him.
     card = askcard.render_card(held_card_text(owner, second), second.id, 'telegram', req=second, manager=owner)[0]
-    assert telegram.visible(card) == seen.rsplit('\n\n', 1)[0]
+    assert telegram.visible(card) == 'Approval needed: ' + seen.rsplit('\n\n', 1)[0]
 
 
 def test_on_imessage_the_notice_is_the_whole_message_with_no_button(owner, monkeypatch):

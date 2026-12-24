@@ -60,20 +60,17 @@ def tap_of(rid, choice, *, who=OWNER_TG, chat=OWNER_TG, chat_type='private', msg
 # card text
 # ---------------------------------------------------------------------------------------------
 
-def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
+def test_email_card_lays_out_who_the_email_it_answers_and_exact_body(manager):
     req, _ = make_request(manager)
     req = asyncio.run(park(manager, req))
     text = manager.send_to_approver.call_args.args[0]
-    # Opened: who it goes to, the subject and who else, the exact email, then the email that triggered it.
-    lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
-    assert lines[:9] == ['Reply to Dana Whitfield', '', 'Re: Review the outline', 'to Dana Whitfield, cc team@example.org', '',
-                         'The outline looks good.', '', 'Best,', 'Robin']
-    assert lines[9] == ''
-    assert lines[10].startswith('↩ Dana Whitfield: Could you review it today?')
-    assert 'Could you review it today?' in '\n'.join(lines[10:])
+    shown = askcard.plain_card(ownertext.unfold(text))
+    assert shown.split('\n\n')[0] == 'Approval needed: Reply to Dana Whitfield about Review the outline'
+    assert shown.index('↩ Dana Whitfield') < shown.index('Could you review it today?') < shown.index('I would reply')
+    assert ('Cc: team@example.org\nSubject: Re: Review the outline\n\nMessage:\nThe outline looks good.\n\nBest,\nRobin') in shown
     assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
-    for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
+    for raw in ('thread-one', 'message-one', WRITE, 'mcp__'):
         assert raw not in text
 
 
@@ -94,11 +91,10 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'end_time': '2026-12-10T11:00:00-05:00', 'attendees': ['casey@example.org', 'jordan@example.org'],
         'add_google_meet': True, 'description': 'Second round with the team.',
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
-    lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
-    # Opened, the card starts with its headline, which names the invitees (2026-12-14: "Headline first").
-    assert lines[0] == 'Invite casey@example.org, jordan@example.org to Round 2 interview on Thu 12/10 10:30 AM'
-    assert lines[2:7] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
-                          'Second round with the team.']
+    shown = askcard.plain_card(ownertext.unfold(text))
+    assert shown.split('\n')[0] == 'Approval needed: Invite casey@example.org, jordan@example.org to Round 2 interview on Thu 12/10'
+    assert ('I would add\nEvent: Round 2 interview\nWhen: Thu 12/10 10:30 AM → 11:00 AM ET\n'
+            'Guests: casey@example.org, jordan@example.org\nMeet: yes\n\nDescription: Second round with the team.') in shown
     assert 'cal-123' not in text and 'owner@example.org' not in text
 
 
@@ -116,10 +112,10 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
     text = card_for(manager, 'mcp__host__telegram_send', {'chat': '-100555', 'text': 'Sending it now.'},
                     source='cobalt_chat', item=item)
     from inkbox_claude import telegram
-    rest, _ = askcard.deliverable(text, 1, 'telegram')
-    assert telegram.visible(rest).startswith('Telegram Deck Club — Sending it now.')
-    assert '…' not in telegram.visible(rest)                 # every part whole, nothing cut
-    assert '↩ Dana Whitfield: can you send the deck tonight?' in telegram.visible(rest)
+    rest = telegram.visible(askcard.card_parts(text)[0])
+    assert rest.startswith('Approval needed: Send a Telegram message to Deck Club\n\n↩ Dana Whitfield · Deck Club · ')
+    assert '…' not in rest                                   # every part whole, nothing cut
+    assert 'Message: can you send the deck tonight?' in rest and rest.endswith('Message: Sending it now.')
     assert 'from your Telegram' not in text and 'Why' not in text
     assert '-100555' not in text
 
@@ -140,8 +136,7 @@ def test_merge_and_agent_cards():
 
 
 def test_cards_stay_short(manager):
-    """Cards are concise (2026-12-10): the Why is about one sentence and an
-    agent's brief sits in an expandable quote under a one-line task."""
+    """The Why is about one sentence (2026-12-10); an agent's brief is whole, once, and never the run's own reason."""
     from inkbox_claude import telegram
     long_why = ('Luke Ashworth asked in the Cobalt HQ Team Chat on Dec 9 (11:50pm) to confirm the fix worked for '
                 'Bram. I read the whole thread through today. Robin said "yup, adding this" and posted screenshots, '
@@ -151,16 +146,13 @@ def test_cards_stay_short(manager):
     req, _ = make_request(manager)
     card = asyncio.run(askcard.held_card(manager, req, {
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'cobalt-crm'}, 'why': long_why}))
-    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    rest, markup = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
     head = telegram.visible(rest)
-    assert head.startswith('Build cobalt-crm — Verify the activities-tab fix worked for Bram.')
-    assert '↩ Dana Whitfield: Review the outline' in head
-    # A long brief with no usable summary (no model in tests) is whole at rest: a card is never only its header.
+    assert head.startswith('Approval needed: Start a coding agent on cobalt-crm\n\n↩ Dana Whitfield')
+    assert 'Luke Ashworth' not in head
     assert 'Background detail.' in head and '…' not in head
     assert head.count('Verify the activities-tab fix worked for Bram.') == 1
-    assert [b['text'] for row in markup for b in row] == ['Start', 'Edit', 'Skip', 'More']
-    full = askcard.full_text(card)
-    assert 'Background detail.' in full and len(telegram.visible(telegram.fit(full))) <= telegram.MAX_LENGTH
+    assert [b['text'] for row in markup for b in row] == ['Start', 'Edit', 'Skip']
 
 
 def test_why_comes_from_the_run_when_it_states_it(manager):

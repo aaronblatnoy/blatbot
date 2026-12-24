@@ -76,10 +76,9 @@ def test_a_held_reply_has_send_draft_skip_edit_at_rest_and_opened(held_reply, mo
     short_req, short_text = hold(m, deliver=False, n=7)
     _, markup, _, _ = askcard.render_card(short_text, short_req.id, 'telegram', req=short_req, manager=m)
     assert rows_of(markup) == [['Send', 'Draft'], ['Edit', 'Skip']]
-    # A long one sits behind More: the rest of this test is about that card.
-    import tests.test_always_draft as always_draft
-    monkeypatch.setitem(always_draft.ITEM, 'gist', 'Can we walk the venue on Thursday, before the caterer comes? ' * 6)
+    # A long one is whole at rest too. What sits behind More is the write it goes with: the rest is about that card.
     req, text = hold(m, deliver=False)
+    text = asyncio.run(askcard.held_card(m, req, req.status['confirm'], extra_why='Approve with the invite card.'))
     deliver_opened(m, req, text)
     _, markup, opened, _ = askcard.render_card(text, req.id, 'telegram', req=req, manager=m)
     assert rows_of(markup) == [['Send', 'Draft', 'Edit'], ['Skip', 'More']]
