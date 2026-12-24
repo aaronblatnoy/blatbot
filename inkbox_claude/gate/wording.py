@@ -217,6 +217,15 @@ _INSTRUCTION_RE = re.compile(
     r"(?:^|[.,;:!]\s*|\b(?:please|pls|can you|could you|would you|will you)\s+)(?:please\s+|pls\s+)?(?:"
     + "|".join(_INSTRUCTION_VERBS) + r")\b", re.I)
 _PLEASE_RE = re.compile(r"\b(?:please|pls)\s+(?!no\b|don'?t\b|stop\b)[a-z]", re.I)
+_LEAD_MENTION_RE = re.compile(r"^(?:@\w+[,:]?\s+)+")
+
+
+def without_lead_mention(text: str) -> str:
+    """The text without the @names it opens with ("@thebot draft the note" -> "draft the note"): in a group he
+    addresses the bot by name first, and what he asks starts after it (2026-12-24: a plain instruction that opened
+    with the bot's @name was not read as one and got a start card)."""
+    out = _LEAD_MENTION_RE.sub("", str(text or "")).strip()
+    return out or str(text or "").strip()
 
 
 def own_words(message: str) -> str:
@@ -248,7 +257,7 @@ def is_clear_instruction(message: str) -> bool:
     """Whether a message plainly asks for work ("please add X", "build the page", "do X and send an update
     when done"). Such a message from the owner is his request and runs; it never waits on a start card
     (decidegraph.finalize), which is only for a message that may or may not be asking for work."""
-    text = own_words(message)
+    text = without_lead_mention(own_words(message))
     if not text:
         return False
     work = without_report_back(text)

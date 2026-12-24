@@ -377,7 +377,7 @@ def start_words(req: Any) -> str:
     own = wording.own_words(getattr(req, "original_message", "") or "")
     if not own:
         return ""
-    work = wording.without_report_back(own).rstrip(" .!")
+    work = wording.without_report_back(wording.without_lead_mention(own)).rstrip(" .!")
     first = work.split(None, 1)[0].lower().strip(",.:;") if work.split() else ""
     if first in wording._INSTRUCTION_VERBS and len(work.split()) >= 2:
         return f"I would {work[:1].lower()}{work[1:]}."

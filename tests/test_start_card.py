@@ -112,3 +112,15 @@ def test_what_counts_as_a_plain_instruction():
         assert wording.is_clear_instruction(text), text
     for text in ("the donors tab.", "donors tab?", "any update?", "status", "thanks!", "is this done?", "ok"):
         assert not wording.is_clear_instruction(text), text
+
+
+def test_a_plain_instruction_that_opens_with_the_bots_name_is_still_one():
+    """2026-12-24: in a group he wrote "@<bot> draft a note ..."; the @name hid the instruction and a start card went
+    out for work he had plainly asked for."""
+    for text in ("@thebot draft a note wishing students luck on finals.", "@thebot, build the donors tab.",
+                 "@thebot @other rename the file and send update when done"):
+        assert wording.is_clear_instruction(text), text
+    for text in ("@thebot", "@thebot any update?", "@thebot the donors tab.", "@thebot thanks!"):
+        assert not wording.is_clear_instruction(text), text
+    assert wording.without_lead_mention("@thebot") == "@thebot"
+    assert wording.without_lead_mention("email sam@x.org the deck") == "email sam@x.org the deck"
