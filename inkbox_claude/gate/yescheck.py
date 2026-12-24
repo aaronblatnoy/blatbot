@@ -38,6 +38,27 @@ def asked(manager: Any, rid: int, since: float = 0.0) -> Optional[bool]:
         return None
 
 
+def _notes(manager: Any) -> Dict[int, bool]:
+    """What this process saw of each request's last ask: True, handed to a channel; False, nothing was."""
+    notes = getattr(manager, "_asks_sent", None)
+    if notes is None:
+        notes = manager._asks_sent = {}
+    return notes
+
+
+def note_sent(manager: Any, rid: int, since: float) -> None:
+    """After a message asking him about a request was sent (manager.send_to_approver): whether it left a row. A send
+    can end without one and without an error (a card refused by its own check, a message suppressed as a repeat)."""
+    notes = _notes(manager)
+    if len(notes) > 2000:
+        notes.clear()
+    notes[int(rid)] = asked(manager, rid, since) is not False
+
+
+def forget(manager: Any, rid: int) -> None:
+    _notes(manager).pop(int(rid), None)
+
+
 def _held_call(status: Dict[str, Any]) -> Dict[str, Any]:
     confirm = (status or {}).get("confirm")
     return confirm if isinstance(confirm, dict) and confirm.get("tool") else {}
@@ -71,34 +92,43 @@ async def _at_run_end(manager: Any, rid: int) -> None:
             # Its messages were all answered while it still ran: nothing is left to wait for.
             manager.store.set_state(rid, "done", status={**status, "ok": True})
             return
-    elif not call or not _never_asked(manager, req, 0.0):
+    elif not call or _notes(manager).get(rid) or _told_instead(req) or asked(manager, rid) is not False:
         return                          # a card sent at any time counts: one may since have been updated in place
     logger.warning("[yes] #%s was left waiting on %s with no card; asking now", rid, call.get("tool"))
     await manager.ask_confirmation(req, status)
 
 
-def _never_asked(manager: Any, req: Any, since: float) -> bool:
+def _told_instead(req: Any) -> bool:
+    """Its card was refused and he was told so in words (gate/replynotice.py): it is not asked again."""
     from .replynotice import NOTICE_KEY
-    if (req.status or {}).get(NOTICE_KEY):
-        return False                    # its card was refused and he was told so instead (gate/replynotice.py)
-    return asked(manager, req.id, since) is False
+    return bool((req.status or {}).get(NOTICE_KEY))
 
 
-async def ensure_card(manager: Any, rid: int, since: float) -> None:
-    """After a held call was put to him (manager.ask_confirmation): when nothing was handed to a channel, its card once
-    more, laid out plainly; failing that, the request stops waiting and he is told what did not happen."""
-    req = manager.store.get_request(rid)
-    if req is None or req.state != "pending" or not _held_call(req.status or {}) or not _never_asked(manager, req, since):
+async def ensure_card(manager: Any, rid: int, *, failed: bool = False) -> None:
+    """After a held call was put to him (manager.ask_confirmation): when sending its card failed or left nothing on any
+    channel, its card once more, laid out plainly; failing that, the request stops waiting and he is told what did not
+    happen."""
+    notes = _notes(manager)
+    if not failed and notes.get(rid) is not False:
+        notes[rid] = True
         return
+    req = manager.store.get_request(rid)
+    if req is None or req.state != "pending" or not _held_call(req.status or {}) or _told_instead(req):
+        return
+    if failed and notes.get(rid):
+        return                          # the card itself went out; something after it failed
     logger.warning("[yes] #%s its card never went out; sending it again", rid)
     from . import askcard
+    notes.pop(rid, None)
     try:
         await manager.send_to_approver(await askcard.held_card(manager, req, _held_call(req.status)), kind="approval",
                                        ask=rid, exact=True)
+        notes.setdefault(rid, True)
     except Exception:  # noqa: BLE001
+        notes[rid] = False
         logger.warning("[yes] #%s its card could not be sent", rid, exc_info=True)
     req = manager.store.get_request(rid)
-    if req is None or req.state != "pending" or not _never_asked(manager, req, since):
+    if notes.get(rid) or req is None or req.state != "pending" or _told_instead(req):
         return
     error = "its card could not be sent, so nothing was done"
     manager.store.set_state(rid, "failed", status={**(req.status or {}), "ok": False, "error": error})

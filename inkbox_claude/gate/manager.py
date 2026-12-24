@@ -5213,7 +5213,15 @@ class GateSessionManager:
         except Exception:
             logger.exception("[gate] could not carry interrupted work on")
 
-    async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
+    async def send_to_approver(self, text: str, **kwargs: Any) -> None:
+        """A text to the owner (_send_to_approver says where each goes and what each argument is). One that asks him
+        about a request is noted as asked, or as never sent when nothing was handed to a channel (gate/yescheck.py)."""
+        since = time.time() - 1
+        await self._send_to_approver(text, **kwargs)
+        if kwargs.get("ask"):
+            yescheck.note_sent(self, int(kwargs["ask"]), since)
+
+    async def _send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
                                quiet: Optional[bool] = None, unprompted: bool = False,
@@ -6421,14 +6429,14 @@ class GateSessionManager:
             if not said.startswith(("Started", "That agent is already running")):
                 await self.send_to_approver(f"{wording.plain_title(self.store, req)}: the agent did not start.")
             return
-        since = time.time() - 1
+        failed = False
+        yescheck.forget(self, req.id)           # an earlier card of this request says nothing about this one
         try:
             await self._ask_confirmation(req, status)
         except Exception:  # noqa: BLE001 - a card that failed on its way is sent again below, or he is told
-            if yescheck.asked(self, req.id, since) is not False:
-                raise
+            failed = True
             logger.warning("[gate] #%s its card failed on its way", req.id, exc_info=True)
-        await yescheck.ensure_card(self, req.id, since)
+        await yescheck.ensure_card(self, req.id, failed=failed)
 
     async def _ask_confirmation(self, req: Request, status: Dict[str, Any]) -> None:
         """A destructive call is waiting. Park the request as pending with the exact call

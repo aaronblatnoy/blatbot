@@ -85,10 +85,32 @@ def test_a_card_that_cannot_be_sent_stops_the_wait_and_he_is_told(outbox, how):
             said.append(text)
         elif how == 'raises':
             raise RuntimeError('an invented channel failure')
+        else:
+            yescheck.note_sent(outbox, ask, 0)      # what the real send notes when nothing reached a channel
     outbox.send_to_approver = AsyncMock(side_effect=send)
     fresh = run(outbox, ask(outbox, **THEIRS), {'ok': False, 'held': True, 'outcome': 'held', 'confirm': CALL})
     assert fresh.state == 'failed' and len(cards(outbox)) == 2
     assert len(said) == 1 and 'could not be sent' in said[0]
+
+
+def test_the_real_send_notes_an_ask_that_left_nothing_on_any_channel(outbox):
+    from inkbox_claude.gate.manager import GateSessionManager
+    del outbox.send_to_approver
+    req = ask(outbox, **THEIRS)
+    outbox._send_to_approver = AsyncMock()                          # suppressed: no error, and no row
+    asyncio.run(GateSessionManager.send_to_approver(outbox, 'A card.', ask=req.id))
+    assert outbox._asks_sent == {req.id: False}
+    outbox.store.add_outbox('tg:42', 'tg:42', 'telegram', 'A card.', {'ask_request_id': req.id}, 'approval')
+    asyncio.run(GateSessionManager.send_to_approver(outbox, 'A card.', ask=req.id))
+    assert outbox._asks_sent == {req.id: True}
+
+
+def test_an_earlier_card_never_stands_for_a_later_one_that_failed(outbox):
+    req = ask(outbox, **THEIRS)
+    yescheck._notes(outbox)[req.id] = True
+    outbox.send_to_approver = AsyncMock(side_effect=[RuntimeError('an invented channel failure'), None])
+    fresh = run(outbox, req, {'ok': False, 'held': True, 'outcome': 'held', 'confirm': CALL})
+    assert fresh.state == 'pending' and len(cards(outbox)) == 2
 
 
 def test_a_card_that_fails_once_goes_on_the_second_try(outbox):
@@ -98,6 +120,7 @@ def test_a_card_that_fails_once_goes_on_the_second_try(outbox):
         calls.append(text)
         if len(calls) > 1:
             await good(text, **kw)
+        yescheck.note_sent(outbox, kw['ask'], 0)
     outbox.send_to_approver = AsyncMock(side_effect=send)
     fresh = run(outbox, ask(outbox, **THEIRS), {'ok': False, 'held': True, 'outcome': 'held', 'confirm': CALL})
     assert fresh.state == 'pending' and len(cards(outbox)) == 2
