@@ -1777,6 +1777,8 @@ class Executor:
             if quota_error:
                 self.note_quota_hit(finished_at, reset_time)
             return _with_agent_hold({"ok": False, "error": error, "tool_calls": tool_calls, "raw": "\n".join(texts),
+                    # It ended with no result of its own (gate/carryon.py tries it again).
+                    "died": not quota_error, "session_id": session_id or "",
                     "stop": False, "result_line": "", "final_status": "", "note": "",
                     "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
                     "held": bool(held_send or held_destructive), "tool_results": tool_results,
@@ -1854,6 +1856,11 @@ class Executor:
                 # Out of turns, or stopped on a repeated call: the owner is asked Keep going / Stop here.
                 out["step_limit"] = stopped_early
                 out["ok"] = False
+            if (result is not None and bool(getattr(result, "is_error", False)) and parsed["status"] is None
+                    and not stopped_early and not out["ok"] and not is_quota_error(raw)):
+                # The call itself broke (an API error in place of an answer): no result, and no words of its own.
+                out["died"] = True
+                out["error"] = str(getattr(result, "result", "") or raw or "the run ended with an error")[:300]
             if outcome_log.get("proof"):
                 out["proof"] = outcome_log["proof"]
             if closing_state.get("held"):
@@ -1965,7 +1972,9 @@ class Executor:
                                            for d in denied_steps],
                     "held": bool(held_send or held_destructive), "tool_results": tool_results,
                     "started_at": started_at, "cost_usd": None,
-                    "running": self.manager is not None and not feed_run, "timed_out": True}
+                    "running": self.manager is not None and not feed_run, "timed_out": True,
+                    # Work the system started itself is stopped at its limit: it ended with no result.
+                    **({"died": True} if feed_run and self.manager is not None else {})}
         except Exception as exc:  # noqa: BLE001
             if (permission_mode == "auto" and not _retried and
                     any(word in str(exc).lower() for word in ("auto", "permission mode", "permissionmode"))):

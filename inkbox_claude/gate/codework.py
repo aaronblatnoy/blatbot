@@ -452,7 +452,16 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=was)
     else:
         try:
+            def moved(name: str) -> None:
+                # Its session did not start and another took its place: the record a restart reads names that one.
+                _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
+                                   "run_id": run_id, "session": name, "hop": hop, "kept": kept,
+                                   "kept_path": kept_path})
+                now = manager.store.get_request(req_id)
+                if now is not None:
+                    manager.store.put_status(req_id, "code", {**((now.status or {}).get("code") or {}), "tmux": name})
             result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch, session=session, req_id=req_id,
+                                       on_session=moved,
                                        **({"kept": kept, "kept_path": kept_path} if kept else {}))
         except asyncio.CancelledError:
             raise   # a shutdown: the active file stays, so the next start picks it up
@@ -528,7 +537,9 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         title = wording.plain_title(manager.store, fresh)
         # In the chat he asked for it in when that is one of his own (ownerroute.request_channel), on
         # his updates chat when it came from a group or from someone else.
-        await manager.send_to_approver(f"{title} didn't reach a PR — {reason}.{tail}",
+        round_ = int((fresh.status or {}).get("code_round") or 0) + 1
+        manager.store.put_status(req_id, "code_round", round_)
+        await manager.send_to_approver(f"{title} didn't reach a PR{wording.another_time(round_)} — {reason}.{tail}",
                                        unprompted=ownerroute.unprompted(manager, fresh), about=fresh,
                                        buttons=retry_buttons(req_id, code))
         return

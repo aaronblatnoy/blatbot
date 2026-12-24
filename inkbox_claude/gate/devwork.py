@@ -529,8 +529,14 @@ async def _pr_state(ask: DevAsk, branch: str) -> Dict[str, Any]:
     return rows[0] if rows else {}
 
 
+START_TRIES = 3                 # a session that does not start is started again by itself, this many times in all
+START_WAITS = (15.0, 60.0)      # seconds before the second and the third start
+_pause = asyncio.sleep          # (tests swap it)
+
+
 async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge", branch: str = "",
-              session: str = "", req_id: Optional[int] = None, kept: str = "", kept_path: str = "") -> DevResult:
+              session: str = "", req_id: Optional[int] = None, kept: str = "", kept_path: str = "",
+              on_session: Any = None) -> DevResult:
     """Run one dev task end to end. Never raises (except a shutdown's CancelledError); a failure
     comes back as DevResult.
 
@@ -540,7 +546,8 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
 
     The agent always runs inside its own tmux session (agentmux.py), never as a hidden process:
     `session` is a name from agentmux.reserve() (one is reserved here when none is given). When that
-    session already ran and a gateway restart cut the wait short, the wait picks it up again.
+    session already ran and a gateway restart cut the wait short, the wait picks it up again. `on_session` is
+    called with the new name when a session that did not start is started again under another one.
 
     `kept` (and `kept_path`): the branch where an earlier session's unfinished work was kept (keep_work). The new
     session starts from it, told what is already done. Every end without a PR keeps its work the same way."""
@@ -582,22 +589,39 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
             shots.mkdir(parents=True, exist_ok=True)
             prompt = (_pr_prompt(ask, branch, default, revising=bool(revise), done_so_far=so_far, shots=shots)
                       if mode == "pr" else _prompt(ask, branch, default, so_far, shots=shots))
+            from . import profilehold
             try:
-                from . import profilehold
-                meta = await agentmux.start(
-                    name=session, cwd=str(wt), prompt=prompt, env={**_env(), **proof_env(req_id)}, model=model,
-                    mode=mode, default=default, **({"effort": effort} if effort else {}),
-                    info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
-                          "mirror": str(mirror), "wt": str(wt), "branch": branch, "model": model,
-                          "proof_dir": str(shots)},
-                    connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
+                for attempt in range(START_TRIES):
+                    try:
+                        meta = await agentmux.start(
+                            name=session, cwd=str(wt), prompt=prompt, env={**_env(), **proof_env(req_id)}, model=model,
+                            mode=mode, default=default, **({"effort": effort} if effort else {}),
+                            info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id,
+                                  "run_id": run_id, "mirror": str(mirror), "wt": str(wt), "branch": branch,
+                                  "model": model, "proof_dir": str(shots)},
+                            connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
+                        break
+                    except agentmux.UsageLimit:
+                        raise
+                    except agentmux.AgentMuxError as exc:
+                        # Nothing ran, so nothing can be done twice: started again by itself, in a session of its own,
+                        # with a longer wait each time. He hears of it only when every start failed.
+                        if attempt + 1 >= START_TRIES:
+                            raise
+                        wait = START_WAITS[min(attempt, len(START_WAITS) - 1)]
+                        logger.warning("[dev %s] tmux %s did not start (%s); starting again in %.0f s", run_id, session,
+                                       exc, wait)
+                        await _pause(wait)
+                        session = agentmux.reserve("code" if mode == "pr" else "dev", req_id if req_id else run_id)
+                        if on_session is not None:
+                            on_session(session)
             except agentmux.UsageLimit as exc:
                 logger.warning("[dev %s] %s", run_id, exc)
                 return _with_kept(_limited(exc.limit, model, started, session), await _keep(mirror, wt, branch, default, kept))
             except agentmux.AgentMuxError as exc:
                 logger.warning("[dev %s] no tmux session, nothing ran: %s", run_id, exc)
-                return _with_kept(DevResult(ok=False, error=f"the coding agent's tmux session did not start ({exc}), "
-                                                            "so nothing ran", seconds=time.time() - started,
+                return _with_kept(DevResult(ok=False, error="the coding agent did not start, although it was tried "
+                                                            f"{START_TRIES} times ({exc}), so nothing ran", seconds=time.time() - started,
                                             session=session), await _keep(mirror, wt, branch, default, kept))
         # A shutdown cancels this wait; the session and its worktree stay for the next start.
         outcome = await agentmux.wait(meta, timeout=_timeout())

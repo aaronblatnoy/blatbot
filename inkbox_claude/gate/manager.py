@@ -9357,8 +9357,9 @@ class GateSessionManager:
             new_req = self.store.get_request(new_req.id)
         elif workactions.came_from_proactive(req):
             self.store.set_state(new_req.id, new_req.state, status={workactions.FROM_PROACTIVE: True})
-            new_req = self.store.get_request(new_req.id)
-        return new_req
+        # Which time this is for him: a second failure is never said in the same words (wording.another_time).
+        self.store.put_status(new_req.id, "round", int(status.get("round") or 1) + 1)
+        return self.store.get_request(new_req.id) or new_req
 
     @yescheck.checked_at_its_end
     @results.recorded
@@ -9379,6 +9380,9 @@ class GateSessionManager:
         if held_agent.get("tool") == "mcp__host__start_agent":
             status = {**(req.status or {}), **status, "confirm": held_agent}
         self._cancel_auto_followups(req.id, ["checkback"])
+        from . import carryon
+        if await carryon.again_in_background(self, req, status):
+            return                  # it died past its live wait: tried again, and that run delivers
         if status.get("deferred") and status["deferred"].get("kind") == "ask":
             try:
                 await self.handle_ask(req, status)
@@ -9804,6 +9808,8 @@ class GateSessionManager:
                                                   resume_session=resume_session)
             else:
                 status = await self._run_executor(req, context)
+            # A run that died without a result is tried again here, before anybody hears of it (gate/carryon.py).
+            status = await carryon.try_again(self, req, context, status)
         finally:
             if slow_ack is not None and not slow_ack.done() and not (status or {}).get("running"):
                 slow_ack.cancel()
@@ -9950,6 +9956,8 @@ class GateSessionManager:
             saved_status = (self.store.get_request(req.id) or req).status or {}
             if key in saved_status and key not in status:
                 status[key] = saved_status[key]
+        if not ok and (req.status or {}).get("round"):
+            status["round"] = req.status["round"]
         self.store.set_state(req.id, self._run_end_state(req, status, ok),
                              status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")

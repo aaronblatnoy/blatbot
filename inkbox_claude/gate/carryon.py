@@ -52,6 +52,16 @@ SENT = "sent"
 # the next one waits.
 SOON_MAX, SOON_WAIT_S = 3, 600.0
 
+# A run that died without a result (a crash, an API error, a time limit on work the system started) is tried again by
+# itself, this many runs in all, with a longer wait each time. Nobody hears of it before the last one.
+TRIES = 3
+WAITS = (20.0, 90.0)
+TRIED = "tries"                 # on the request's status: how many runs it has had
+_pause = asyncio.sleep          # (tests swap it)
+DIED = ("The last run of this stopped on an error before it finished. Go on from where it stopped and finish it. Do not "
+        "do a finished step again. Before you make a change again, check whether it already took effect, and never send "
+        "again a message that already went out.")
+
 GO_ON = ("The service restarted while you were working on this. Go on from where you stopped and finish it. Do not do a "
          "finished step again. Before you make a change again, check whether it already took effect, and never send "
          "again a message that already went out.")
@@ -337,7 +347,7 @@ async def _do_call(manager: Any, req: Any, *, again: bool) -> None:
         logger.info("[carry on] #%s its approved call was cut off and is safe to do again", req.id)
 
     async def go() -> None:
-        await asyncio.sleep(wait)
+        await _pause(wait)
         await manager.perform_confirmed(store.get_request(req.id) or req)
     _spawn(manager, go(), req.id)
 
@@ -383,11 +393,11 @@ async def prepared(manager: Any, req: Any) -> None:
     await _go_on(manager, req, RUN)
 
 
-async def _go_on(manager: Any, req: Any, what: str) -> None:
+async def _go_on(manager: Any, req: Any, what: str, *, wait: float = 0.0) -> None:
     """The run itself, again: in its own session when there is one."""
     store = manager.store
     st = dict(_status(req))
-    wait = _mark(req, st)
+    wait = max(wait, _mark(req, st))
     decision, deferred = st.get("deferred_decision") or {}, st.get("deferred") or {}
     words, session = "", None
     if decision:
@@ -410,7 +420,7 @@ async def _go_on(manager: Any, req: Any, what: str) -> None:
     quiet = bool(st.get(QUIET) or st.get("goal_event") or "prepare" in st)
 
     async def go() -> None:
-        await asyncio.sleep(wait)
+        await _pause(wait)
         fresh = store.get_request(req.id) or req
         if fresh.state != "approved":
             return
@@ -447,3 +457,80 @@ async def start_over(manager: Any, req: Any, context: str, status: Dict[str, Any
 def _from_owner(manager: Any, req: Any) -> bool:
     from .manager import _owner_request
     return _owner_request(manager, req)
+
+
+# -- a run that died --------------------------------------------------------------------------------------------
+
+def died(req: Any, status: Dict[str, Any]) -> bool:
+    """The run ended with no result of its own, and nothing else decides what becomes of it (a held call, a question,
+    the usage limit). A live call is not kept waiting for another run."""
+    from . import wording
+    return (bool(status.get("died")) and not status.get("ok") and getattr(req, "mode", "") != "voice"
+            and not any(status.get(k) for k in ("running", "confirm", "deferred", "access_request", "quota_error",
+                                                "quota_fallback", "step_limit", "resume_failed"))
+            and not wording.is_usage_limit_failure(status))
+
+
+def _next_run(manager: Any, req: Any, status: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """How the next run starts: (words, session) to go on in its session, ("", "") to start over, or None when neither
+    is safe (it had changed something and its session is gone, or nobody can tell whether an approved write was made)."""
+    from . import limithold
+    store = manager.store
+    st = _status(req)
+    decision, deferred = st.get("deferred_decision") or {}, st.get("deferred") or {}
+    if decision:
+        if not _answered_in_session(str(deferred.get("session_id") or ""), str(deferred.get("id") or "")):
+            return None
+        store.set_state(req.id, "running", status={k: v for k, v in st.items() if k not in (
+            "deferred", "deferred_decision", "confirm")})
+    if not req.schedule_id and not st.get("feed_source"):
+        sid = str(status.get("session_id") or "")
+        sid = sid if sid and session_file(sid) else _session_of(req)
+        if sid:
+            return DIED, sid
+    wrote = limithold.wrote({**st, "tool_calls": [*(st.get("tool_calls") or []), *(status.get("tool_calls") or [])]})
+    return None if wrote and not st.get("goal_event") else ("", "")
+
+
+async def try_again(manager: Any, req: Any, context: str, status: Dict[str, Any]) -> Dict[str, Any]:
+    """The status of the first run that does not die, or of the last one. The request stays running meanwhile, so a
+    restart in between carries it on like any other."""
+    from . import runguard
+    store = manager.store
+    while died(req, status):
+        fresh = store.get_request(req.id) or req
+        n = max(1, int(_status(fresh).get(TRIED) or 1))
+        if n >= TRIES:
+            return {**status, TRIED: n}
+        how = _next_run(manager, fresh, status)
+        if how is None:
+            return {**status, TRIED: n}
+        wait = WAITS[min(n - 1, len(WAITS) - 1)]
+        logger.warning("[carry on] #%s died without a result (%s); run %d of %d in %.0f s", req.id,
+                       str(status.get("error") or "time limit")[:160], n + 1, TRIES, wait)
+        store.put_status(req.id, TRIED, n + 1)
+        await _pause(wait)
+        if runguard.is_cancelled(req.id):
+            return status
+        fresh = store.get_request(req.id) or fresh
+        words, session = how
+        status = await manager._run_executor(fresh, context, continuation=words, resume_session=session or None)
+        if status.get("resume_failed") and words:
+            status = await start_over(manager, fresh, context, status)
+    return status
+
+
+async def again_in_background(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
+    """The same for a run that died after its live wait had ended, when nobody waits on it any more."""
+    fresh = manager.store.get_request(req.id) or req
+    n = max(1, int(_status(fresh).get(TRIED) or 1))
+    if not died(fresh, status):
+        return False
+    if n >= TRIES or _next_run(manager, fresh, status) is None:
+        status[TRIED] = n
+        return False
+    manager.store.put_status(req.id, TRIED, n + 1)
+    logger.warning("[carry on] #%s died after its live wait (%s); run %d of %d follows", req.id,
+                   str(status.get("error") or "")[:160], n + 1, TRIES)
+    await _go_on(manager, manager.store.get_request(req.id) or fresh, RUN, wait=WAITS[min(n - 1, len(WAITS) - 1)])
+    return True
