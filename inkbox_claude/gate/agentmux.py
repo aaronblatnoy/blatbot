@@ -220,16 +220,25 @@ def _claude_home() -> Path:
     return Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home())
 
 
-# What Claude Code asks before it starts in a folder it has not been told to trust: about the folder it starts in,
-# and about each folder added with --add-dir. Both put "No, exit" first and the yes on the second line.
-TRUST_QUESTION = r"trust this folder|adding a new directory"
+# What Claude Code asks before it starts in a folder it has not been told to trust: about the folder it starts in (for a
+# worktree, about its repository: "Trust this repository?", which nothing here recognised, so no session ever started in
+# a repo used for the first time, 2026-12-23), and about each folder added with --add-dir. "No, exit" comes first and the
+# yes on the second line.
+TRUST_QUESTION = r"\btrust this \w+\?|\btrust this folder|adding a new directory"
+ANSWER_AGAIN_S = 3.0        # a question still on the screen this long after its answer is answered again
 
 
 def ensure_trusted(folder: Path) -> None:
     """Claude Code asks whether to trust a new folder before it starts; the agents' worktrees all
     sit under one parent, which is marked trusted once (Claude Code honours a trusted parent).
     If the mark is ever lost, start() answers the question on the screen instead."""
-    parent = str(Path(folder).resolve().parent)
+    trust(Path(folder).resolve().parent)
+
+
+def trust(folder: Path) -> None:
+    """Mark exactly this folder trusted for Claude Code. A worktree is asked about as the repository it belongs to, so
+    that repository is marked too (_start_sync)."""
+    parent = str(Path(folder).resolve())
     path = _claude_home() / ".claude.json"
     try:
         data = json.loads(path.read_text()) if path.exists() else {}
@@ -538,6 +547,8 @@ def _start_sync(meta: Dict[str, Any], prompt: str, env: Dict[str, str], model: s
         json.dump({"mcpServers": meta.pop("_connections", {})}, fh)
     (folder / "run.sh").write_text(_script(meta, env, model))
     ensure_trusted(Path(meta["cwd"]))
+    if meta.get("mirror"):
+        trust(Path(str(meta["mirror"])))
     if meta.get("proof_dir"):
         # A folder given with --add-dir is asked about as well ("Adding a new directory"), with "No, exit" first.
         ensure_trusted(Path(str(meta["proof_dir"])))
@@ -607,7 +618,8 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
         _mark(meta, "failed")
         raise AgentMuxError(f"tmux could not start the session ({type(exc).__name__})") from exc
     deadline = time.time() + START_TIMEOUT_S
-    answered = False
+    answered = 0.0
+    screen = ""
     while time.time() < deadline:
         if any(e.get("event") == "prompt" for e in events(name)):
             meta["state"] = "running"
@@ -627,13 +639,18 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
             await asyncio.to_thread(kill, name)
             _mark(meta, "failed")
             raise UsageLimit(limit)
-        if not answered and re.search(TRUST_QUESTION, screen, re.I):
-            # The folder's trust mark was lost: the same answer a person would give, once.
-            await asyncio.to_thread(_tmux, "send-keys", "-t", f"={name}:", "Down")
-            await asyncio.sleep(0.4)
+        if re.search(TRUST_QUESTION, screen, re.I) and time.time() - answered > ANSWER_AGAIN_S:
+            # A folder's trust mark is missing: the same answer a person would give, to each question asked, and again
+            # when a key was lost.
+            if not re.search(r"❯\s*Yes", screen):
+                await asyncio.to_thread(_tmux, "send-keys", "-t", f"={name}:", "Down")
+                await asyncio.sleep(0.4)
             await asyncio.to_thread(_tmux, "send-keys", "-t", f"={name}:", "Enter")
-            answered = True
+            answered = time.time()
         await asyncio.sleep(1.0)
+    # What it was showing, kept: without it nobody could tell why it never started.
+    logger.warning("[agentmux] %s never took its prompt; its screen: %s", name, " / ".join(
+        line.strip() for line in screen.splitlines() if line.strip())[-600:])
     await asyncio.to_thread(kill, name)
     _mark(meta, "failed")
     raise AgentMuxError(f"the agent did not start inside its tmux session within {int(START_TIMEOUT_S)} seconds")

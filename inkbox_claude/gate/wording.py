@@ -401,7 +401,16 @@ def failure_message(summary: str, status: Dict[str, Any]) -> str:
         # dropped on 2026-12-11 and a ten-second run that had explained itself reached a group as
         # "... didn't go through, hit an error." (2026-12-12). Restored.
         return own
-    return f"{name} didn't go through: {failure_in_words(status)}."
+    tries = int(status.get("tries") or 0)
+    after = f" after {tries} tries" if tries > 1 else ""
+    return f"{name} didn't go through{another_time(status.get('round'))}{after}: {failure_in_words(status)}."
+
+
+def another_time(round_: Any) -> str:
+    """What a failure he already heard of and asked to have tried again adds to its line, so the same sentence never
+    reaches him twice: "" the first time, then " again", then the count."""
+    n = int(round_ or 1)
+    return "" if n < 2 else " again" if n == 2 else f" again, {n} times now"
 
 
 def same_limit_message(status: Dict[str, Any]) -> str:

@@ -82,9 +82,14 @@ def test_a_session_that_does_not_come_up_is_a_failure_not_a_fallback(monkeypatch
     def broken(meta, prompt, env, model):
         raise agentmux.AgentMuxError("tmux could not start the session: server exited")
     monkeypatch.setattr(agentmux, "_start_sync", broken)
+
+    async def no_wait(seconds):
+        return None
+    monkeypatch.setattr(devwork, "_pause", no_wait)
     started = _no_processes(monkeypatch)
     result = asyncio.run(devwork.run(ASK, run_id="t-broken", mode="pr", req_id=932))
-    assert not result.ok and "server exited" in result.error and result.session == "blatbot-code-932"
+    # Tried again by itself, each start under a name of its own; after the last one it is a failure.
+    assert not result.ok and "server exited" in result.error and result.session == "blatbot-code-932-3"
     assert started == []
 
 
