@@ -400,7 +400,10 @@ def test_an_unknown_sender_gets_mailbox_memory_and_files_and_no_web(m, caplog):
     tools = run_tools(req)
     assert no_fetch(req) and not any(t.startswith("mcp__lakeside-admin__") for t in tools)
     assert set(scopes_mod.tools_for(["memory_read"])) - {t for t in scopes_mod.tools_for([])} <= tools
-    assert m.task_picker.calls == [] and m.reads == []           # what the email asks for decided nothing
+    assert m.task_picker.calls == []                             # what the email asks for decided nothing
+    # Read by code only to see whether he has ever dealt with them: his own sent mail, for that one address.
+    assert [(t.rsplit("__", 1)[-1], a["query"]) for t, a in m.reads] == [
+        ("search_gmail_messages", "in:sent to:stranger@example.com")]
     assert req.status["prepare"][mailwork.KEY]["not_added"] == mailwork.NOT_ON_RECORD
     assert "no work scopes: the sender is not on record; no web" in caplog.text
     for tool, args in ((SITE_READ_TOOL, {}), (SITE_TOOL, SITE_ARGS), ("WebSearch", {"query": "x"}),

@@ -1200,8 +1200,9 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         if old is None:
             continue
         from . import mailwork
-        # Only his own confirmed address, or the confirmed address the pending card's own email came from, may
-        # replace it; anyone else's email is decided as if no card were named, and the card stays exactly as it is.
+        # Only his own confirmed address, or the confirmed address the pending card's own email came from (a person on
+        # record or someone he has dealt with), may replace it; anyone else's email is decided as if no card were
+        # named, and the card stays exactly as it is.
         who = await mailwork.sender_of(manager, source, d["item"])
         d["_sender"] = who
         card_sender = str(mailwork.record_of(old.status.get("prepare")).get("sender") or
