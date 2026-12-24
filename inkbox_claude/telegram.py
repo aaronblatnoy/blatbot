@@ -113,8 +113,55 @@ def _intercept(method: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]
     return None
 
 
+# At most three buttons side by side, and only labels a phone shows whole: how long the longest label of a row may be
+# (the owner's phone showed five in a row as "Capture pr...").
+ROW_FITS = {1: 1000, 2: 20, 3: 12}
+
+
+def fit_rows(buttons: Any) -> list:
+    """The same buttons in the same order, a row that is too wide for its labels going on as further rows."""
+    out: list = []
+    for row in buttons or []:
+        cur: list = []
+        for b in row:
+            widest = max(len(str((x or {}).get("text") or "")) for x in cur + [b])
+            if cur and widest > ROW_FITS.get(len(cur) + 1, 0):
+                out.append(cur)
+                cur = []
+            cur.append(b)
+        if len(cur) == 1 and out and len(out[-1]) == 3 and len(row) > 3 and max(
+                len(str(b.get("text") or "")) for b in (out[-1][-1], cur[0])) <= ROW_FITS[2]:
+            cur.insert(0, out[-1].pop())        # two and two, never one button alone under three
+        if cur:
+            out.append(cur)
+    return out
+
+
+def for_the_owner(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The last guard on his own chat: none of the assistant's own prompts goes out in it (gate/plainout.py cleans
+    every message before this; this stops a path that did not pass there)."""
+    if not approver_id() or str(payload.get("chat_id") or "") != approver_id():
+        return payload
+    from .gate import plainout
+    for key in ("text", "caption"):
+        said = payload.get(key)
+        if isinstance(said, str) and plainout.has_prompt(said):
+            made = plainout.clean(said)
+            logger.warning("[telegram] a run's own prompt was taken out of a message to the owner")
+            payload = {**payload, key: made or "This message had nothing written for you."}
+            payload.pop("entities", None)
+            payload.pop("caption_entities", None)
+    return payload
+
+
 async def _call(method: str, payload: Dict[str, Any], timeout: float = 20.0) -> Dict[str, Any]:
     payload = no_quotes(method, payload)
+    if isinstance(payload, dict):
+        payload = for_the_owner(payload)
+        rows = (payload.get("reply_markup") or {}).get("inline_keyboard") if isinstance(
+            payload.get("reply_markup"), dict) else None
+        if rows:
+            payload = {**payload, "reply_markup": {**payload["reply_markup"], "inline_keyboard": fit_rows(rows)}}
     stand_in = _intercept(method, payload)
     if stand_in is not None:
         return stand_in
@@ -684,7 +731,7 @@ async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Option
             if entities:
                 form["caption_entities"] = json.dumps(entities)
         if buttons:
-            form["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+            form["reply_markup"] = json.dumps({"inline_keyboard": fit_rows(buttons)})
         async with httpx.AsyncClient(timeout=60.0) as client:
             r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
         try:
@@ -1119,7 +1166,7 @@ async def send_video(chat_id: str, path: str, caption: str = "", buttons: Option
     form = {"chat_id": str(chat_id), "supports_streaming": "true", "caption": content,
             "caption_entities": json.dumps(entities)}
     if buttons:
-        form["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+        form["reply_markup"] = json.dumps({"inline_keyboard": fit_rows(buttons)})
     p = Path(path)
     async with httpx.AsyncClient(timeout=60.0) as client:
         response = await client.post(f"{API}/bot{token()}/sendVideo", data=form,

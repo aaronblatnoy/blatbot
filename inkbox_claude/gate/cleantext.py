@@ -350,7 +350,8 @@ _TRAILING_WORDS = frozenset("a an the of to and or with for in on at by that whi
 
 
 def sentences(text: str) -> List[str]:
-    return [s.strip() for s in _SENTENCE_END.split(text.strip()) if s.strip()]
+    from .ownertext import split_outside_quotes
+    return [s.strip() for s in split_outside_quotes(_SENTENCE_END, text.strip()) if s.strip()]
 
 
 def whole_sentences(text: Any, limit: int) -> str:
@@ -479,7 +480,8 @@ def failure_line(text: Any) -> str:
     t = _LEAD_FAIL.sub("", t)
     for sent in sentences(" ".join(t.split())):
         sent = _LEAD_FAIL.sub("", sent).strip()
-        if 12 <= len(sent) <= 110 and not _CODE_MARKERS.search(sent) and not _RAW_SHAPE.search(sent) and \
+        # A sentence quoting his words is as long as they are: whole, never dropped for its length.
+        if 12 <= len(re.sub(r"“[^“”]*”", "“”", sent)) <= 110 and not _CODE_MARKERS.search(sent) and not _RAW_SHAPE.search(sent) and \
                 not _FIRST_PERSON_REFUSAL.search(sent) and not _PROFANE.search(sent) and \
                 sum(c in "()[]{}=;_/\\" for c in sent) <= 2:
             return sent if sent.endswith(_TERMINAL[:4]) else sent.rstrip(",;:") + "."

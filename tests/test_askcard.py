@@ -155,8 +155,8 @@ def test_cards_stay_short(manager):
     head = telegram.visible(rest)
     assert head.startswith('Build cobalt-crm — Verify the activities-tab fix worked for Bram.')
     assert '↩ Dana Whitfield: Review the outline' in head
-    # A long brief with no usable summary (no model in tests) is not at rest: whole behind More.
-    assert 'Background detail.' not in head and '…' not in head
+    # A long brief with no usable summary (no model in tests) is whole at rest: a card is never only its header.
+    assert 'Background detail.' in head and '…' not in head
     assert head.count('Verify the activities-tab fix worked for Bram.') == 1
     assert [b['text'] for row in markup for b in row] == ['Start', 'Edit', 'Skip', 'More']
     full = askcard.full_text(card)

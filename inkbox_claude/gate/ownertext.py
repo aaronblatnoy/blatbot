@@ -115,10 +115,29 @@ _NEEDS_RE = re.compile(r"\b(needs?|needed|requires?|waiting on|waits on|blocked 
                        r"decision)|once you|after you|until you|next step)\b", re.I)
 
 
+# A quotation: an opening mark (never one inside a word or after a number, as in 5") up to the mark that closes it.
+_QUOTED_RE = re.compile(r"“[^“”]*”|(?<!\S)[(\[]?\"[^\"]*\"(?!\w)")
+
+
+def split_outside_quotes(pattern: "re.Pattern", text: str, maxsplit: int = 0) -> list:
+    """`pattern.split(text)`, never at a place inside a quotation: the full stop in 'Your “Make a deck. I want it
+    Monday.” is already running.' ends his sentence, not the one that quotes it."""
+    held = [m.span() for m in _QUOTED_RE.finditer(text)]
+    out, at = [], 0
+    for m in pattern.finditer(text):
+        if any(a < m.start() and m.end() < b for a, b in held):
+            continue
+        out.append(text[at:m.start()])
+        at = m.end()
+        if maxsplit and len(out) >= maxsplit:
+            break
+    return out + [text[at:]]
+
+
 def sentences(text: object) -> list:
     """The text as its sentences, on one line each."""
     flat = _SPACES_RE.sub(" ", " ".join(clean(text).split()))
-    return [s.strip() for s in _SENTENCE_END_RE.split(flat) if s.strip()] if flat else []
+    return [s.strip() for s in split_outside_quotes(_SENTENCE_END_RE, flat) if s.strip()] if flat else []
 
 
 def fit_sentences(text: object, limit: int) -> str:
@@ -413,7 +432,9 @@ def _strip_ids_plain(t: str) -> str:
 # constants, so a prompt never reaches the owner as if a person had written it: scrub() empties it.
 NOBODY_ASKED = "Nobody asked for this"
 GOAL_CHECK = "This is a goal check. Nobody asked for this"
-INTERNAL_STARTS = (NOBODY_ASKED, GOAL_CHECK)
+GOAL_STEP = "This is one step of a goal"
+HANDED_ON = "A request was sent to a coding agent, and the coding agent found it is not a code change"
+INTERNAL_STARTS = (NOBODY_ASKED, GOAL_CHECK, GOAL_STEP, HANDED_ON)
 
 
 def is_internal(text: object) -> bool:

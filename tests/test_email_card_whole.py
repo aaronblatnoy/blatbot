@@ -178,7 +178,7 @@ def test_a_5000_character_email_is_whole_across_the_card_and_its_follow_on(manag
 
 
 @pytest.mark.asyncio
-async def test_send_to_approver_sends_the_rest_of_the_email_right_under_the_card(tmp_path, monkeypatch):
+async def test_a_long_email_goes_on_over_several_messages_with_the_buttons_on_the_last(tmp_path, monkeypatch):
     from tests.test_owner_channel import TG, build
     m, channel = build(tmp_path, monkeypatch)
     tid = m.store.create_task('Notes', [])['id']
@@ -192,13 +192,14 @@ async def test_send_to_approver_sends_the_rest_of_the_email_right_under_the_card
     await m.send_to_approver(text, kind='approval', ask=req.id)
     sent = [(t, body, mode, meta) for t, body, mode, meta in channel.sent]
     assert [t for t, *_ in sent] == [TG] * len(sent) and len(sent) >= 2
-    card, rest = sent[0], sent[1:]
-    assert card[3]['telegram_buttons'] and card[3].get('card_for') == f'#{req.id}'
-    for _, body, _, meta in rest:
+    *before, last = sent
+    assert last[3]['telegram_buttons'] and last[3].get('card_for') == f'#{req.id}'
+    for _, _, _, meta in before:
         assert 'telegram_buttons' not in meta and 'card_for' not in meta and 'card_more' not in meta
+    for _, _, _, meta in sent:
         assert int(meta['ask_request_id']) == req.id and meta['_prepared_exact']
-        assert body in LONG
-    words = ' '.join([block_of(card[1])] + [b for _, b, _, _ in rest])
+    assert all(body in LONG for _, body, _, _ in sent[1:])
+    words = ' '.join([block_of(sent[0][1])] + [b for _, b, _, _ in sent[1:]])
     assert ' '.join(words.split()) == ' '.join(LONG.split())
     await m.close_all()
 

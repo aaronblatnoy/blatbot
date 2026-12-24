@@ -570,7 +570,7 @@ def test_an_email_reply_card_shows_its_words_and_attaches_its_file(held_reply, r
     files = call.kwargs['files']
     assert [os.path.basename(f) for f in files] == [os.path.basename(reply_files)]
     shown, rows, _ = labels(m, req)
-    assert RC.BODY in shown and rows == [['Send', 'Draft', 'Edit', 'Skip']]
+    assert RC.BODY in shown and rows == [['Send', 'Draft'], ['Edit', 'Skip']]
 
 
 def test_a_long_email_reply_goes_on_under_the_card_and_never_as_a_text_file(held_reply, reply_files):

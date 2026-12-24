@@ -87,7 +87,7 @@
   ]
  },
  "merge": {
-  "telegram": "Merge acme/shop — fixing the cart total on the checkout page\n\nhttps://github.com/acme/shop/pull/12\n\n↩ fix the cart total on the shop · Fri 12/12 5:40 PM",
+  "telegram": "Merge acme/shop\n\nWhat it changes: Fixing the cart total on the checkout page.\n\nWhat merging does: Puts this on the main branch. Nothing is deployed by it.\n\nPull request: Number 12 on acme/shop\n\n↩ fix the cart total on the shop · Fri 12/12 5:40 PM",
   "buttons": [
    "Merge",
    "Edit",

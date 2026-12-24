@@ -108,9 +108,10 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     assert html.startswith('<b>Build cobalt-crm — Verify the activities-tab fix worked for Bram.')
     assert '↩ Dana Whitfield in Example Team Chat: can you move' in telegram.visible(rest)
     assert '<blockquote' not in html
-    assert 'Definition of done' not in html and len(telegram.visible(rest).splitlines()[0]) <= 90
+    # No summary was written of the brief: the card shows all of it, never only its header (2026-12-23).
+    assert 'Definition of done' in html and len(telegram.visible(rest).splitlines()[0]) <= 90
     assert telegram.visible(rest).count('Verify the activities-tab fix') == 1 and '…' not in telegram.visible(rest)
-    assert _labels(markup) == ['Start', 'Edit', 'Skip', 'More']
+    assert _labels(markup) == ['Start', 'Edit', 'Skip']          # all of it is shown: nothing for More to open
     full_html = telegram.to_html(askcard.full_text(card))
     # Opened: the same headline, then the brief from where the headline's sentence ends, as plain lines (no card
     # carries a quoted block, gate/cardspec.py).
@@ -211,6 +212,7 @@ def test_more_tap_opens_and_hide_folds_as_html(cards, monkeypatch):
     req = m.store.get_request(req.id)
     card = _card(m, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'cobalt-crm'})
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    markup = askcard.buttons(req.id, more='More', verb='Start', edit=True)
     meta = {'ask_request_id': req.id, 'telegram_buttons': markup, 'card_for': f'#{req.id}',
             'card_hash': askcard.card_hash(req), 'card_more': askcard.full_text(card)}
     row = m.store.add_outbox(f'tg:{OWNER_TG}', f'tg:{OWNER_TG}', 'telegram', rest, meta, 'approval')
@@ -226,12 +228,12 @@ def test_more_tap_opens_and_hide_folds_as_html(cards, monkeypatch):
     assert out['result'] == 'opened'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
     assert edit['parse_mode'] == 'HTML' and 'Definition of done' in edit['text'] and '<blockquote' not in edit['text']
-    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Start', 'Edit', 'Skip', 'Hide']
+    assert [b['text'] for row in edit['reply_markup']['inline_keyboard'] for b in row] == ['Start', 'Edit', 'Skip', 'Hide']
     out = asyncio.run(askcard.tap(m, tap_of(req.id, 'less')))
     assert out['result'] == 'folded'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
     assert edit['text'] == telegram.to_html(rest)
-    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Start', 'Edit', 'Skip', 'More']
+    assert [b['text'] for row in edit['reply_markup']['inline_keyboard'] for b in row] == ['Start', 'Edit', 'Skip', 'More']
     assert m.store.get_request(req.id).state == 'pending'      # opening a card decides nothing
     json.dumps(meta)
 

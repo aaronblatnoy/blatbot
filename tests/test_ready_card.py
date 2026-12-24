@@ -222,8 +222,8 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     req, text = ready_request(m)
     assert req.state == 'pending' and m.send_to_approver.await_count == 1
     shown, labels, markup, opened = laid_out(m, req)
-    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
-    assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
+    assert labels == [['Send', 'Draft'], ['Edit', 'Skip']]
+    assert [b['callback_data'] for row in markup for b in row] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
     lines = shown.split('\n')
     head = cardtemplates.task_header(READY['header'])
     assert lines[0] == head == 'Suggested task: Reply to Dana Lee about the vendor rating'
@@ -252,7 +252,7 @@ def test_a_long_reply_goes_on_under_the_card_and_stays_at_five_buttons(held_repl
     req, _ = ready_request(m, args={**HELD, 'body': long_body})
     text, markup, _opened, follow = askcard.render_card('', req.id, 'telegram', req=req, manager=m)
     labels = [[b['text'] for b in row] for row in markup]
-    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    assert labels == [['Send', 'Draft'], ['Edit', 'Skip']]
     assert sum(len(r) for r in labels) <= readycard.MAX_BUTTONS
     body = telegram.visible(text).split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1].split('\n…', 1)[0]
     assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
@@ -295,7 +295,7 @@ def test_an_option_list_the_run_did_not_declare_is_what_the_call_itself_can_do(h
     m = held_reply
     req, _ = ready_request(m, ready=None)
     shown, labels, _, _ = laid_out(m, req)
-    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    assert labels == [['Send', 'Draft'], ['Edit', 'Skip']]
     # Made by code, the header and the plan still keep the card rules.
     head = shown.split('\n')[0]
     assert cardrules.header_problem(head) == '' and head.startswith('Suggested task: ')
@@ -455,7 +455,7 @@ def test_edit_asks_for_the_change_and_the_card_comes_again_with_the_same_buttons
     again = m.store.get_request(req.id)
     shown, labels, _, _ = laid_out(m, again)
     assert 'Shorter now.' in shown and shown.split('\n')[0] == cardtemplates.task_header(READY['header'])
-    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    assert labels == [['Send', 'Draft'], ['Edit', 'Skip']]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -502,7 +502,7 @@ def test_an_old_email_card_checks_its_thread_and_does_not_send_when_it_changed(h
     assert m.store.get_request(req.id).state == 'pending'
     assert rerendered == [req.id]                                                   # the card comes again
     shown, labels, _, _ = laid_out(m, m.store.get_request(req.id))
-    assert line in shown and labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    assert line in shown and labels == [['Send', 'Draft'], ['Edit', 'Skip']]
     # Having been shown what changed, his next tap sends it.
     assert _tap(m, req, 'yes', text)['result'] == 'approved'
     m.caller.perform.assert_awaited_once_with(SEND, HELD)
