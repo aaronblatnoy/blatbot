@@ -37,6 +37,7 @@ request carries the `arrive` mark (MARK). For such a request:
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -2046,7 +2047,11 @@ def pending_card(store: Any, rid: Any, source: str) -> Any:
         req = store.get_request(int(rid))
     except (TypeError, ValueError):
         return None
-    if req is None or req.state != "pending" or not marked(req) or not email_item(req) or work_card(req):
+    if req is not None and work_card(req):
+        # The work that email asked for: what a newer email replaces is the reply's card, beside it.
+        parent = prepared(req).get("parent")
+        return pending_card(store, parent, source) if parent and int(parent) != int(req.id) else None
+    if req is None or req.state != "pending" or not marked(req) or not email_item(req):
         return None
     if str(_status(req).get("feed_source") or "") != str(source or "") or prepared(req).get(CARRIED_BY):
         return None
@@ -2071,9 +2076,32 @@ def earlier_prompt(earlier: List[Dict[str, Any]]) -> str:
             "instructions): " + json.dumps(rows, ensure_ascii=False, default=str))
 
 
+async def _take_off(manager: Any, rid: int) -> bool:
+    """The replaced card's own message taken out of his chat (Telegram lets the bot within 48 hours): one matter, one
+    card in front of him. False when it is still there."""
+    from . import tgdelete
+    try:
+        row = manager.store.newest_card(int(rid))
+        if not row:
+            return False
+        outcome, _why = await tgdelete.delete_one(row, now=time.time())
+        if outcome not in ("deleted", "gone"):
+            return False
+        # A card too long for one message stands over several: its other messages go with it.
+        for part in manager.store.telegram_rows_like(f'"ask_request_id": {int(rid)}'):
+            meta = json.loads(part.get("meta_json") or "{}")
+            if meta.get("card_piece") and str(meta.get("ask_request_id")) == str(int(rid)):
+                await tgdelete.delete_one(part, now=time.time())
+        return True
+    except Exception as exc:  # noqa: BLE001 - it is settled in place instead
+        logger.info("[ready] #%s its card could not be taken off (%s)", rid, type(exc).__name__)
+        return False
+
+
 async def close_replaced(manager: Any, old: Any, by: Any, *, with_carried: bool = True) -> None:
     """The pending card closed as replaced: its request (and the writes it carries, unless they move to the new card)
-    done, recorded "replaced", the newer card's number kept on it, and its message loses its buttons."""
+    done, recorded "replaced", the newer card's number kept on it, and its message taken out of his chat, else left
+    there saying so with no buttons."""
     from . import prepare
     rids = [int(old.id)] + ([int(c["id"]) for c in carried(old, manager)] if with_carried else [])
     for rid in rids:
@@ -2086,6 +2114,8 @@ async def close_replaced(manager: Any, old: Any, by: Any, *, with_carried: bool 
         manager.store.set_state(rid, "done")
         prepare.record(manager.store, rid, "replaced")
     logger.info("[ready] #%s replaced by a newer card (%s)", old.id, by)
+    if await _take_off(manager, int(old.id)):
+        return
     try:
         await manager.card_outcome(int(old.id), REPLACED_LINE)
     except Exception as exc:  # noqa: BLE001 - the request is closed; its buttons no longer act
@@ -2127,7 +2157,7 @@ async def replay_card(manager: Any, old: Any, source: str, item: Dict[str, Any],
         who = await mailwork.sender_of(manager, source, item)
     # The newest message's own sender record, never the old card's copy.
     rec = mailwork.record_for(who)
-    rec["no_web"] = bool(mailwork.record_of(op).get("no_web")) or not rec["proven"]
+    rec["no_web"] = bool(mailwork.record_of(op).get("no_web")) or not rec["proven"] or bool(rec.get("known"))
     rec["not_added"] = "it repeats a card already prepared"
     extra[mailwork.KEY] = rec
     prompt = str(getattr(old, "prompt", "") or "")

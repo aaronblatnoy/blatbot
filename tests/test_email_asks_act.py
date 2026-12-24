@@ -370,15 +370,18 @@ RILEY = "Riley Park <riley@example.net>"
 OWNER_HOME = "alex@example.net"
 
 
-def second_email(tmp_path, monkeypatch, *, sender=RILEY, checked="pass", how="named", decided="info"):
+def second_email(tmp_path, monkeypatch, *, sender=RILEY, checked="pass", how="named", decided="info", on_record=True,
+                 answers=None, before=None):
     """Incident C: a card is pending for Riley's email; a second email about the same title arrives. `checked`: the
-    receiving system's sender check on the second email ("pass", "fail", or None: its headers cannot be read)."""
+    receiving system's sender check on the second email ("pass", "fail", or None: its headers cannot be read).
+    `on_record`: Riley holds a record here. `answers`: sets what his mailbox and calendar answer instead."""
     from tests.test_mail_work_scopes import raw
     m, channel = _manager(tmp_path, monkeypatch)
     monkeypatch.setenv("ARRIVE_WORK_FIRST", "1")
     settings.invalidate()
-    p = m.store.create_person(display="Riley Park", note="a club member")
-    m.store.add_contact(p["id"], "email", "riley@example.net")
+    if on_record:
+        p = m.store.create_person(display="Riley Park", note="a club member")
+        m.store.add_contact(p["id"], "email", "riley@example.net")
     monkeypatch.setattr(originals, "owner_addresses", lambda store=None: {OWNER_HOME})
     old = pending_card(m, monkeypatch)
 
@@ -396,6 +399,10 @@ def second_email(tmp_path, monkeypatch, *, sender=RILEY, checked="pass", how="na
             raise RuntimeError("no such message")
         return headers[checked]
     monkeypatch.setattr(mailwork, "_read_raw", read_raw)
+    if answers is not None:
+        answers()
+    if before is not None:
+        before(m, old)
     thread = old.status["prepare"]["item"]["thread"] if how == "same thread" else "thread-title-2"
     mail = {"key": f"{SERVER}:msg-title-2", "title": ROW2["subject"], "detail": sender, "thread": thread,
             "when": "2026-12-18T23:30:00+00:00"}

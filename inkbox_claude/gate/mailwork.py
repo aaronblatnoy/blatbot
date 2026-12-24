@@ -14,7 +14,11 @@ has both private reads and a way to fetch an address, unless the sender is prove
   on his own people record or his own accounts (originals.owner_addresses) that is not the address of a mailbox the
   assistant watches (`watched_addresses`: those are shared inboxes other people send from). Anyone else is resolved
   exactly as an email to the assistant's own address is (a GateSession in email mode: store.trust_for on the
-  address); no person, or two people, is not on record.
+  address): a person who holds a role here. Anyone else whose message passes the check below is someone he has dealt
+  with (`dealt_with`: a kept contact, someone he has written to, or someone he has a calendar event with), or not on
+  record: nobody he has ever dealt with. (On 2026-12-23 a colleague he writes to and had met that afternoon was "not
+  on record", because only holding a role here counted.) Having dealt with him opens no system and no web: it means
+  their later email may replace the card waiting on their earlier one (`may_replace`), and that they are named.
 * proven (`proven`, `check_auth`): his own address and a person on record count as that person only when the
   message itself passed the receiving mail system's own sender check for the From domain. The message's headers are
   read by code through the mailbox's own read tool (raw form), and only the topmost authentication result, the one
@@ -26,7 +30,7 @@ has both private reads and a way to fetch an address, unless the sender is prove
   is not a plain reply). Asked only for a proven, trusted sender, and never with words that may concern patient
   information (arrive._withheld's rule).
 * the run's scopes (`access`):
-    - an unknown, unproven, not-on-record or automated sender: the mailbox's scopes, memory and stored files, and NO
+    - an unknown, unproven, not-on-record or automated sender, or one he has only dealt with: the mailbox's scopes, memory and stored files, and NO
       scope that can fetch an address (`fetching_scopes`, from the registry's own marks: the public web system's
       scopes and every scope with a web or browser tool); the executor also leaves the default web tools out
       (`cut_fetching`);
@@ -59,6 +63,7 @@ KEY = "work_scopes"              # prepare status: who sent it, proven or not, w
 OWNER = "the owner's own address"
 NOT_CONFIRMED = "the sender could not be confirmed"
 NOT_ON_RECORD = "the sender is not on record"
+HOLDS_NO_ROLE = "the sender holds no role here"
 AUTOMATED = "an automated sender"
 NO_ADDRESS = "no sender address"
 NO_JUDGMENT = "the scope decision is not available"
@@ -178,14 +183,88 @@ def _claimed(manager: Any, item: Dict[str, Any]) -> Dict[str, Any]:
             "person": person, "role": role, "session": s}
 
 
+# -- someone he has dealt with ---------------------------------------------------------------------------------------
+
+DEALT_DAYS = (365, 60)           # how far back and ahead a shared calendar event counts
+
+
+async def dealt_with(manager: Any, item: Dict[str, Any], address: str, *, reader: Any = None) -> str:
+    """How he has dealt with this address, in words, "" when he never has: a contact kept for a person; mail he sent to
+    it (each of his mailboxes, the one this email came to first); a calendar event they share that he made or accepted
+    (an invitation he never answered is only something a stranger sent). Read by code; a read that fails finds
+    nothing."""
+    from . import feeds, mailquote, mailthread, meetlinks
+    import time
+    from datetime import datetime, timezone
+    address = str(address or "").strip().lower()
+    if not address or not re.fullmatch(r"[^\s@\"'(){}<>:]+@[^\s@\"'(){}<>:]+", address):
+        return ""
+    if address in watched_addresses():
+        return ""                    # a mailbox the assistant reads: whoever sends from it is not known by it
+    contact = manager.store.find_contact("email", address)
+    if contact and contact.get("person_id"):
+        return "a contact"
+    read = reader or _read_raw
+    here = str(item.get("key") or "").partition(":")[0]
+    try:
+        boxes = sorted(feeds.accounts(), key=lambda a: a[0] != here)
+        here_ref = mailquote.message_ref(item)
+        if here_ref[0] and (here_ref[0], here_ref[1]) not in boxes:
+            boxes.insert(0, (here_ref[0], here_ref[1]))
+        calendars = sorted(feeds.accounts(calendar=True), key=lambda a: a[0] != here)
+    except Exception:  # noqa: BLE001 - no mailbox to look in
+        logger.warning("[arrive] his mailboxes could not be listed", exc_info=True)
+        return ""
+    for server, account in boxes:
+        try:
+            text = await read(f"mcp__{server}__search_gmail_messages", {
+                "user_google_email": account, "query": f"in:sent to:{address}", "page_size": 5, "include_headers": True})
+            rows = mailthread.sent_rows(str(text or ""))
+        except Exception as exc:  # noqa: BLE001 - the next mailbox may answer
+            logger.info("[arrive] %s: his sent mail could not be read (%s)", server, type(exc).__name__)
+            continue
+        # The whole address: one that only ends the same ("al@" in "sal@") is someone else's.
+        if any(address == a.lower() for r in rows for _name, a in getaddresses([str(r.get("to") or "")])):
+            return "he has written to them"
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+    now = time.time()
+    for server, account in calendars:
+        try:
+            text = await read(f"mcp__{server}__get_events", {
+                "user_google_email": account, "query": address, "time_min": iso(now - DEALT_DAYS[0] * 86400),
+                "time_max": iso(now + DEALT_DAYS[1] * 86400), "max_results": 25, "detailed": True})
+            events = meetlinks.parse(str(text or ""))
+        except Exception as exc:  # noqa: BLE001
+            logger.info("[arrive] %s: his calendar could not be read (%s)", server, type(exc).__name__)
+            continue
+        mine = account.lower()
+        for ev in events:
+            there = set(ev["responses"]) | set(ev["organizer"])
+            if ev["status"] != "cancelled" and address in there and (
+                    mine in ev["organizer"] or ev["responses"].get(mine) == "accepted"):
+                return "they share a calendar event"
+    return ""
+
+
 async def sender_of(manager: Any, source: str, item: Dict[str, Any], *, reader: Any = None) -> Dict[str, Any]:
-    """Who sent an arriving email: {"kind": "owner" | "person" | "unknown" | "nobody", "address", "who", "proven",
-    "session" (for a person)}. His own address and a person on record are proven by the message's own sender check
-    (`proven`); not proven, they are not on record ("unknown")."""
+    """Who sent an arriving email: {"kind": "owner" | "person" | "known" | "unknown" | "nobody", "address", "who",
+    "proven", "session" (for a person)}. His own address, a person on record and someone he has dealt with ("known") are
+    proven by the message's own sender check (`proven`); not proven, they are not on record ("unknown")."""
     got = _claimed(manager, item)
     got["proven"] = False
-    if got["kind"] not in ("owner", "person"):
+    if got["kind"] == "nobody":
         return got
+    if got["kind"] == "unknown":
+        how = ""
+        try:
+            how = await dealt_with(manager, item, got["address"], reader=reader)
+        except Exception:  # noqa: BLE001 - never a reason to lose the email: they stay not on record
+            logger.warning("[arrive] whether he has dealt with a sender could not be read", exc_info=True)
+        if not how:
+            return got
+        name = parseaddr(str(item.get("detail") or item.get("from") or item.get("sender") or ""))[0]
+        name = ownertext.one_line(name, 80) or got["address"]
+        got = {"kind": "known", "address": got["address"], "who": name, "person": name, "how": how, "proven": False}
     ok, why = await proven(item, got["address"], reader=reader)
     if not ok:
         logger.info("[arrive] %s: %s (%s)", str(item.get("key") or ""), NOT_CONFIRMED, why)
@@ -358,14 +437,18 @@ def record_for(who: Dict[str, Any]) -> Dict[str, Any]:
                            "needed": [], "added": [], "left_out": [], "not_added": "", "no_web": False}
     if who.get("person"):
         rec.update(person=who["person"], role=who.get("role") or "")
+    if who.get("kind") == "known":
+        # Someone he has dealt with, who holds no role here: named, but no system and no web is opened for them.
+        rec.update(known=str(who.get("how") or "known"), no_web=True)
     return rec
 
 
 def may_replace(who: Optional[Dict[str, Any]], card_sender: str) -> bool:
     """Whether a newer email may replace a pending card (gate/arrive.py tied_card): its sender passed the receiving
-    mail system's own check (sender_of: proven), and is the owner's own personal address or the very address the
-    pending card's own email came from. Anyone else never closes a card he was about to approve."""
-    if not isinstance(who, dict) or not who.get("proven") or who.get("kind") not in ("owner", "person"):
+    mail system's own check (sender_of: proven), and is the owner's own personal address, or the very address the
+    pending card's own email came from when that is a person on record or someone he has dealt with. Anyone else never
+    closes a card he was about to approve."""
+    if not isinstance(who, dict) or not who.get("proven") or who.get("kind") not in ("owner", "person", "known"):
         return False
     return who["kind"] == "owner" or (bool(card_sender) and str(who.get("address") or "") == address_of(card_sender))
 
@@ -393,7 +476,7 @@ async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str,
         return ([s for s in scopes if s not in fetch] if cut else scopes), rec
 
     if not trusted:
-        return kept(base, who["who"], cut=True)
+        return kept(base, HOLDS_NO_ROLE if who["kind"] == "known" else who["who"], cut=True)
     if not words or not widen:
         return kept(base, NOTHING_MORE, cut=False)
     if getattr(manager, "task_picker", None) is None:
@@ -477,6 +560,9 @@ def who_of(rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         return {"kind": "unknown", "address": str(rec.get("sender") or ""), "who": NOT_CONFIRMED, "proven": False}
     if rec.get("who") == OWNER:
         return {"kind": "owner", "address": str(rec.get("sender") or ""), "who": OWNER, "proven": True}
+    if rec.get("known"):
+        return {"kind": "known", "address": str(rec.get("sender") or ""), "who": HOLDS_NO_ROLE,
+                "person": rec.get("person") or "", "how": rec["known"], "proven": True}
     if rec.get("person"):
         return {"kind": "person", "address": str(rec.get("sender") or ""), "who": rec.get("who") or rec["person"],
                 "person": rec["person"], "role": rec.get("role") or "", "proven": True}
