@@ -119,11 +119,10 @@ def test_replayed_case_ends_in_one_held_card_not_i_could_not_finish(manager, mon
     from inkbox_claude.gate import ownertext
     from inkbox_claude import telegram
     full = telegram.visible(ownertext.unfold(card))
-    # Under its headline (2026-12-14: "Headline first"), what it will do (the call's fields), then the
-    # trigger: who asked and what the coding run found.
-    assert full.startswith("Change Dana Lee on Club Admin\n\nclub-admin: club_create_member\nemail: dana@example.org\n")
-    assert "semester: F26" in full
-    assert "\n🔧 " in full
+    # Under its header, what set it off (who asked and what the coding run found), then the call's own fields.
+    assert full.startswith("Approval needed: Change Dana Lee on Club Admin\n\n↩ Coding run · ")
+    assert "What: Create member on Club Admin\nEmail: dana@example.org\n" in full
+    assert "Semester: F26" in full and "club_create_member" not in full
     assert "You asked: “@blatbot create a login for dana lee” (Club Quant)." in full
     assert "The coding run in club-org/tail-web found it is not a code change: sign-in is gated by" in full
     assert not re.search(r"(?m)^#\d+ yes", card)

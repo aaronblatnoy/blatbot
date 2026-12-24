@@ -231,7 +231,7 @@ def test_add_a_step_after_b_is_one_held_call_and_one_card_whose_fields_are_the_c
     req = cardcases.held(m, "add a step after fit out the shop: paint the sign, two hours", ADD, call)
     got = cardcases.read_back(m, sent, req)
     lines = [ln for ln in got["telegram"].split("\n") if ln.strip()]
-    assert lines[0] == f"Add Paint the sign to {GOAL}"
+    assert lines[0] == f"Approval needed: Add Paint the sign to {GOAL}"
     for field in (f"Goal: {GOAL}", "Step: Paint the sign", "Waits on: Fit out the shop", "Takes: 2 hours",
                   "Who: I do it, with your yes", "Finish: 20 hours → 20 hours",
                   "Critical path: Sign the lease → Fit out the shop → Open the doors"):
@@ -240,7 +240,7 @@ def test_add_a_step_after_b_is_one_held_call_and_one_card_whose_fields_are_the_c
     assert not set(got["buttons"]) & set(writekinds.BANNED) and "Always allow" not in got["buttons"]
     for shown in (got["telegram"], got["opened"], got["imessage"]):
         assert "goal_step_add" not in shown and "a2" not in shown.split() and "#" not in shown
-    assert got["console"]["headline"] == f"Add Paint the sign to {GOAL}"
+    assert got["console"]["headline"] == f"Approval needed: Add Paint the sign to {GOAL}"
     # One held call, nothing changed before his press.
     held = [r for r in m.store.list_requests() if (r.status or {}).get("confirm")] \
         if hasattr(m.store, "list_requests") else [m.store.get_request(req.id)]
@@ -253,9 +253,9 @@ def test_add_a_step_after_b_is_one_held_call_and_one_card_whose_fields_are_the_c
     (REMOVE, {"goal": GOAL, "step": "Find a supplier", "how": "skip"}, f"Skip Find a supplier in {GOAL}", "Skip step"),
     (REMOVE, {"goal": GOAL, "step": "Find a supplier"}, f"Remove Find a supplier from {GOAL}", "Remove step"),
     (LINK, {"goal": GOAL, "step": "Find a supplier", "waits_on": "Fit out the shop"},
-     f"Make Find a supplier wait on Fit out the shop in {GOAL}", "Link steps"),
+     "Make Find a supplier wait on Fit out the shop", "Link steps"),
     (UNLINK, {"goal": GOAL, "step": "Open the doors", "waits_on": "Order the first stock"},
-     f"Stop Open the doors waiting on Order the first stock in {GOAL}", "Unlink steps"),
+     "Stop Open the doors waiting on Order the first stock", "Unlink steps"),
     (goaltools.RHYTHM_TOOL, {"goal": GOAL, "every_hours": 12}, f"Change how often I work on {GOAL}", "Set rhythm"),
     (goaltools.RHYTHM_TOOL, {"goal": GOAL, "paused": True}, f"Pause {GOAL}", "Pause goal"),
     (goaltools.GOAL_CHANGE_TOOL, {"goal": GOAL, "title": "Open the plant shop"}, f"Change the goal {GOAL}",
@@ -267,7 +267,8 @@ def test_every_change_has_its_own_template_headline_and_named_verb(tmp_path, mon
     m, sent = cardcases.owner_manager(tmp_path, monkeypatch)
     _shop(m)
     got = cardcases.read_back(m, sent, cardcases.held(m, "change the shop's plan", tool, args))
-    assert got["telegram"].split("\n")[0] == head
+    # The header names the change, the goal with it when all of it fits; the goal is always in the block below.
+    assert got["telegram"].split("\n")[0] == "Approval needed: " + head and "\nI would change\n" in got["telegram"]
     assert got["buttons"][:3] == [verb, "Edit", "Skip"]
 
 

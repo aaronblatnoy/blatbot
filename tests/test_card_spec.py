@@ -472,9 +472,11 @@ def test_every_card_kind_is_registered_with_the_rules_every_card_keeps():
         # A suggested task's steps are never on its card at rest (they stay in its record).
         assert steps["required"] is (kind in ("email own", "email own result", "email result"))
     assert cardspec.REPLY_HEADING == "I would reply"
-    assert cardspec.validate("held", "", [], []) == ["no header", "no button"]
-    assert cardspec.validate("held", telegram.QUOTE_START + "x" + telegram.QUOTE_END, [[{"text": "Run"}]], []) == \
-        ["a quoted block"]
+    assert cardspec.validate("access", "", [], []) == ["no header", "no button"]
+    assert {"no header", "no button"} <= set(cardspec.validate("held", "", [], []))
+    for kind in ("access", "held"):
+        assert "a quoted block" in cardspec.validate(kind, telegram.QUOTE_START + "x" + telegram.QUOTE_END,
+                                                     [[{"text": "Run"}]], [])
 
 
 # ---------------------------------------------------------------------------------------------

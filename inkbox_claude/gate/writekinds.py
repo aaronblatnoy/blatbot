@@ -64,6 +64,7 @@ WOULD: Dict[str, str] = {
     "archive": "I would archive",      # a change to an email itself: out of the inbox
     "label": "I would label",          # a label on an email
     "mark_read": "I would mark it read",   # an email marked read
+    "run": "I would run",              # a browser step, a command or a script, held for his yes (gate/approvalcard.py)
 }
 # Words no button that starts or approves a write may carry.
 BANNED = ("Yes", "No", "Approve", "Reject", "Allow")

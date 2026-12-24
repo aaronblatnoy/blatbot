@@ -523,7 +523,7 @@ def test_a_held_cancel_of_its_own_follow_up_is_named_by_its_real_verb(cards, mon
     shown, markup, _full, _ = askcard.render_card(text, req.id, 'telegram', req=req, manager=m)
     shown = telegram.visible(shown).strip()
     lines = shown.split('\n')
-    assert lines[0] == 'Save Dana reply as draft: cancel follow-up'
+    assert lines[0] == 'Approval needed: Cancel follow-up'
     assert 'Follow-up: Try the send to Dana again' in lines
     assert any(ln.startswith('Due: ') for ln in lines)
     assert f'id: {fid}' not in shown and 'on the server' not in shown and 'followup' not in shown

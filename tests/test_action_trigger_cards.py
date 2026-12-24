@@ -1,25 +1,22 @@
-"""Ask cards show what Blatbot will do, then what triggered it, laid out for reading (owner's rule,
-2026-12-10).
+"""A held write's card, from the call and what set it off, laid out as a suggested task is (the owner,
+2026-12-24; gate/approvalcard.py; the rules it is held to: tests/test_approval_card_format.py).
 
-On Telegram (parse_mode=HTML) a card at rest is:
+On Telegram (parse_mode=HTML) a card is:
 
-    <b>💬 Example Team Chat</b>
-    the exact message, plain
-    <i>↩ Dana Whitfield: her own words, whole, joined on one line · 3:08 PM</i>
-    [Approve] [Reject] [More]
+    <b>Approval needed: Send a Telegram message to Example Team Chat</b>
+    <i>↩ Dana Whitfield · Example Team Chat · 3:08 PM</i>
+    <b>Original message</b>, its From / In / Date lines, then her own words, whole
+    <b>I would send</b>, its To / On lines, then the exact message, whole
+    [Send] [Edit] [Skip]
 
-(The earlier version with two quote boxes was too much, 2026-12-10.) The sender shows only
-when it differs from the header's destination. No "Why:", no "from your Telegram", no "#N", nothing said twice; More swaps in the same layout
-with every part whole. No part is ever cut, only summarized (2026-12-12): the
-message that would go out is whole at rest; a long explaining part (their words, a brief) is a kept
-model summary at rest, or with no summary (no model in tests) not at rest at all, and always whole
-behind More. Fictional people and ids only."""
+No "Why:", no "from your Telegram", no "#N", nothing said twice; More only when the opened card shows more. No part is
+ever cut or summarized. Fictional people and ids only."""
 import asyncio
 import json
 import re
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, ownertext
+from inkbox_claude.gate import askcard, cardspec, ownertext
 from tests.test_askcard import OWNER_TG, cards, tap_of  # noqa: F401
 from tests.test_prepare import make_request, manager  # noqa: F401
 
@@ -53,27 +50,24 @@ def test_no_reply_handle_anywhere():
     assert ownertext.reply_handle(472, edit=True) == ''
 
 
-def test_message_card_is_destination_message_source_and_their_words(manager):
+def test_message_card_is_header_source_their_words_and_the_message(manager):
     req = _chat_req(manager)
     words = 'sure, moving it to Thurs 3:30 <ok?>'
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': words, 'reply_to': 9})
-    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    rest, markup = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
     html = telegram.to_html(rest)
-    lines = html.split('\n')
-    assert lines[0].startswith('<b>Telegram Example Team Chat — sure, moving it to Thurs 3:30')
-    assert '↩ Dana Whitfield: can you move the &lt;b&gt;3:30&lt;/b&gt;' in html
-    assert '…' not in telegram.visible(rest)
-    assert '<i>' in html and '<blockquote' not in html
+    assert html.startswith('<b>Approval needed: Send a Telegram message to Example Team Chat</b>\n\n'
+                           '<i>↩ Dana Whitfield · Example Team Chat · ')
+    assert '<b>Message:</b> can you move the &lt;b&gt;3:30&lt;/b&gt;' in html and '<blockquote' not in html
     shown = telegram.visible(rest)
-    for gone in ('Why', 'from your Telegram', 'reply to their message', '→'):
+    assert 'I would send\nTo: Example Team Chat\nOn: Telegram\n\nMessage: ' + words in shown
+    for gone in ('Why', 'from your Telegram', 'reply to their message', '→', '…'):
         assert gone not in shown
     assert not re.search(r'#\d', shown)
-    # The headline carries the whole message: opened, the card shows nothing more, so it has no More
-    # (the owner's decision, 2026-12-14: More only when expanding adds something).
     assert _labels(markup) == ['Send', 'Edit', 'Skip']
 
 
-def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
+def test_long_message_and_the_message_that_asked_are_each_whole_and_once(manager):
     item = {**CHAT_ITEM, 'messages': [
         {'sender': 'Lee Park', 'text': 'photo', 'when': '2026-12-10T20:05:00+00:00'},
         {'sender': 'Dana Whitfield', 'text': 'did this work for Bram? ' + 'Really need it visible. ' * 30,
@@ -81,45 +75,24 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     req = _chat_req(manager, item)
     words = 'on it, the list is empty this week. ' + ('More detail here. ' * 40)
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': words})
-    rest, markup = askcard.deliverable(card, req.id, 'telegram')
-    assert _labels(markup) == ['Send', 'Edit', 'Skip', 'More']
+    rest, markup = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
+    assert _labels(markup) == ['Send', 'Edit', 'Skip']
     shown = telegram.visible(rest)
-    # The message is whole at rest (never cut, never summarized); their long words, with no summary
-    # (no model in tests), are not at rest: the trigger line is who and when, the words behind More.
-    assert words.strip() in shown and shown.count('on it, the list is empty this week.') == 1
-    assert '↩ Dana Whitfield · ' in shown and 'did this work for Bram?' not in shown
-    assert '…' not in shown and 'Lee Park' not in shown
-    full = askcard.full_text(card)
-    opened = telegram.visible(full)
-    # Opened: the whole message and the whole trigger, each exactly once, the same headline once.
-    assert opened.count(words.strip()) == 1
-    assert opened.startswith('Telegram Example Team Chat\n') and opened.count('Example Team Chat') == 1
-    assert opened.count('did this work for Bram?') == 1
-    assert 'photo' not in opened          # only the message that asked
-    assert 'Why' not in opened
-    assert len(opened) <= 4096
+    assert shown.count(words.strip()) == 1 and shown.count(('Really need it visible. ' * 30).strip()) == 1
+    assert '↩ Dana Whitfield · Example Team Chat · ' in shown
+    assert '…' not in shown and 'Lee Park' not in shown and 'photo' not in shown      # only the message that asked
+    assert 'Why' not in shown and len(shown) <= 4096
 
 
-def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
+def test_agent_card_has_its_whole_brief_and_nothing_for_more_to_open(manager):
     req = _chat_req(manager)
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'cobalt-crm'})
-    rest, markup = askcard.deliverable(card, req.id, 'telegram')
-    html = telegram.to_html(rest)
-    assert html.startswith('<b>Build cobalt-crm — Verify the activities-tab fix worked for Bram.')
-    assert '↩ Dana Whitfield in Example Team Chat: can you move' in telegram.visible(rest)
-    assert '<blockquote' not in html
-    # No summary was written of the brief: the card shows all of it, never only its header (2026-12-23).
-    assert 'Definition of done' in html and len(telegram.visible(rest).splitlines()[0]) <= 90
-    assert telegram.visible(rest).count('Verify the activities-tab fix') == 1 and '…' not in telegram.visible(rest)
-    assert _labels(markup) == ['Start', 'Edit', 'Skip']          # all of it is shown: nothing for More to open
-    full_html = telegram.to_html(askcard.full_text(card))
-    # Opened: the same headline, then the brief from where the headline's sentence ends, as plain lines (no card
-    # carries a quoted block, gate/cardspec.py).
-    assert full_html.startswith('<b>Build cobalt-crm — Verify the activities-tab fix worked for Bram.</b>')
-    assert '\n\nBackground: Long detail' in full_html and 'Definition of done' in full_html
-    assert '<blockquote' not in full_html
-    # The one-line task is not repeated over the brief that starts with it.
-    assert telegram.visible(askcard.full_text(card)).count('Verify the activities-tab fix') == 1
+    rest, markup = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
+    html, shown = telegram.to_html(rest), telegram.visible(rest)
+    assert html.startswith('<b>Approval needed: Start a coding agent on cobalt-crm</b>') and '<blockquote' not in html
+    assert 'I would start\nRepository: cobalt-crm\n\nBrief:\n' + BRIEF in shown
+    assert shown.count('Verify the activities-tab fix') == 1 and '…' not in shown
+    assert _labels(markup) == ['Start', 'Edit', 'Skip']
 
 
 def test_email_trigger_shows_its_source_line_and_subject(manager):
@@ -132,18 +105,17 @@ def test_email_trigger_shows_its_source_line_and_subject(manager):
     req = manager.store.get_request(req.id)
     card = _card(manager, req, 'mcp__example-mail__send_email',
                  {'to': ['reed@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Reed,\n\nHere it is.'})
-    rest, _ = askcard.deliverable(card, req.id, 'telegram')
+    rest, _ = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
     shown = telegram.visible(rest)
-    assert shown.startswith('Reply to Reed Lane\n\nRe: Thursday deck\n\nHi Reed,\n\nHere it is.')
-    assert '↩ Reed Lane: Can you send the deck tonight?' in shown
-    assert '…' not in shown
-    assert '↩ Reed Lane: Can you send the deck tonight?' in telegram.visible(askcard.full_text(card))
-    assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
+    assert shown.startswith('Approval needed: Reply to Reed Lane about Thursday deck\n\n↩ Reed Lane · email · Tue 12/8 12:24 PM')
+    assert 'Subject: Thursday deck\n\nMessage: Can you send the deck tonight?' in shown
+    assert 'I would reply\nTo: Reed Lane <reed@example.org>\nSubject: Re: Thursday deck\n\nMessage:\nHi Reed,\n\nHere it is.' in shown
+    assert '…' not in shown and 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
 
 
-def test_every_kind_of_card_stays_under_the_cap(manager):
-    """Long heads, long messages, long triggers, a lead_why, an extra_why: at rest and opened always one
-    Telegram message, every part whole, what does not fit continuing right under the card."""
+def test_every_kind_of_card_goes_whole_over_messages_telegram_takes(manager):
+    """Long heads, long messages, long triggers, a lead_why, an extra_why: every message one Telegram takes, every
+    part whole, in order (cardspec.continued)."""
     item = {**CHAT_ITEM, 'title': 'Dana Whitfield: ' + 'word ' * 600, 'detail': 'G' * 300}
     req = _chat_req(manager, item)
     calls = [
@@ -155,27 +127,24 @@ def test_every_kind_of_card_stays_under_the_cap(manager):
     ]
     for tool, args in calls:
         card = _card(manager, req, tool, args, why=LONG_WHY * 3, extra_why=LONG_WHY, lead_why=LONG_WHY)
-        if tool.endswith('__send_email'):
-            # An email's own words are never cut, at rest either (2026-12-12): at rest and opened the
-            # card is one Telegram message, and what does not fit follows whole right under it.
-            rest, _, more, follow = askcard.render_card(card, req.id, 'telegram')
-            assert len(telegram.visible(rest)) <= askcard.CARD_ROOM and len(telegram.visible(more)) <= askcard.CARD_ROOM
-            shown = telegram.visible(rest).split('\n\n', 2)[2].partition('\n\n↩')[0]   # under the subject
-            assert ' '.join((shown + ' ' + ' '.join(follow)).split()) == ' '.join(args['body'].split())
-            continue
-        rest, _, more, follow = askcard.render_card(card, req.id, 'telegram')
-        assert len(telegram.visible(rest)) <= askcard.CARD_ROOM and len(telegram.visible(more)) <= askcard.CARD_ROOM
-        assert all('…' not in telegram.visible(x) for x in [rest, more] + follow)
+        rest, _, more, follow = askcard.render_card(card, req.id, 'telegram', req=req, manager=manager)
+        assert follow == [] and more                    # the other write of the job is behind More
+        for face in (rest, more):
+            parts = [telegram.visible(p) for p in cardspec.continued(face)]
+            assert all(len(p) <= askcard.CARD_ROOM and '…' not in p for p in parts)
+            assert ' '.join(' '.join(parts).split()) == ' '.join(telegram.visible(face).split())
+        for words in [str(v) for k, v in args.items() if k in ('brief', 'body', 'text')]:
+            assert ' '.join(words.split()) in ' '.join(telegram.visible(rest).split())
 
 
-def test_imessage_gets_the_opened_card_once_in_the_same_order(manager):
+def test_imessage_gets_the_card_once_in_the_same_order(manager):
     req = _chat_req(manager)
-    card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'cobalt-crm'})
-    text, markup = askcard.deliverable(card, req.id, 'imessage')
-    assert markup is None and 'Definition of done' in text
-    assert text.startswith('Build cobalt-crm — Verify the activities-tab fix')
-    assert text.count('Verify the activities-tab fix') == 1
-    assert '\n↩ Dana Whitfield in Example Team Chat: can you move the <b>3:30</b>' in text
+    card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'cobalt-crm'}, extra_why='It goes first.')
+    text, markup = askcard.deliverable(card, req.id, 'imessage', req=req, manager=manager)
+    assert markup is None and text.startswith('Approval needed: Start a coding agent on cobalt-crm\n\n↩ Dana Whitfield')
+    assert text.index('Original message') < text.index('I would start') < text.index('Definition of done')
+    assert text.count('Verify the activities-tab fix') == 1 and 'can you move the <b>3:30</b>' in text
+    assert text.endswith('\n\nRelated: It goes first.')             # no More there: what it opens follows the card
     assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
 
 
@@ -279,13 +248,12 @@ def test_trigger_is_the_asking_messages_not_a_transcript(manager):
         {'sender': 'Dana Whitfield', 'text': '@example_owner', 'when': '2026-12-10T18:28:19+00:00'}]}
     req = _chat_req(manager, item)
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'checking now'})
-    rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram')[0])
-    assert rest.startswith('Telegram Example Team Chat — checking now')
+    rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)[0])
     assert '…' not in rest
-    trig = rest.split('\n\n')[-1]
-    # One line: the messages that asked, joined, attachments as marks, then the time.
-    assert trig.startswith('↩ Dana Whitfield: did this work for Bram? if he cannot see it it does not exist')
-    assert '📷 Did we miss this? @example_owner' in trig and trig.endswith('PM') and '\n' not in trig
+    original = rest.partition('Original message\n')[2].partition('\n\nI would send')[0]
+    # The messages that asked, attachments as marks.
+    assert 'did this work for Bram? if he cannot see it it does not exist' in original
+    assert '📷 Did we miss this? @example_owner' in ' '.join(original.split())
     assert 'photo' not in rest and 'Understood' not in rest and 'Understood' not in rest and 'respond within' not in rest
 
 
@@ -302,8 +270,9 @@ def test_group_trigger_names_chat_unless_headline_already_does(manager):
         assert 'who has moved the needle most for outbound' in line
         assert line.count('Cobalt HQ Team Chat') == (0 if header.startswith('Telegram') else 1)
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': 'Report on outbound movers.', 'repo': 'outbound'})
-    rest, _ = askcard.deliverable(card, req.id, 'telegram')
-    assert '↩ Luke Ashworth in Cobalt HQ Team Chat: who has moved the needle most for outbound' in telegram.visible(rest)
+    rest, _ = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
+    assert '↩ Luke Ashworth · Cobalt HQ Team Chat · ' in telegram.visible(rest)
+    assert 'Message: who has moved the needle most for outbound' in telegram.visible(rest)
     assert '…' not in telegram.visible(rest)
 
 
@@ -324,20 +293,16 @@ def test_headline_preserves_and_bounds_trigger_without_repeating_action():
 def test_imessage_shows_a_long_email_draft_whole(manager):
     """iMessage has no More: an 1,800-character draft goes whole, in one text, before a yes."""
     req = _chat_req(manager)
-    body = ('Hi Dana,\n\n' + ''.join(f'Sentence {i} of the draft goes here. ' for i in range(50))
+    body = ('Hi Dana,\n\n' + ''.join(f'Sentence {i} of the draft goes here. ' for i in range(50)).rstrip()
             + '\n\nBest,\nRobin')
     assert len(body) >= 1800
     card = _card(manager, req, 'mcp__example-mail__send_email',
                  {'to': ['dana@example.org'], 'subject': 'Re: deck', 'body': body})
-    im, markup = askcard.deliverable(card, req.id, 'imessage')
-    assert markup is None and im.startswith('Email dana@example.org\n\nRe: deck')
-    assert 'Sentence 49 of the draft goes here.' in im and 'Best,\nRobin' in im
-    assert im.count('Sentence 30 of the draft') == 1
-    assert '↩ Dana Whitfield in Example Team Chat: can you move' in im
-    rest, markup = askcard.deliverable(card, req.id, 'telegram')
-    assert body in telegram.visible(rest)                                         # whole at rest too (2026-12-12)
-    assert 'More' not in _labels(markup)          # nothing is hidden, so nothing to open (2026-12-12)
-    assert 'Sentence 49 of the draft goes here.' in telegram.visible(askcard.full_text(card))
+    im, markup = askcard.deliverable(card, req.id, 'imessage', req=req, manager=manager)
+    assert markup is None and im.startswith('Approval needed: Email dana@example.org about deck\n\n↩ Dana Whitfield')
+    assert im.count(body) == 1 and 'can you move' in im
+    rest, markup = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
+    assert body in telegram.visible(rest) and 'More' not in _labels(markup)
 
 
 def test_over_the_limit_the_permission_line_stays():

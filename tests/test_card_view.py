@@ -67,6 +67,9 @@ def agrees(v, sent_entry):
     buttons; every part of the card at rest is one of the data's parts, and nothing is left over."""
     _, text, _, meta = sent_entry
     rest, more = telegram.visible(text), telegram.visible(meta.get('card_more') or '')
+    behind = labels({'telegram_buttons': meta.get('card_more_buttons') or []})
+    if behind and more == rest:
+        more = ''                   # More only adds Always allow there (askcard.at_rest); the console shows it at once
     assert v['telegram'] == {'rest': rest, 'opened': more}
     assert v['headline'] == rest.split('\n', 1)[0]
     left = rest[len(v['headline']):]
@@ -77,7 +80,8 @@ def agrees(v, sent_entry):
     if more:
         for part in v['words_opened'] + [v['trigger_opened']]:
             assert part in more
-    assert [b['label'] for b in v['buttons']] == labels(meta)
+    want = [x for x in labels(meta) if x != 'More' or more] + [x for x in behind if x == 'Always allow']
+    assert sorted(b['label'] for b in v['buttons']) == sorted(want)
     for s in strings(v):
         assert '…' not in s and '...' not in s, s
 
@@ -103,7 +107,7 @@ def test_an_email_card_as_data_is_the_telegram_card_and_the_email_in_parts(tmp_p
     delivered(m, req.id)
     v = view(m, req.id)
     agrees(v, sent[-1])
-    assert v['kind'] == 'email' and v['state'] == 'waiting' and v['headline'] == 'Reply to Dana Whitfield'
+    assert v['kind'] == 'email' and v['state'] == 'waiting' and v['headline'] == 'Approval needed: Reply to Dana Whitfield about Review the outline'
     email = v['email']
     assert email['subject'] == 'Re: Review the outline' and email['to_name'] == 'Dana Whitfield'
     assert email['body'] == 'The outline looks good.\n\nBest,\nRobin'
@@ -133,7 +137,7 @@ def test_a_message_to_a_chat_shows_its_words_whole(tmp_path):
     same_unsent(m, req.id, v)
 
 
-def test_a_code_card_uses_the_kept_summary_and_a_read_calls_no_model(tmp_path, monkeypatch):
+def test_a_code_card_has_its_whole_brief_and_a_read_calls_no_model(tmp_path, monkeypatch):
     m, sent = _telegram_owner(tmp_path)
     calls = stub(monkeypatch)
     req = chat_req(m, '4242:92', words='could the tracker get a CSV export?')
@@ -143,15 +147,14 @@ def test_a_code_card_uses_the_kept_summary_and_a_read_calls_no_model(tmp_path, m
     asyncio.run(m.send_to_approver(asyncio.run(askcard.held_card(m, req, confirm)), kind='approval', ask=req.id))
     delivered(m, req.id)
     made = len(calls)
-    assert made >= 1
+    assert made == 0                                            # no model writes any of a held write's card
     v = view(m, req.id)
     agrees(v, sent[-1])
-    assert v['kind'] == 'code' and ACTION_SAYS in v['words'] and v['brief'] == BRIEF
-    assert v['more'] and BRIEF.split('\n\n')[-1] in v['telegram']['opened']
+    assert v['kind'] == 'code' and v['brief'] == BRIEF and BRIEF in v['telegram']['rest'] and not v['more']
     # A read never writes a summary: the model is down now, and the card reads the same with no Telegram row.
     stub(monkeypatch, fail=True)
     again = same_unsent(m, req.id, v)
-    assert ACTION_SAYS in again['words'] and len(calls) == made
+    assert again['words'] == v['words'] and len(calls) == made
 
 
 def test_a_question_is_the_card_and_its_answers_are_buttons(tmp_path):
@@ -216,7 +219,7 @@ def test_a_phrased_web_step_keeps_its_phrase_and_a_read_never_phrases_again(tmp_
     assert m._phrase_confirmation.await_count == 1
     v = view(m, req.id)
     agrees(v, sent[-1])
-    assert v['kind'] == 'web' and v['headline'].startswith('Click Send Reset Link')
+    assert v['kind'] == 'web' and v['headline'] == 'Approval needed: Click Send Reset Link'
     assert any('click Send Reset Link on the tracker sign-in page' in w for w in v['words'] + [v['telegram']['rest']])
     m._phrase_confirmation = AsyncMock(side_effect=AssertionError('a read phrased the step'))
     same_unsent(m, req.id, v)
@@ -337,7 +340,7 @@ def test_the_requests_endpoint_keeps_its_fields_and_adds_the_card(tmp_path):
     before = api.requests(m.store, 'pending')
     assert [{k: v for k, v in r.items() if k != 'card'} for r in rows] == before
     card = next(r['card'] for r in rows if r['id'] == req.id)
-    assert card['headline'] == 'Reply to Dana Whitfield' and card['kind'] == 'email'
+    assert card['headline'] == 'Approval needed: Reply to Dana Whitfield about Review the outline' and card['kind'] == 'email'
     json.dumps(card)                                            # served as JSON as it is
     assert 'card' not in asyncio.run(api.requests_view(m, 'done'))[0] if api.requests(m.store, 'done') else True
     with pytest.raises(api.ValidationError):

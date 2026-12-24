@@ -11,7 +11,7 @@ import re
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, mailquote, ownertext, prepare
+from inkbox_claude.gate import approvalcard, askcard, cardspec, mailquote, ownertext, prepare
 from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
 from tests.test_askcard_multi import finish_family
 from tests.test_prepare import ARGS, WRITE, check, make_request, manager, park  # noqa: F401
@@ -61,11 +61,11 @@ def mailbox(monkeypatch):
 TRIG = ownertext.TRIGGER
 
 
-def trigger_of(text):
-    """The trigger part of an opened card: its source line and the email's words, as plain text."""
-    full = ownertext.unfold(text)
-    assert TRIG in full
-    return telegram.visible(full.partition(TRIG)[2])
+def original_of(text):
+    """The email the card answers, as the card shows it: its header lines and its words, as plain text."""
+    shown = telegram.visible(ownertext.unfold(text))
+    assert TRIG in ownertext.unfold(text) and 'Original email\n' in shown
+    return re.split(r'\n\nI would ', shown.partition('Original email\n')[2])[0]
 
 
 def parked(m, **kw):
@@ -115,7 +115,7 @@ def test_bare_forward_keeps_the_message_and_empty_stays_empty():
 # read once, kept on the ask, shown on the card
 # ---------------------------------------------------------------------------------------------
 
-def test_mail_ask_card_shows_the_email_under_the_draft(manager, mailbox):
+def test_mail_ask_card_shows_the_email_over_the_draft(manager, mailbox):
     req, text = parked(manager)
     assert len(mailbox['reads']) == 1
     tool, args = mailbox['reads'][0]
@@ -124,34 +124,32 @@ def test_mail_ask_card_shows_the_email_under_the_draft(manager, mailbox):
     kept = manager.store.get_request(req.id).status['prepare']['email']
     assert kept['key'] == 'example-mail:message-one' and 'we accept the offer' in kept['body']
     full = telegram.visible(ownertext.unfold(text))
-    assert full.index('Re: Review the outline') < full.index(ARGS['body']) < full.index('↩ Dana Whitfield: Hi Robin,')
-    trig = trigger_of(text)
-    assert trig.startswith('↩ Dana Whitfield: Hi Robin,') and trig.endswith(' · Tue 12/8 9:14 PM')
-    assert 'Here is our offer' not in trig and '555 0100' not in trig
+    assert '\n\n↩ Dana Whitfield · email · Tue 12/8 9:14 PM\n\nOriginal email\n' in full
+    assert full.index('Message:\nHi Robin,') < full.index('I would reply') < full.index(ARGS['body'])
+    orig = original_of(text)
+    assert orig.startswith('From: Dana Whitfield <dana@example.com>\nTo: ')
+    assert 'Date: Tue, Dec 8, 9:14 PM\nSubject: Review the outline' in orig
+    assert 'Here is our offer' not in orig and '555 0100' not in orig
     assert 'Why' not in full
     assert not re.search(r'(?m)^#\d+ yes', text)
 
 
-def test_the_emails_own_subject_is_shown_in_the_quote(manager, mailbox):
+def test_the_emails_own_subject_is_shown_with_it(manager, mailbox):
     mailbox['state']['text'] = content(subject='Offer for the outline work')
     _, text = parked(manager)
-    assert trigger_of(text).startswith('↩ Dana Whitfield: Offer for the outline work')
+    assert '\nSubject: Offer for the outline work\n' in original_of(text)
 
 
-def test_telegram_card_quotes_the_email_and_nothing_in_it_formats(manager, mailbox):
+def test_telegram_card_shows_the_email_and_nothing_in_it_formats(manager, mailbox):
     mailbox['state']['text'] = content(body='Plain <b>x</b> *y* _z_ `w` ' + QE + ' tricky ' + QS + ' ok\n\nBest,\nDana')
     req, text = parked(manager)
-    tg, markup = askcard.deliverable(text, req.id, 'telegram')
+    tg, markup = askcard.deliverable(text, req.id, 'telegram', req=req, manager=manager)
     html = telegram.to_html(tg)
-    lines = html.split('\n')
-    assert lines[0] == '<b>Reply to Dana Whitfield</b>' and lines[2] == 'Re: Review the outline'
-    assert '↩ Dana Whitfield: Plain' in telegram.visible(tg)
+    assert html.startswith('<b>Approval needed: Reply to Dana Whitfield about Review the outline</b>\n\n<i>↩ Dana Whitfield')
     assert '…' not in telegram.visible(tg)
-    assert '<blockquote' not in html and '<i>↩ Dana Whitfield' in html
-    assert '<b>x</b>' not in html
-    assert [b['text'] for row in markup for b in row] == ['Send', 'Edit', 'Skip', 'More']
-    full = askcard.full_text(text)
-    assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in telegram.visible(full) and ARGS['body'] in full
+    assert '<blockquote' not in html and '<b>x</b>' not in html
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Edit', 'Skip']
+    assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in telegram.visible(tg) and ARGS['body'] in telegram.visible(tg)
 
 
 def test_send_and_edit_carry_an_old_quote_as_plain_lines_with_no_parse_mode(monkeypatch):
@@ -175,43 +173,21 @@ def test_send_and_edit_carry_an_old_quote_as_plain_lines_with_no_parse_mode(monk
     assert calls[1][1]['text'].endswith('#9\n\nApproved.')
 
 
-def test_huge_email_is_whole_across_the_card_and_its_follow_on_and_the_draft_is_whole(manager, mailbox):
-    mailbox['state']['text'] = content(body='lorem ' * 4000)
-    req, text = parked(manager)
-    trig = trigger_of(text)
-    assert ('lorem ' * 4000).strip() in trig and '…' not in trig
-    later = []
-    tg, _, more, follow = askcard.render_card(text, req.id, 'telegram', more_follow=later)
-    assert len(telegram.visible(tg)) <= askcard.CARD_ROOM and len(telegram.visible(more)) <= askcard.CARD_ROOM
-    # No summary in tests: their words are not at rest (who and when only) and nothing goes with the
-    # card; opened, they are whole across the card and what More sends under it.
-    assert telegram.visible(tg).endswith('↩ Dana Whitfield · Tue 12/8 9:14 PM') and 'lorem' not in telegram.visible(tg)
-    assert follow == [] and later
-    opened = telegram.visible(more).partition('↩ Dana Whitfield: ')[2].rpartition(' · ')[0]
-    assert ' '.join((opened + ' ' + ' '.join(later)).split()) == ' '.join(('lorem ' * 4000).split())
-    assert ARGS['body'] in askcard.full_text(text) and ARGS['body'] in telegram.visible(tg)
-    assert len(telegram.chunks(tg)) == 1
-
-
-def test_long_draft_cuts_the_email_never_the_draft(manager, mailbox):
+def test_huge_email_and_the_draft_are_whole_over_the_messages_the_card_takes(manager, mailbox):
     mailbox['state']['text'] = content(body='lorem ' * 4000)
     longer = {**ARGS, 'body': 'draft ' * 600}                     # 3600 characters
     req, _ = make_request(manager)
-    asyncio.run(park(manager, req, args=longer))
+    req = asyncio.run(park(manager, req, args=longer))
     text = manager.send_to_approver.call_args.args[0]
-    full = askcard.full_text(text)
-    assert longer['body'].strip() in full
-    later = []
-    shown, _, more, follow = askcard.render_card(text, req.id, 'telegram', more_follow=later)
-    assert len(telegram.visible(more)) <= askcard.CARD_ROOM and longer['body'].strip() in telegram.visible(more)
-    assert follow == [] and later and all(p in ('lorem ' * 4000) for p in later)   # the email continues on More
-    assert trigger_of(text).startswith('↩ Dana Whitfield')        # the source stays
-    shorter = {**ARGS, 'body': 'draft ' * 400}
-    req2, _ = make_request(manager, key='example-mail:message-two')
-    mailbox['state']['text'] = content(body='lorem ' * 4000, mid='message-two')
-    asyncio.run(park(manager, req2, args=shorter))
-    text2 = manager.send_to_approver.call_args.args[0]
-    assert shorter['body'].strip() in askcard.full_text(text2) and ('lorem ' * 4000).strip() in trigger_of(text2)
+    tg, _, more, follow = askcard.render_card(text, req.id, 'telegram', req=req, manager=manager)
+    assert follow == [] and more == '' and '…' not in tg
+    parts = [telegram.visible(p) for p in cardspec.continued(tg)]
+    assert len(parts) > 2 and all(telegram._u16(p) <= askcard.CARD_ROOM for p in parts)
+    said = ' '.join(' '.join(parts).split())
+    assert said.count('lorem') == 4000 and said.count('draft') == 600
+    assert 'draft draft' in parts[-1]                             # what he approves ends on the one with the buttons
+
+
 
 
 def test_outcome_line_after_a_tap_cuts_the_quote_not_the_draft():
@@ -226,24 +202,25 @@ def test_outcome_line_after_a_tap_cuts_the_quote_not_the_draft():
 def test_empty_body_and_unreadable_email(manager, mailbox):
     mailbox['state']['text'] = content(body='')
     _, text = parked(manager)
-    assert trigger_of(text) == '↩ Dana Whitfield · Tue 12/8 9:14 PM'      # its subject is the card's own line
+    # Nothing to show of it but what the feed item had: sender, subject and gist, said to be a part of it.
+    assert 'Message: Could you review it today?' in original_of(text) and approvalcard.PARTIAL in telegram.visible(text)
     mailbox['state']['text'] = RuntimeError('mail server down')
     req2, _ = make_request(manager, key='example-mail:message-two')
     asyncio.run(park(manager, req2))
     text2 = manager.send_to_approver.call_args.args[0]
-    # Unread, the trigger is what the feed item had: sender, subject and gist.
-    assert trigger_of(text2).startswith('↩ Dana Whitfield: Could you review it today?') and ARGS['body'] in text2
+    assert 'Message: Could you review it today?' in original_of(text2) and ARGS['body'] in text2
+    assert approvalcard.PARTIAL in telegram.visible(text2)
     assert 'email' not in manager.store.get_request(req2.id).status['prepare']
 
 
 def test_imessage_ask_gets_the_whole_email(manager, mailbox):
     mailbox['state']['text'] = content(body='Yes we accept.\n\n' + 'more ' * 400)
     req, text = parked(manager)
-    im, markup = askcard.deliverable(text, req.id, 'imessage')
+    im, markup = askcard.deliverable(text, req.id, 'imessage', req=req, manager=manager)
     assert markup is None and QS not in im and QE not in im
-    head, _, trig = im.partition('\n\n↩ Dana Whitfield')
-    assert head.startswith('Reply to Dana Whitfield\n\nRe: Review the outline') and ARGS['body'] in head
-    assert 'Yes we accept.' in trig and ('more ' * 400).strip() in trig and '…' not in trig
+    assert im.startswith('Approval needed: Reply to Dana Whitfield about Review the outline\n\n↩ Dana Whitfield')
+    came, _, would = im.partition('\n\nI would reply\n')
+    assert 'Yes we accept.' in came and ('more ' * 400).strip() in came and ARGS['body'] in would and '…' not in im
     assert not re.search(r'(?m)^#\d+ yes', im)
 
 
@@ -262,9 +239,9 @@ def test_every_card_of_a_job_names_its_trigger_and_the_email_is_read_once(manage
     parent, members = finish_family(manager, third=True)
     texts = [c.args[0] for c in manager.send_to_approver.call_args_list if c.kwargs.get('ask')]
     assert len(texts) == 3 and len(mailbox['reads']) == 1
-    assert 'we accept the offer' in trigger_of(texts[0])
-    assert all('↩ Dana Whitfield' in trigger_of(t) for t in texts)
-    assert telegram.visible(texts[2]).startswith('Email riley@')
+    assert 'we accept the offer' in original_of(texts[0])
+    assert all('↩ Dana Whitfield' in telegram.visible(t) for t in texts)
+    assert telegram.visible(texts[2]).startswith('Approval needed: Email riley@')
 
 
 def test_edit_redraft_reuses_the_kept_email(manager, mailbox):
@@ -276,7 +253,7 @@ def test_edit_redraft_reuses_the_kept_email(manager, mailbox):
     manager.store.set_state(req.id, 'running', status=status)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
     assert len(mailbox['reads']) == 1
-    assert 'we accept the offer' in trigger_of(manager.send_to_approver.call_args.args[0])
+    assert 'we accept the offer' in original_of(manager.send_to_approver.call_args.args[0])
 
 
 def test_tap_edits_the_card_from_its_sent_text_with_the_quote(cards, mailbox):
@@ -308,11 +285,11 @@ def test_dry_render_reads_the_email_for_an_older_ask_and_saves_nothing(manager, 
     before = json.dumps(manager.store.get_request(req.id).status, sort_keys=True)
     sends = manager.send_to_approver.call_count
     out = asyncio.run(askcard.dry_render(manager, req.id))
-    assert out['telegram'].startswith('Reply to Dana Whitfield\n\nRe: Review the outline')
-    assert out['telegram'].endswith('↩ Dana Whitfield · Tue 12/8 9:14 PM')       # long words: behind More
+    assert out['telegram'].startswith('Approval needed: Reply to Dana Whitfield about Review the outline\n\n'
+                                      '↩ Dana Whitfield · email · Tue 12/8 9:14 PM\n\nOriginal email\n')
     assert '…' not in out['telegram']
     assert QS not in out['telegram'] and out['buttons']
-    assert '<i>↩ Dana Whitfield · Tue 12/8 9:14 PM</i>' in out['telegram_html'] and 'Tue 12/8 9:14 PM</i>' in out['telegram_html']
+    assert '<i>↩ Dana Whitfield · email · Tue 12/8 9:14 PM</i>' in out['telegram_html']
     assert 'Hi Robin,' in out['imessage']
     assert json.dumps(manager.store.get_request(req.id).status, sort_keys=True) == before
     assert manager.send_to_approver.call_count == sends

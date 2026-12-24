@@ -35,11 +35,16 @@ def test_each_kind_is_its_template_whole_and_the_same_on_every_surface(kind, tmp
     assert got["buttons"] == want["buttons"]
     head = got["telegram"].split("\n", 1)[0]
     assert not cardtemplates.problem(head), head
-    # The console draws the same card: the same headline, words, trigger line and buttons.
+    # The console draws the same card: the same headline, words, trigger line and buttons. Always allow, behind More on
+    # a held write's Telegram card (askcard.at_rest), is there at once.
     view = got["console"]
     assert view["headline"] == head
     assert view["telegram"]["rest"] == got["telegram"]
-    assert [b["label"] for b in view["buttons"]] == got["buttons"]
+    shown = [b["label"] for b in view["buttons"]]
+    if "Always allow" in shown and "Always allow" not in got["buttons"]:
+        assert got["buttons"][-1] == "More" and len(got["buttons"]) <= 4
+        shown.remove("Always allow")
+    assert [x for x in shown if x != "More"] == [x for x in got["buttons"] if x != "More"]
     # iMessage (no buttons) gets the card whole under the same headline.
     from inkbox_claude import telegram
     assert telegram.visible(got["imessage"]).split("\n", 1)[0].strip("“”") == head
@@ -153,21 +158,18 @@ def test_a_bad_headline_is_rebuilt_from_the_generic_pattern_logged_and_still_sen
     assert cardtemplates.checked("Build a task", req=plain, log=False) == "Answer Sam Rivera: can you check the map?"
 
 
-def test_render_card_rebuilds_a_bare_headline_on_every_surface(caplog, monkeypatch):
-    monkeypatch.setattr(cardtemplates, "_LOGGED", set())
+def test_render_card_never_keeps_a_bare_headline_on_any_surface():
     req = SimpleNamespace(id=43, summary="a task", sender_name="", original_message="", state="pending",
                           status={"prepare": {}, "confirm": {"tool": "mcp__example-notes__send_note", "args": {}}})
-    # A card whose own first line is a bare verb (as older code laid them out): the check catches it.
+    # A card whose own first line is a bare verb (as older code laid them out): laid out again from the request.
     from inkbox_claude.gate import ownertext
     card = "Send\nI would send the club note.\n" + ownertext.CARD_FULL + "\nSend\n\nI would send the club note."
-    with caplog.at_level(logging.WARNING, logger="inkbox_claude.gate.cardtemplates"):
-        tg, markup, _, _ = askcard.render_card(card, 43, "telegram", req=req)
-        im, _, _, _ = askcard.render_card(card, 43, "imessage", req=req)
+    tg, markup, _, _ = askcard.render_card(card, 43, "telegram", req=req)
+    im, _, _, _ = askcard.render_card(card, 43, "imessage", req=req)
     from inkbox_claude import telegram
-    assert telegram.visible(tg).split("\n", 1)[0] == "Send note on Example Notes"
-    assert "Send note on Example Notes" in im and "I would send the club note." in im
-    assert [b["text"] for row in markup for b in row][:2] == ["Send note", "Edit"]
-    assert caplog.text.count("#43") == 1                       # logged once for the request, not per surface
+    assert telegram.visible(tg).split("\n", 1)[0] == "Approval needed: Send note on Example Notes"
+    assert im.split("\n", 1)[0] == "Approval needed: Send note on Example Notes"
+    assert [b["text"] for row in markup for b in row][:2] == ["Send note", "Edit"]      # prepared work: an edit runs it again
 
 
 # ---------------------------------------------------------------------------------------------
@@ -177,7 +179,7 @@ def test_render_card_rebuilds_a_bare_headline_on_every_surface(caplog, monkeypat
 def test_a_page_console_read_is_headed_by_what_it_reads(tmp_path, monkeypatch):
     got = cardcases.page_console(tmp_path, monkeypatch)
     head = got["telegram"].split("\n", 1)[0]
-    assert head == "Read the console of the open page"
+    assert head == "Approval needed: Read the console of the open page"
     assert got["buttons"][0] == "Read console"              # a read is never a Send, and never a bare Run
     assert "I would check the browser console error messages" in got["telegram"]      # the run's own sentence
     assert cardtemplates.web_headline("mcp__playwright__browser_console_messages",
@@ -185,14 +187,11 @@ def test_a_page_console_read_is_headed_by_what_it_reads(tmp_path, monkeypatch):
         "Read the console of club.example.org"
 
 
-def test_an_agent_launch_whose_brief_is_missing_is_never_build_a_task(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(cardtemplates, "_LOGGED", set())         # request ids repeat across tests
-    with caplog.at_level(logging.WARNING, logger="inkbox_claude.gate.cardtemplates"):
-        got = cardcases.agent_no_brief(tmp_path, monkeypatch)
+def test_an_agent_launch_whose_brief_is_missing_is_never_build_a_task(tmp_path, monkeypatch):
+    got = cardcases.agent_no_brief(tmp_path, monkeypatch)
     head = got["telegram"].split("\n", 1)[0]
-    assert head == "Start agent on the server — Make the example repo private."
-    assert "a task" not in got["telegram"].lower()
-    assert "unfilled slot" in caplog.text                    # logged so it can be fixed where it came from
+    assert head.startswith("Approval needed: ") and "a task" not in got["telegram"].lower()
+    assert "{" not in got["telegram"] and got["buttons"][0].startswith("Start")
 
 
 def test_a_request_from_someone_in_a_group_names_who_and_what(tmp_path, monkeypatch):
@@ -225,20 +224,13 @@ def test_more_opens_the_same_headline_and_only_when_it_adds_something(kind, tmp_
     if got["opened"]:
         assert got["opened"].split("\n", 1)[0] == head
     adds = bool(got["opened"]) and _plain(got["opened"]) != _plain(got["telegram"])
+    # On a held write's card More may also be there for Always allow alone (askcard.at_rest).
+    adds = adds or "Always allow" in [b["label"] for b in got["console"]["buttons"]] and "Always allow" not in got["buttons"]
     assert ("More" in got["buttons"]) == adds, (got["telegram"], got["opened"])
 
 
-@pytest.mark.parametrize("kind,place", [("calendar: add", "📅 your calendar"),
-                                        ("calendar: invite", "📅 sam.rivera@example.com")])
-def test_what_the_headline_does_not_name_is_kept_right_under_it(kind, place, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind,names", [("calendar: add", "When: "), ("calendar: invite", "sam.rivera@example.com")])
+def test_what_the_headline_does_not_name_is_labelled_in_the_work_at_rest(kind, names, tmp_path, monkeypatch):
     got = cardcases.KINDS[kind](tmp_path, monkeypatch)
-    assert got["opened"].split("\n")[:2] == [got["telegram"].split("\n", 1)[0], place]
-    assert "More" in got["buttons"]
-
-
-def test_a_place_the_headline_names_is_not_said_again():
-    assert cardtemplates.opened_place("calendar cancel", "cancel Team lunch", "Cancel Team lunch") == ""
-    assert cardtemplates.opened_place("message", "Weekend Hikers", "Telegram Weekend Hikers — Hi") == ""
-    assert cardtemplates.opened_place("tool", "Example Crm · update deal", "Update deal on Example Crm") == ""
-    assert cardtemplates.opened_place("calendar add", "your calendar", "Add Team lunch", mark="📅") == \
-        "📅 your calendar"
+    work = got["telegram"].partition("\nI would add\n")[2]
+    assert names in work and "📅" not in got["telegram"]

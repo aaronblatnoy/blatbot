@@ -20,9 +20,8 @@ specific kind gets the one generic pattern built from what the call is and where
 parts turned into words and its connection's title ("Create task on Example Crm").
 
 The card opened (More, on Telegram) starts with the same headline as the card at rest, never with an
-icon and a name ("📅 your calendar"; the owner's decision, 2026-12-14: "Headline first"). Under it: the
-place or people the card reaches when the headline does not name them (opened_place), then every part
-whole, each said once. More is offered only when the opened card shows more than the card at rest.
+icon and a name ("📅 your calendar"; the owner's decision, 2026-12-14: "Headline first"). Under it, every
+part whole, each said once. More is offered only when the opened card shows more than the card at rest.
 
 One check runs where an ask is laid out for delivery (askcard.render_card, which every surface goes
 through): a headline that is only a verb, only a filler ("a task", "Run", "Send", "Build a task"), or
@@ -261,6 +260,15 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
              {"action": "the action named plainly, in the imperative, from the record's title (\"Reply to Dana Lee "
                         "about the vendor rating\")"}, "Draft",
              words="the card's sections (gate/cardspec.py TASK_SECTIONS)", buttons=SUGGESTION_BUTTONS),
+    # --- every held write that waits for his yes (gate/approvalcard.py), laid out as a suggested task is -----------
+    # The owner, 2026-12-24: "for the approvals use the same format as for suggested, but obv the header would be
+    # differen.t" The kinds above name what each call does (its verb and its button); this is the header they share.
+    Template("approval", ("Approval needed: {action}",),
+             {"action": "what the held call does, in the imperative, said by code from the call (\"Email Dana Lee about "
+                        "the vendor list\")"}, "Run",
+             words="the card's sections (gate/cardspec.py task_sections)", buttons=("{verb}", EDIT, SKIP, MORE),
+             note="the yes button is the write's own name; Draft beside Send on an email; Edit only when the call has "
+                  "content to change (gate/heldedit.py); Always allow, when offered, is behind More"),
     # --- requests the usage limit held that do not run on their own (gate/limithold.py) -----------
     Template("held", ("Held during the usage limit — {people}", "Held during the usage limit"),
              {"people": "who asked the held requests, by name, You for your own, each once"}, "Run",
@@ -275,31 +283,6 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
 SAVED_TEXT_KINDS = ("kept text share", "kept text take back")
 GOAL_KINDS = ("goal step add", "goal step change", "goal step remove", "goal step skip", "goal link add",
               "goal link remove", "goal rhythm", "goal pause", "goal resume", "goal create", "goal change")
-
-# The kinds whose place is never its own line on the opened card: an email's recipients are their own
-# line under its subject, and a generic call, a browser step or a page read would be named by its
-# connection and tool ("Playwright · browser click"), which the owner did not want on a card (2026-12-12).
-_PLACE_SAID_ELSEWHERE = frozenset(("email", "email reply", "email forward", "email draft", "email draft reply",
-                                   "email draft forward", "tool", "web", "page read") + SAVED_TEXT_KINDS)
-
-
-def _words(text: Any) -> str:
-    return " ".join(re.sub(r"[\W_]+", " ", str(text or "")).casefold().split())
-
-
-def opened_place(kind: str, place: str, headline: str, *, mark: str = "") -> str:
-    """The line right under the headline of the card opened: the place or the people it reaches (the
-    calendar it goes on, the invitees' addresses), kept from what the opened card was once headed by,
-    only when the headline does not name it already. "" when the headline names it, or for a kind
-    whose place is said elsewhere (_PLACE_SAID_ELSEWHERE)."""
-    place = _one(place)
-    if not place or kind in _PLACE_SAID_ELSEWHERE:
-        return ""
-    said = _words(place)
-    if not said or f" {said} " in f" {_words(headline)} ":
-        return ""
-    return f"{mark} {place}".strip()
-
 
 # A generic call's yes button: its action as one of these words; any other action is "Run".
 BUTTON_VERBS: Dict[str, str] = {
@@ -352,6 +335,20 @@ def fill(kind: str, slots: Mapping[str, SlotValue], *, limit: int = HEADLINE_MAX
             best = best or text
         fallback = best
     return fallback
+
+
+def fills(kind: str, slots: Mapping[str, SlotValue]) -> List[str]:
+    """Every pattern of the kind whose slots are all filled, in the template's order, each with every value whole: an
+    approval's header is the first of them that keeps the header rule (gate/approvalcard.py)."""
+    out: List[str] = []
+    for pattern in TEMPLATES[kind].headline:
+        names = _SLOT_RE.findall(pattern)
+        options = [[""] if n in _OPTIONAL else [_one(v) for v in ([slots.get(n)] if isinstance(slots.get(n), str) or
+                                                                 slots.get(n) is None else list(slots[n])) if _one(v)]
+                   for n in names]
+        out += [_one(pattern.format(**dict(zip(names, combo)))) for combo in _combos(options)
+                ] if all(options) else []
+    return list(dict.fromkeys(out))
 
 
 def _combos(options: List[List[str]]) -> Iterable[List[str]]:
@@ -714,8 +711,9 @@ def checked(headline: str, *, req: Any = None, call: Optional[Dict[str, Any]] = 
 
 # -- a suggested task's header --------------------------------------------------------------------------------
 
-from .cardrules import SUGGESTED_TASK  # noqa: E402 - the fixed opening of every suggested task, defined once
+from .cardrules import APPROVAL_NEEDED, SUGGESTED_TASK  # noqa: E402 - the fixed openings, defined once
 TASK_FALLBACK = "Review the work prepared for you"
+APPROVAL_FALLBACK = "Run the step shown below"
 _READY_TAIL = (
     (re.compile(r"\s+(?:is|are) ready to (?:be )?submit(?:ted)?$", re.I), "Submit"),
     (re.compile(r"\s+(?:is|are) ready to (?:be )?sen[dt]$", re.I), "Send"),
@@ -726,15 +724,15 @@ _READY_TAIL = (
 _SMALL_LEADS = frozenset("your the a an this that these those my our his her their its".split())
 
 
-def task_action(text: Any) -> str:
+def task_action(text: Any, *, steps: bool = False) -> str:
     """The action a suggested task names, in the imperative, from a record's title or an older header: a fixed
     opening already there is taken off, a trailing "is ready" becomes the verb it means ("<work> is ready to submit"
     gives "Submit <work>"), and a phrase that does not open with a verb is what to review ("Review <it>"). "" when
-    there are no words."""
+    there are no words. `steps`: a held call's action may open with a browser step's verb ("Click Log in")."""
     from . import cardrules
     s = _one(re.sub(r"<[^>]+>", "", str(text or "")))
     s = cardrules._REPLACES_RE.sub("", s)
-    s = re.sub(r"^(?:Suggested task|Suggestion|Goal proposal)\s*:\s*", "", s, flags=re.I).strip().rstrip(".!:;")
+    s = re.sub(r"^(?:Suggested task|Approval needed|Suggestion|Goal proposal)\s*:\s*", "", s, flags=re.I).strip().rstrip(".!:;")
     if not s:
         return ""
     lead = ""
@@ -748,7 +746,7 @@ def task_action(text: Any) -> str:
     first = words[0].casefold().strip(".-'’,")
     if lead == "Review" and cardrules._is_lead(first):
         lead = ""                        # "<Reply to Dana> is ready": the action is already named
-    if not lead and not cardrules._is_lead(first):
+    if not lead and not cardrules._is_lead(first) and not (steps and first in cardrules.STEP_LEADS):
         lead = "Review"
     if not lead:
         return s[:1].upper() + s[1:]
@@ -757,24 +755,26 @@ def task_action(text: Any) -> str:
     return lead + " " + " ".join(words)
 
 
-def task_header(*candidates: Any, req: Any = None, log: bool = True) -> str:
+def task_header(*candidates: Any, req: Any = None, log: bool = True, kind: str = "suggested task") -> str:
     """THE header of a suggested task: "Suggested task: " and the action (task_action) of the first candidate whose
     header keeps the header rule (cardrules.header_problem, held by the action), from the "suggested task" template.
-    When none does, the case is logged and the header names the work plainly (TASK_FALLBACK); never sent broken."""
+    When none does, the case is logged and the header names the work plainly (TASK_FALLBACK); never sent broken.
+    `kind` "approval": the same for a held write's card ("Approval needed: ")."""
     from . import cardrules
+    opening, plain = (APPROVAL_NEEDED, APPROVAL_FALLBACK) if kind == "approval" else (SUGGESTED_TASK, TASK_FALLBACK)
     tried: List[str] = []
     for cand in candidates:
-        action = task_action(cand)
+        action = task_action(cand, steps=kind == "approval")
         if not action or action in tried:
             continue
         tried.append(action)
-        head = fill("suggested task", {"action": action}, limit=HEADLINE_MAX + len(SUGGESTED_TASK))
+        head = fill(kind, {"action": action}, limit=HEADLINE_MAX + len(opening))
         if head and not problem(action) and not cardrules.header_problem(head):
             return head
-    head = fill("suggested task", {"action": TASK_FALLBACK}, limit=HEADLINE_MAX + len(SUGGESTED_TASK))
+    head = fill(kind, {"action": plain}, limit=HEADLINE_MAX + len(opening))
     if log and tried:
-        logger.warning("[cards] #%s suggested task header: no candidate keeps the header rule (%s); sent as %r",
-                       getattr(req, "id", "?"), "; ".join(repr(t) for t in tried), head)
+        logger.warning("[cards] #%s %s header: no candidate keeps the header rule (%s); sent as %r",
+                       getattr(req, "id", "?"), kind, "; ".join(repr(t) for t in tried), head)
     return head
 
 

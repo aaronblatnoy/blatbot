@@ -157,8 +157,8 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(text)
-    assert shown.startswith('Merge club-org/tail-api\n\nWhat it changes: Adding Dana Lee to the member list.')
-    assert '\n↩ You in Club Quant: @blatbot me in that message' in shown and 'Why' not in shown
+    assert shown.startswith('Approval needed: Merge pull request 9 into club-org/tail-api\n\n↩ You · Club Quant')
+    assert 'Summary: Adding Dana Lee to the member list.' in shown and '@blatbot me in that message' in shown and 'Why' not in shown
     assert 'https://github.com/club-org/tail-api/pull/9' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     assert manager.send_to_approver.call_args.kwargs['ask'] == req.id
@@ -194,8 +194,8 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
         text = manager.send_to_approver.call_args.args[0]
         from inkbox_claude import telegram
         shown = telegram.visible(text)
-        assert shown.startswith('Merge club-org/tail-web\n\nWhat it changes: Adding Dana Lee to the member list.')
-        assert '\n↩ Dana Lee in Club Quant: can you add me to the member list' in shown and ASK.strip().split('\n')[0] in shown
+        assert shown.startswith('Approval needed: Merge pull request 3 into club-org/tail-web\n\n↩ Dana Lee · Club Quant')
+        assert 'Summary: Adding Dana Lee to the member list.' in shown and ASK.strip().split('\n')[0] in shown
         assert (await manager.decide_request(req.id, 'no'))['ok']
     asyncio.run(scenario())
     assert manager.store.get_request(req.id).state == 'rejected'
@@ -269,7 +269,7 @@ def test_deploy_command_comes_from_the_repo_docs_and_runs_only_after_the_yes(man
         await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
-        assert 'Puts this on the main branch, then deploys it.' in manager.send_to_approver.call_args.args[0]
+        assert 'puts this on the main branch, then deploys it.' in manager.send_to_approver.call_args.args[0]
         deployed.assert_not_called()
         assert manager.store.get_request(req.id).status['code']['branch'] == 'blatbot/dev-9'
         assert (await manager.decide_request(req.id, 'yes'))['ok']

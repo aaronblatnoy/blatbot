@@ -435,17 +435,17 @@ def test_three_steps_of_one_request_read_plainly_and_alike(tmp_path, monkeypatch
         later = []
         rest, markup, more, _ = askcard.render_card(text, fresh.id, 'telegram', req=fresh, manager=m, more_follow=later)
         rest, more = telegram.visible(rest), telegram.visible(more)
-        assert rest.split('\n', 1)[0] == head and more.split('\n', 1)[0] == head
-        for face in (rest, more):
+        assert rest.split('\n', 1)[0] == 'Approval needed: ' + head
+        for face in (rest, more or rest):
             first = face.split('\n', 1)[0]
             assert 'Playwright' not in first and ' · ' not in first and first != 'Run'
             assert 'dana.lee@example.org' not in first
         clean(rest, more)
-        lines.add(rest.rpartition('\n\n')[2] if says else rest.partition('\n\n↩')[2])
+        lines.add(rest.partition('\n\n↩')[2].partition('\n\nI would ')[0])
         assert '@bot reset it.' in more and '@bot then log in.' in more
     assert len(lines) == 1, lines                                      # the same trigger on every card
     if says:
-        assert next(iter(lines)).startswith('↩ ' + CARD_A_SAYS.rstrip('.'))
+        assert rest.endswith('\n\nNote: ' + CARD_A_SAYS)                 # what his short words were about
         assert len([c for c in calls if 'leans on what came before' in c[0]]) == 1      # written once, kept
 
 

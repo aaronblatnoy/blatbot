@@ -2,13 +2,11 @@
 showed a cut model description of it, and on More the incoming email but not the reply): the reply is
 plain to see, never cut or summarized, well formatted, and always drafted.
 
-* The body that will go out is on the card at rest and opened, on Telegram and on iMessage: its own
-  paragraphs and line breaks, as plain text between the bold header and the italic trigger line (as
-  a message card shows its words), never cut, never ending in "…", never replaced by a phrased
-  "I would ..." description.
+* The body that will go out is on the card, on Telegram and on iMessage: its own paragraphs and line
+  breaks, whole under its label in the block of what would be sent (gate/approvalcard.py), never cut,
+  never ending in "…", never replaced by a description.
 * A held mail draft says Draft in the header and on its button, never Send.
-* An email too long for one Telegram card continues whole in the messages right under the card;
-  the quoted incoming email gives way first.
+* An email too long for one Telegram message goes on whole over several, the buttons on the last.
 * "put this in my drafts" typed after tapping Edit drafts that card through referent and re-runs
   nothing; any other words after Edit are still an edit.
 * A held call that already is the draft tool is drafted as held.
@@ -24,7 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, jevagent, mailheaders, ownertext, referent, signature
+from inkbox_claude.gate import askcard, cardspec, jevagent, mailheaders, ownertext, referent, signature
 from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
 from tests.test_prepare import make_request, manager, park  # noqa: F401
 from tests.test_referent import FakeMail, owner, owner_session, run, said  # noqa: F401
@@ -39,7 +37,6 @@ ITEM = {'key': 'example-google:msg-call-1', 'title': 'Call notes', 'detail': 'Da
 # A reply-all on the thread: no explicit to, so it answers the person who wrote.
 REPLY_ALL = {'user_google_email': 'sam@example.com', 'thread_id': 'thread-call-1', 'subject': 'Re: Call notes',
              'cc': 'lee@example.com', 'in_reply_to': '<call-1@mail.example.com>', 'body': BODY}
-B0, B1 = telegram.EMAIL
 
 
 def held(m, tool, args=None, *, n=0, item=None):
@@ -62,54 +59,43 @@ def faces(m, req, text):
     return shown, [b['text'] for row in markup for b in row], more, follow, im
 
 
-def block_of(card):
-    m = re.search(re.escape(B0) + '([^' + re.escape(B1) + ']*)' + re.escape(B1), card)
-    assert m, telegram.visible(card)
-    return m.group(1)
 
 
 def assert_whole_email(m, req, text):
     shown, labels, more, follow, im = faces(m, req, text)
-    assert follow == []
-    for card in (shown, more):
-        assert block_of(card) == BODY                       # every line break kept
-        html = telegram.to_html(card)
-        assert '</b>\n\n' in html and '\n\n<i>↩ ' in html  # bold header, the email, italic trigger
-        assert BODY in html and BODY in telegram.visible(card)
-    assert '<blockquote' not in telegram.to_html(shown)
-    assert BODY in im and all(c not in im for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
-    for face in (telegram.visible(shown), telegram.visible(more), im):
-        assert 'would' not in face                          # no phrased description of it
-        body_at = face.index(BODY)
-        assert '…' not in face[body_at:body_at + len(BODY)]
-        assert face.count(BODY) == 1
+    assert follow == [] and more == ''                      # nothing is hidden, so nothing for More to open
+    html = telegram.to_html(shown)
+    assert f'<b>Message:</b>\n{BODY}' in html and '\n\n<i>↩ ' in html and '<blockquote' not in html
+    assert all(c not in im for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
+    for face in (telegram.visible(shown), im):
+        assert face.count(BODY) == 1 and '…' not in face    # every line break kept, once, no description of it
     m._phrase_confirmation.assert_not_awaited()
-    return shown, labels, more, im
+    return shown, labels, im
 
 
 # ---------------------------------------------------------------------------------------------
 # (1) a held reply on a thread
 # ---------------------------------------------------------------------------------------------
 
-def test_held_reply_shows_the_whole_email_at_rest_and_opened_on_both_channels(manager):
+def test_held_reply_shows_the_whole_email_on_both_channels(manager):
     req, text = held(manager, SEND)
-    shown, labels, more, im = assert_whole_email(manager, req, text)
+    shown, labels, im = assert_whole_email(manager, req, text)
     rest = telegram.visible(shown)
-    # Who it goes to (the person answered, from the item) is the headline; the subject is its own line.
-    assert rest.split('\n\n', 2)[:2] == ['Reply to Dana Lee', 'Re: Call notes\nreply all, cc lee@example.com']
-    assert im.split('\n\n', 2)[:2] == ['Reply to Dana Lee', 'Re: Call notes\nreply all, cc lee@example.com']
-    assert labels == ['Send', 'Draft', 'Edit', 'Skip']           # nothing is hidden, so no More (2026-12-12)
-    # The trigger is still one line under the email at rest.
-    assert rest.index(BODY) < rest.index('↩ ')
-    for raw in ('thread-call-1', 'call-1@mail.example.com', 'sam@example.com', 'mcp__'):
-        assert raw not in rest and raw not in telegram.visible(more) and raw not in im
+    for face in (rest, im):
+        # Who it goes to (the person answered, from the item) and its subject name the card; then the email they sent.
+        assert face.split('\n\n', 1)[0] == 'Approval needed: Reply to Dana Lee about Call notes'
+        assert face.index('↩ Dana Lee · email') < face.index('Original email') < face.index('I would reply') < face.index(BODY)
+        assert 'From: sam@example.com\nTo: Dana Lee and everyone on the email\nCc: lee@example.com\nSubject: Re: Call notes' in face
+        for raw in ('thread-call-1', 'call-1@mail.example.com', 'mcp__'):
+            assert raw not in face
+    assert labels == ['Send', 'Draft', 'Edit', 'Skip']
 
 
 def test_an_html_body_reads_as_its_text_with_its_breaks(manager):
     html = '<div dir="ltr"><div>Dana,</div><div><br></div><div>Both good &amp; doable.</div><div><br></div><div>Best,<br>Sam</div></div>'
     req, text = held(manager, SEND, {**REPLY_ALL, 'body': html, 'body_format': 'html'})
     shown, *_ = faces(manager, req, text)
-    assert block_of(shown) == 'Dana,\n\nBoth good & doable.\n\nBest,\nSam'
+    assert 'Message:\nDana,\n\nBoth good & doable.\n\nBest,\nSam' in telegram.visible(shown)
     assert 'Both good &amp; doable.' in telegram.to_html(shown)
     assert '<div' not in telegram.visible(shown)
 
@@ -120,24 +106,25 @@ def test_an_html_body_reads_as_its_text_with_its_breaks(manager):
 
 def test_held_draft_says_draft_and_shows_the_whole_email(manager):
     req, text = held(manager, DRAFT)
-    shown, labels, more, im = assert_whole_email(manager, req, text)
-    assert telegram.visible(shown).split('\n', 1)[0] == 'Draft reply to Dana Lee'
-    assert im.split('\n', 1)[0] == 'Draft reply to Dana Lee'
+    shown, labels, im = assert_whole_email(manager, req, text)
+    for face in (telegram.visible(shown), im):
+        assert face.split('\n', 1)[0] == 'Approval needed: Save a draft reply to Dana Lee about Call notes'
+        assert 'I would save\n' in face and not re.search(r'\bsend\b', face, re.I)
     assert labels[0] == 'Draft' and 'Send' not in labels
-    assert not re.search(r'\bSend\b', telegram.visible(shown).split('\n', 1)[0])
     assert askcard.action_verb(req) == 'Draft'
     assert referent.is_email(req)
 
 
-def test_a_revised_draft_keeps_its_mark_and_never_says_send(manager):
+def test_a_revised_draft_says_what_he_changed_and_never_says_send(manager):
     req, _ = held(manager, DRAFT)
     status = dict(req.status)
-    status['prepare'] = {**status['prepare'], 'revised': True}
+    status['prepare'] = {**status['prepare'], 'revised': True, 'change': 'Make it warmer.'}
     manager.store.set_state(req.id, 'pending', status=status)
     req = manager.store.get_request(req.id)
     text = asyncio.run(askcard.held_card(manager, req, req.status['confirm']))
     shown, labels, *_ = faces(manager, req, text)
-    assert telegram.visible(shown).startswith('Draft reply to Dana Lee ✏️\n\nRe: Call notes')
+    assert telegram.visible(shown).startswith('Approval needed: Save a draft reply to Dana Lee about Call notes\n')
+    assert '\n\nNote: Your change: Make it warmer.' in telegram.visible(shown)
     assert labels[0] == 'Draft'
 
 
@@ -150,29 +137,18 @@ LONG = 'Dana,\n\n' + '\n\n'.join(
     f'list for week {i} is ready to review.' for i in range(1, 41)) + '\n\nBest,\nSam'
 
 
-def test_a_5000_character_email_is_whole_across_the_card_and_its_follow_on(manager):
+def test_a_5000_character_email_is_whole_over_the_messages_its_card_takes(manager):
     assert len(LONG) > 5000
     req, text = held(manager, SEND, {**REPLY_ALL, 'body': LONG},
                      item={'gist': 'Notes from the call. ' * 120})
-    shown, labels, more, follow, im = faces(manager, req, text)
-    assert follow
-    for card in (shown, more):
-        assert telegram._u16(telegram.visible(card)) <= askcard.CARD_ROOM
-        assert block_of(card) == block_of(shown)             # the same place at rest and opened
-    head = block_of(shown)
-    assert LONG.startswith(head) and len(head) > 2000
-    rest_of_it = list(follow)
-    for piece in follow:
-        assert piece == telegram.visible(piece)              # the email's own words, nothing else
-        assert telegram._u16(piece) <= telegram.MAX_LENGTH
-        assert telegram.chunks(piece) == [piece]             # each goes as one message
+    shown, _labels, more, follow, im = faces(manager, req, text)
+    assert follow == [] and more == '' and LONG in telegram.visible(shown)
+    parts = cardspec.continued(shown)
+    assert len(parts) > 1
+    for piece in parts:
+        assert telegram._u16(telegram.visible(piece)) <= askcard.CARD_ROOM and '…' not in piece
     # Word for word, in order, nothing dropped, nothing added, no "…".
-    assert ' '.join((head + ' ' + ' '.join(rest_of_it)).split()) == ' '.join(LONG.split())
-    assert all(p in LONG for p in rest_of_it)
-    assert '…' not in head and not any('…' in p for p in rest_of_it)
-    # The quoted incoming email gave way first: what is left of it on the opened card is short.
-    trig = telegram.visible(more).partition('↩')[2]
-    assert len(trig) < 400
+    assert ' '.join(' '.join(telegram.visible(p) for p in parts).split()) == ' '.join(telegram.visible(shown).split())
     # iMessage has no length cap here: the whole email in its one text.
     assert LONG in im
 
@@ -198,9 +174,8 @@ async def test_a_long_email_goes_on_over_several_messages_with_the_buttons_on_th
         assert 'telegram_buttons' not in meta and 'card_for' not in meta and 'card_more' not in meta
     for _, _, _, meta in sent:
         assert int(meta['ask_request_id']) == req.id and meta['_prepared_exact']
-    assert all(body in LONG for _, body, _, _ in sent[1:])
-    words = ' '.join([block_of(sent[0][1])] + [b for _, b, _, _ in sent[1:]])
-    assert ' '.join(words.split()) == ' '.join(LONG.split())
+    words = ' '.join(telegram.visible(b) for _, b, _, _ in sent)
+    assert ' '.join(LONG.split()) in ' '.join(words.split())
     await m.close_all()
 
 

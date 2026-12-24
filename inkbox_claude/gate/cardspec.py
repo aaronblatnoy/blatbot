@@ -215,7 +215,7 @@ OWN_KINDS = ("email own", "email own result")
 # The other kinds of card: the rules every card keeps. Their sections are specified in a later change.
 OTHER_KINDS = {
     "suggestion": "at least one button", "offers": "at least one button", "ready": "at least one button",
-    "fix": "at least one button", "held": "at least one button", "question": "at least one button",
+    "fix": "at least one button", "question": "at least one button",
     "access": "at least one button", "start": "at least one button", "school": "at least one button",
     "result": "none", "notice": "none", "card": "none",
 }
@@ -340,6 +340,7 @@ def _unlabel_write(line: str) -> str:
 
 
 _LABELLED_RE = re.compile(r"^[A-Z][\w'’ -]{0,40}:\s\S")
+_LABEL_ALONE_RE = re.compile(r"^[A-Z][\w'’ -]{0,40}:$")
 
 def _header_block(msg: Dict[str, Any], names: Sequence[str], where: str, guard: Callable[[str], str]) -> List[str]:
     from . import emailcard
@@ -533,6 +534,14 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
 # is the same layout with its own order kept (email_card above: the reply he called perfect).
 
 TASK_KINDS = ("suggestion", "ready", "fix", "school")
+# A held write that waits for his yes, whoever asked for the work. The owner, 2026-12-24: "for the approvals use the same
+# format as for suggested, but obv the header would be differen.t" and "i would also like an edit button fro approvals."
+# So it is one more kind of the same card: laid out by task_card from its record (gate/approvalcard.py), the same sections
+# in the same order under the same rules, its header opened by APPROVAL_NEEDED. Its buttons at rest: the write by its own
+# name (an email's Send and Draft), Edit when its call has content to change (gate/heldedit.py), Skip, and More when the
+# opened card shows more (the conversation it came from, a whole script, Always allow).
+HELD = "held"
+CARD_TASK_KINDS = TASK_KINDS + (HELD,)
 OFFERS = "offers"                  # several suggested tasks on one card, before 2026-12-23: read, never made or sent now
 ORIGINAL_OPENING = "Original "
 # The kinds of original, each with its own header lines in their fixed order and the ones it must have. One table:
@@ -563,15 +572,18 @@ WORDS_OPTIONAL = ("event", "alert", "deadline")
 # lines, which it must have, the label its content goes under ("" when each content line is its own labelled line:
 # a change's "Title: Captain → Commodore", a file's "File: <name>"), and whether content is required.
 PRODUCTS: Dict[str, Dict[str, Any]] = {
-    WOULD["reply"]: {"headers": DRAFT_HEADERS, "must": ("To",), "words": MESSAGE, "body": True},
-    WOULD["message"]: {"headers": ("From", "To", "In", "On"), "must": ("To",), "words": MESSAGE, "body": True},
+    WOULD["reply"]: {"headers": ("From", "To", "Cc", "Bcc", "Subject"), "must": ("To",), "words": MESSAGE,
+                     "body": True},
+    WOULD["message"]: {"headers": ("From", "To", "Cc", "Bcc", "In", "On", "Subject"), "must": ("To",),
+                       "words": MESSAGE, "body": True},
+    WOULD["post"]: {"headers": ("To", "On", "Subject"), "must": ("To",), "words": MESSAGE, "body": True},
     WOULD["submit"]: {"headers": ("Course", "Assignment", "Due", "On"), "must": ("On",), "words": "", "body": True},
     WOULD["merge"]: {"headers": ("Repository", "Branch", "Pull request"), "must": ("Repository",),
                      "words": "Summary", "body": False},
-    WOULD["start"]: {"headers": ("Repository",), "must": (), "words": "Brief", "body": True},
-    WOULD["save"]: {"headers": ("To", "On"), "must": (), "words": "", "body": True},
+    WOULD["start"]: {"headers": ("Repository", "Model"), "must": (), "words": "Brief", "body": True},
+    WOULD["save"]: {"headers": ("From", "To", "Cc", "Bcc", "On", "Subject"), "must": (), "words": "", "body": True},
     WOULD["share"]: {"headers": ("To", "On"), "must": (), "words": "", "body": True},
-    WOULD["create"]: {"headers": ("Event", "When", "Where", "Guests", "On"), "must": ("Event",),
+    WOULD["create"]: {"headers": ("Event", "When", "Where", "Guests", "Meet", "On"), "must": ("Event",),
                       "words": "Description", "body": False},
     WOULD["change"]: {"headers": ("Record", "On"), "must": (), "words": "", "body": True},
 }
@@ -579,14 +591,20 @@ TASK_NOTE_STARTS = NOTE_STARTS + ("Nothing to send yet", "Could not be shown:")
 WORK_PHRASES = tuple(v for k, v in WOULD.items() if k != "reply")
 STEPS_LABELS = (WHAT_I_DID, WHAT_I_WOULD_DO)
 
-from .cardrules import SUGGESTED_TASK as SUGGESTED_TASK_OPENING  # noqa: E402 - the header's opening, defined once
+from .cardrules import APPROVAL_NEEDED, SUGGESTED_TASK as SUGGESTED_TASK_OPENING  # noqa: E402 - defined once
 
 
-def task_sections() -> tuple:
-    """The sections of a suggested task's card at rest, in order (no steps: they are behind More)."""
+def opening_for(kind: str) -> str:
+    """The fixed opening of the header of this kind of card: an approval's, else a suggested task's."""
+    return APPROVAL_NEEDED if str(kind or "") == HELD else SUGGESTED_TASK_OPENING
+
+
+def task_sections(opening: str = SUGGESTED_TASK_OPENING) -> tuple:
+    """The sections of a suggested task's card at rest, in order (no steps: they are behind More); an approval's are
+    the same under its own `opening`."""
     return (
-        {"name": "header", "required": True, "starts": SUGGESTED_TASK_OPENING,
-         "rule": "the first line, bold: 'Suggested task: ' and the action, in the imperative"},
+        {"name": "header", "required": True, "starts": opening,
+         "rule": f"the first line, bold: {opening!r} and the action, in the imperative"},
         {"name": "source", "required": True, "starts": "↩ ", "rule": "who · where · when: what set it off"},
         {"name": "original", "required": "when it rests on something that came in", "label_starts": ORIGINAL_OPENING,
          "kinds": ORIGINALS,
@@ -603,12 +621,13 @@ _TASK_RULES = _EVERY_CARD + ("task sections", "no steps at rest", "at least one 
                              "a write or why")
 for _kind in TASK_KINDS:
     SPECS[_kind] = {"sections": task_sections(), "buttons": "writes, Edit, Skip, More", "rules": _TASK_RULES}
+SPECS[HELD] = {"sections": task_sections(APPROVAL_NEEDED), "buttons": "writes, Edit, Skip, More", "rules": _TASK_RULES}
 SPECS[OFFERS] = {"sections": task_sections(), "repeats": True, "buttons": "one per offer, Skip",
                  "rules": _EVERY_CARD + ("task sections", "no steps at rest", "at least one button")}
 
 
 def is_task_kind(kind: str) -> bool:
-    return str(kind or "") in TASK_KINDS + (OFFERS,)
+    return str(kind or "") in CARD_TASK_KINDS + (OFFERS,)
 
 
 # -- the original of a suggested task, by what it is ------------------------------------------------------------
@@ -749,11 +768,15 @@ def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     * rests_on: it rests on something that came in (its original is then required); missing: why it could not be read
     * original: original_of's {"kind", "lines", "body", "link"} or None
     * done: its work is done; steps: the record's plan (behind More, never on the card at rest)
-    * product: {"heading": PRODUCTS or "Draft <it>", "lines": [[name, value]], "body": the work, whole} or None
+    * product: {"heading": PRODUCTS or "Draft <it>", "lines": [[name, value]], "body": the work, whole, "items":
+      labelled lines, "words" and "text": a value of several lines and its label, "link": the pull request's} or None
     * will_do: what its one write does (a list of lines, in a list), when there is no product to show
     * notes: at most two plain lines
     * writes: [{"label", "data", "own"}] every write, in order
     * edit: Edit is offered (default True); more: what the action runs (More unfolds it under the steps)
+    * settled: an approval whose write was already made (a draft saved the moment it was held): its header is the
+      action alone. behind: what only the opened card of an approval shows, [(label, text)] (the conversation it came
+      from, why its goal needs it, a whole script)
 
     Every value goes through the identifier guard (cardids.guard) before it is placed."""
     from . import askcard, cardids, cardtemplates
@@ -783,8 +806,11 @@ def task_header(data: Dict[str, Any], req: Any = None) -> str:
     if head:
         # A header already made as a suggested task's goes first; any other is the last thing to name it by.
         actions = [head] + actions if head.startswith(SUGGESTED_TASK_OPENING) else actions + [head]
-    made = cardtemplates.task_header(*actions, req=req, log=not bool(data.get("quiet")))
     from . import cardrules
+    if str(data.get("kind") or "") == HELD:
+        made = cardtemplates.task_header(*actions, req=req, log=not bool(data.get("quiet")), kind="approval")
+        return cardrules.task_action(made) if data.get("settled") else made
+    made = cardtemplates.task_header(*actions, req=req, log=not bool(data.get("quiet")))
     replaced = cardrules._REPLACES_RE.search(head)
     # A card that replaces the earlier card about the same matter says so after its action (readycard.replaced_header).
     return made + replaced.group(0) if replaced and not cardrules._REPLACES_RE.search(made) else made
@@ -822,8 +848,9 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
         line = one(_unnote(n))
         if line and line not in notes:
             notes.append(line)
-    sender = [n for n in notes if n == SENDER_UNKNOWN]
-    notes = [n for n in notes if n != SENDER_UNKNOWN][:NOTES_MAX] + sender
+    # What could not be shown and that the sender could not be confirmed are never one of the two.
+    apart = [n for n in notes if n == SENDER_UNKNOWN or n.startswith("Could not be shown:")]
+    notes = [n for n in notes if n not in apart][:NOTES_MAX] + apart
     orig = data.get("original") if isinstance(data.get("original"), dict) else None
     if data.get("rests_on") and orig is None and not any(n.startswith("Could not be shown:") for n in notes):
         why = ownertext.one_line(str(data.get("missing") or "it could not be read"))
@@ -853,8 +880,18 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
         spec = PRODUCTS.get(heading) or PRODUCTS[WOULD["change"]]
         body = guard(str(prod.get("body") or "").strip())
         items = [one(x) for x in prod.get("items") or [] if str(x or "").strip()]
-        content = "\n".join(([labelled(spec["words"], body, where)] if spec["words"] and body else []) + items)
+        if str(data.get("kind") or "") == HELD:
+            items = [re.sub(r"^([A-Z][\w'’ -]{0,40}:)(?=\s)", lambda m: _bold(m.group(1), where), x) for x in items]
+        # A value of several lines under a label of its own (a draft's words, the answers of a quiz).
+        whole = guard(str(prod.get("text") or "").strip())
+        content = "\n".join(([labelled(spec["words"], body, where)] if spec["words"] and body else []) + items + (
+            [labelled(str(prod.get("words") or DETAIL), whole, where)] if whole else []))
         heads = lines_of(prod.get("lines") or [])
+        if prod.get("link"):
+            # A pull request by its number, which opens it.
+            heads = [_bold("Pull request:", where) + " " + link(str(prod["link"]), "Number " + one(v), where)
+                     if n == "Pull request" else h for (n, v), h in zip(
+                         [(n, v) for n, v in prod.get("lines") or [] if str(v or "").strip()], heads)]
         part = "\n".join([_bold(heading, where)] + heads)
         return part + ("\n\n" + content if content else "")
 
@@ -870,7 +907,8 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
     label = WHAT_I_DID if data.get("done") else WHAT_I_WOULD_DO
     more = [p for p in (
         "\n".join([_bold(label, where)] + [f"{i}. {s}" for i, s in enumerate(steps, 1)]) if steps else "",
-        labelled(RUNS, one(data["more"]), where) if str(data.get("more") or "").strip() else "") if p]
+        labelled(RUNS, one(data["more"]), where) if str(data.get("more") or "").strip() else "",
+        *[labelled(name, guard(words), where) for name, words in data.get("behind") or []]) if p]
     full = (text + "\n\n" + "\n\n".join(more)) if more else ""
     return text, full
 
@@ -1045,6 +1083,12 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     lines = [_unnote(ln) for ln in noted]
     vis = "\n".join(lines)
     raw_lines = raw.split("\n")
+    if str(kind or "") == HELD and task is not None and task.get("behind"):
+        # On a channel with no More, what it opens follows the card: the rules hold the card itself.
+        first = str(task["behind"][0][0]) + ":"
+        at = next((i for i in range(len(lines) - 1, 0, -1) if lines[i].startswith(first) and not lines[i - 1].strip()), 0)
+        if at:
+            lines, noted, raw_lines = lines[:at], noted[:at], raw_lines[:at]
     tg = _tg().is_card(raw)
     if not vis.strip() or not lines[0].strip():
         out.append("no header")
@@ -1066,12 +1110,15 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     labels = _labels(buttons)
     if buttons is not None and "at least one button" in spec["rules"] and not labels:
         out.append("no button")
+    from . import cardrules
+    if str(kind or "") != HELD and lines and lines[0].strip().startswith(APPROVAL_NEEDED.rstrip()):
+        out.append(task_rule("not an approval"))
     if not is_email_kind(kind):
         if unconfirmed and kind in ("ready", "fix", "school") and [lb for lb in labels if lb not in (EDIT, SKIP) and not lb.startswith(
                 ("More", "Hide"))] and not any(ln.strip() == SENDER_UNKNOWN for ln in lines):
             out.append(f"a write requested for an unconfirmed item without {SENDER_UNKNOWN!r}")
         if is_task_kind(kind):
-            out.extend(_task_problems(kind, lines, raw_lines, tg, buttons, labels, task))
+            out.extend(_task_problems(kind, lines, raw_lines, tg, buttons, labels, task, noted))
             out.extend(_note_label_problems(noted, TASK_NOTE_STARTS))
         return out
     if tg and lines[0].strip() and not raw_lines[0].lstrip().startswith(_tg().BOLD[0]):
@@ -1085,7 +1132,6 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     out.extend(problems)
     out.extend(_note_label_problems(noted, NOTE_STARTS + ("Nothing to send yet",)))
     if "Suggested task header" in spec["rules"]:
-        from . import cardrules
         head = lines[0].strip() if lines else ""
         if not head.startswith(SUGGESTED_TASK_OPENING):
             out.append(task_rule("header"))
@@ -1424,6 +1470,9 @@ def _email_buttons(labels: List[str], vis: str, found: Optional[Dict[str, Any]] 
 TASK_RULES: Dict[str, str] = {
     "header": "the header is not 'Suggested task: ' and the action",
     "header rule": "the header breaks the header rule ({why})",
+    "approval header": "the header is not 'Approval needed: ' and the action",
+    "not an approval": "an approval's header on a card that is not one",
+    "no work": "what its write would do is not under its own phrase",
     "no original": "it rests on something that came in, but no 'Original ...' block",
     "original kind": "the original is labelled {got!r}, not {want!r}",
     "steps": "a steps section ({label!r}) on the card at rest: the steps are behind More",
@@ -1471,8 +1520,9 @@ def _is_product_label(line: str) -> bool:
 
 
 def _task_problems(kind: str, lines: List[str], raw_lines: List[str], tg: bool, buttons: Any, labels: List[str],
-                   task: Optional[Dict[str, Any]]) -> List[str]:
-    """Every rule of task_sections a suggested task's card breaks (an offers card: each of its tasks)."""
+                   task: Optional[Dict[str, Any]], noted: Optional[List[str]] = None) -> List[str]:
+    """Every rule of task_sections a suggested task's card or an approval breaks (an offers card: each of its tasks).
+    `noted`: the lines as they stand, a note with its label."""
     stripped = [ln.strip() for ln in lines]
     if kind == OFFERS:
         starts = [i for i, ln in enumerate(stripped) if ln.startswith(SUGGESTED_TASK_OPENING)]
@@ -1486,11 +1536,13 @@ def _task_problems(kind: str, lines: List[str], raw_lines: List[str], tg: bool, 
         if buttons is not None and SKIP not in labels:
             out.append(task_rule("skip"))
         return out
-    out = _task_block_problems(stripped, raw_lines, tg, task)
+    out = _task_block_problems(stripped, raw_lines, tg, task, kind=kind, noted=noted)
     if buttons is None:
         return out
-    writes = [lb for lb in labels if lb not in (EDIT, SKIP) and not lb.startswith(("More", "Hide"))]
-    plain = [lb for lb in labels if not lb.startswith(("More", "Hide"))]
+    from . import cardtemplates
+    folds = ("More", "Hide") + ((cardtemplates.ALWAYS,) if kind == HELD else ())      # behind More at rest
+    writes = [lb for lb in labels if lb not in (EDIT, SKIP) and not lb.startswith(folds)]
+    plain = [lb for lb in labels if not lb.startswith(folds)]
     edit = task.get("edit", True) if task is not None else EDIT in labels
     if edit and plain[-2:] != [EDIT, SKIP]:
         out.append(task_rule("edit skip"))
@@ -1511,15 +1563,16 @@ def _task_problems(kind: str, lines: List[str], raw_lines: List[str], tg: bool, 
     return out
 
 
-def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
-                         task: Optional[Dict[str, Any]]) -> List[str]:
-    """The sections of one suggested task (its lines from its header to the next task or the end)."""
+def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool, task: Optional[Dict[str, Any]], *,
+                         kind: str = "", noted: Optional[List[str]] = None) -> List[str]:
+    """The sections of one suggested task (its lines from its header to the next task or the end), or of an approval
+    (`kind` HELD: its own opening, and its work block always)."""
     from . import cardrules
     out: List[str] = []
     n = len(stripped)
     head = stripped[0] if stripped else ""
-    if not head.startswith(SUGGESTED_TASK_OPENING):
-        out.append(task_rule("header"))
+    if not head.startswith(opening_for(kind)):
+        out.append(task_rule("approval header" if kind == HELD else "header"))
     else:
         why = cardrules.header_problem(head)
         if why:
@@ -1557,7 +1610,8 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
     while j >= 0 and not stripped[j]:
         j -= 1
     k = j
-    while k >= 0 and stripped[k] and stripped[k].startswith(TASK_NOTE_STARTS):
+    while k >= 0 and stripped[k] and (stripped[k].startswith(TASK_NOTE_STARTS) or (
+            noted is not None and noted[k].strip().startswith(NOTE + ": "))):
         k -= 1
     if k < j and (k < 0 or not stripped[k]):
         if len([x for x in stripped[k + 1:j + 1] if not x.startswith("Could not be shown:")
@@ -1571,7 +1625,10 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
     if o is not None:
         out.extend(_original_block(stripped, raw_lines, o, stop(o), tg, task))
     if p is not None:
-        spec = PRODUCTS.get(stripped[p]) or {"headers": (), "must": (), "words": "", "body": True}
+        plain = {"headers": (), "must": (), "words": "", "body": True}
+        spec = PRODUCTS.get(stripped[p]) or plain
+        if kind != HELD and stripped[p] == WOULD["post"]:
+            spec = plain             # a suggested post is said as a change ("What: ..."); a held one has its own words
         got = _block(stripped, raw_lines, p, stop(p), spec["headers"], spec["must"], stripped[p], tg,
                      body=spec["body"]) if spec["must"] or spec["body"] else []
         out.extend(got)
@@ -1584,6 +1641,8 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
     if task is not None and not isinstance(task.get("product"), dict) and [b for b in task.get("will_do") or [] if b] \
             and p is None:
         out.append(task_rule("not shown"))
+    if kind == HELD and p is None:
+        out.append(task_rule("no work"))
     return out
 
 
@@ -1600,7 +1659,9 @@ def _content_problems(stripped: List[str], at: int, stop: int, label: str, block
         if rows[0] != f"{label}:" and not rows[0].startswith(f"{label}: "):
             return [task_rule("no label", block=block, want=f"{label}:")]
         return []
-    bad = [ln for ln in rows if not _LABELLED_RE.match(ln)]
+    # A label alone on its line ("Answers:") opens a value of several lines: what follows is its content.
+    opened = next((n for n, ln in enumerate(rows) if _LABEL_ALONE_RE.match(ln)), len(rows))
+    bad = [ln for ln in rows[:opened] if not _LABELLED_RE.match(ln)]
     return [task_rule("unlabelled line", block=block, line=bad[0][:60])] if bad else []
 
 
@@ -1692,8 +1753,8 @@ def kind_of(req: Any) -> str:
         return "access"
     if askcard.waits_on_answer(req) or askcard.permission_question(req):
         return "question"
-    if (status.get("confirm") or {}).get("tool"):
-        return "held"
+    if (status.get("confirm") or {}).get("tool") or status.get("held_message"):
+        return HELD
     return "card"
 
 
@@ -1714,7 +1775,7 @@ def _rebuild(manager: Any, req: Any, kind: str, where: str) -> Optional[Tuple[st
             got = askcard.offers_card(list((req.status or {}).get("suggestion_bundle") or []), int(req.id), where,
                                       req=req)
             return got[0], got[1]
-        if kind in TASK_KINDS:
+        if kind in CARD_TASK_KINDS:
             data = task_data(manager, req, kind, where)
             if data is not None:
                 return task_card(data, where, req=req)[:2]
@@ -1738,6 +1799,9 @@ def task_data(manager: Any, req: Any, kind: str = "", where: str = "telegram") -
         if kind in ("ready", "fix", "school"):
             from . import readycard
             return readycard.task_data(req, manager=manager, where=where)
+        if kind == HELD:
+            from . import approvalcard
+            return approvalcard.data(req, manager=manager, where=where)
     except Exception:  # noqa: BLE001 - the card is checked against its specification alone
         logger.debug("[cards] #%s no task record", getattr(req, "id", 0), exc_info=True)
     return None
@@ -1793,7 +1857,8 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
         data = task_data(manager, req, kind if kind != OFFERS else "suggestion", where) or {}
         from . import cardtemplates
         head = cardids.guard(task_header(data, req) if data else cardtemplates.task_header(
-            (getattr(req, "status", None) or {}).get("offer_title") or "", head, req=req), req, where="card")
+            (getattr(req, "status", None) or {}).get("offer_title") or "", head, req=req,
+            kind="approval" if kind == HELD else "suggested task"), req, where="card")
         source = cardids.guard(ownertext.one_line(str(data.get("source") or "")), req, where="card")
         line = f"↩ {source}" if source else ""
         parts = [_bold(head, where)] + ([(ownertext.TRIGGER + _italic(line, where)) if where == "telegram" else line]

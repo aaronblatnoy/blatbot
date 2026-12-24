@@ -133,7 +133,7 @@ def test_a_held_reply_is_saved_to_drafts_as_held_before_the_card(saving):
     assert req.state == 'pending'                               # sending still needs his yes
     rest, labels, im = face(saving, req, text)
     assert draftcopy.MARK in rest and draftcopy.MARK in im
-    assert rest.index('Re: Venue for the offsite') < rest.index(draftcopy.MARK) < rest.index('Hi Rosa,')
+    assert rest.index('Re: Venue for the offsite') < rest.index('Hi Rosa,') < rest.index('Note: ' + draftcopy.MARK)
     assert labels[:4] == ['Send', 'Draft', 'Edit', 'Skip']
     for raw in ('r-ex-1', 'msg-ex-1', 'thread-venue-1'):        # no id is ever shown to him
         assert raw not in rest and raw not in im
@@ -146,17 +146,14 @@ def test_the_subject_is_shown_once_at_rest_with_and_without_the_mark(owner):
     marked_req, marked_text = hold(owner, n=2, msg_id='56')
     plain, marked = face(owner, plain_req, plain_text)[0], face(owner, marked_req, marked_text)[0]
     for rest in (plain, marked):
-        assert rest.startswith('Reply to Rosa Vance\n\nRe: Venue for the offsite\n')
-        assert rest.count('Venue for the offsite') == 1             # the subject's own line, once
-        assert rest.count('Re: Venue for the offsite') == 1
+        assert rest.startswith('Approval needed: Reply to Rosa Vance about Venue for the offsite\n')
+        assert rest.count('Subject: Re: Venue for the offsite') == 1    # the reply's own subject line, once
     assert draftcopy.MARK not in plain
-    assert marked == plain.replace('\n\nHi Rosa,', '\n\n' + draftcopy.MARK + '\n\nHi Rosa,', 1)
-    assert marked.split('\n\n')[2] == draftcopy.MARK              # its own short line under the subject
+    assert marked.count(draftcopy.MARK) == 1 and marked.replace('Note: ' + draftcopy.MARK + '\n', '', 1) == plain
     # Opened: the mark once, nothing else repeated that was not before.
     opened = lambda req, text: telegram.visible(askcard.render_card(text, req.id, 'telegram', req=req,
                                                                     manager=owner)[2])
-    assert opened(marked_req, marked_text).count(draftcopy.MARK) == 1
-    assert opened(marked_req, marked_text).replace('\n' + draftcopy.MARK, '', 1) == opened(plain_req, plain_text)
+    assert opened(marked_req, marked_text).replace('Note: ' + draftcopy.MARK + '\n', '', 1) == opened(plain_req, plain_text)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -363,7 +360,7 @@ def test_a_held_draft_in_his_own_task_is_made_at_once_and_settled(saving):
     assert saving.send_to_approver.await_count == 1             # no extra line, only the card
     rest, labels, im = face(saving, req, text)
     assert labels == []                                         # no Save draft, nothing to tap
-    assert rest.startswith('Draft reply to Rosa Vance\n\nRe: Venue for the offsite') and BODY in rest and rest.endswith('In your drafts. Not sent.')
+    assert rest.startswith('Save a draft reply to Rosa Vance\n\n↩ Rosa Vance') and 'Subject: Re: Venue for the offsite' in rest and BODY in rest and rest.endswith('In your drafts. Not sent.')
     assert BODY in im and im.endswith('In your drafts. Not sent.')
     assert req.status['drafted']['verified'] and req.status['drafted']['message_id'] == 'msg-ex-1'
     assert 'draft_copy' not in req.status

@@ -49,16 +49,20 @@ def card(req, confirm, where="telegram"):
     return telegram.visible(shown).strip(), [b["text"] for row in markup or [] for b in row], telegram.visible(full or "")
 
 
-SIX_READS_CARD = """Hosting plan for the data room: run 1 cloud script
+SIX_READS_CARD = """Approval needed: Run 1 cloud script
 
-Run 1 script in harbor-sandbox
-STS: get caller identity
-S3: list buckets
-EC2: describe instances
-RDS: describe db instances
-EFS: describe file systems
-Organizations: describe organization
-Changes nothing
+↩ You
+
+I would run
+
+What: Run 1 script in harbor-sandbox
+Reads: STS: get caller identity
+Reads: S3: list buckets
+Reads: EC2: describe instances
+Reads: RDS: describe db instances
+Reads: EFS: describe file systems
+Reads: Organizations: describe organization
+Changes: nothing
 Then: Write the hosting plan with the current capacity
 Why: I would run a read-only check of your cloud account to list buckets, servers, databases, file systems and organization details, so the hosting plan reflects your current capacity."""
 
@@ -67,7 +71,7 @@ def test_the_six_read_script_says_each_call_and_that_it_changes_nothing():
     req, confirm = held_request()
     shown, labels, full = card(req, confirm)
     assert shown == SIX_READS_CARD
-    assert labels[:3] == ["Run script", "Edit", "Skip"]
+    assert labels == ["Run script", "Skip", "More"]        # a script is run or not: Edit has no words to change
     assert "Nothing has happened yet" not in shown
     # More opens the whole script.
     assert 'operation_name="DescribeOrganization"' in full
@@ -96,30 +100,30 @@ def test_a_generic_tool_says_what_it_does_and_only_its_plain_inputs():
                                       "note": "x" * 400, "wait": True, "timeout_seconds": 60})
     shown, labels, _ = card(req, confirm)
     lines = shown.split("\n")
-    assert lines[0] == "Hosting plan for the data room: update Harbor Freight"
-    assert "Update Harbor Freight on Example Crm" in lines
+    assert lines[0] == "Approval needed: Update Harbor Freight on Example Crm"
+    assert "What: Update Harbor Freight on Example Crm" in lines
     assert any(ln.startswith("Fields: Diligence") for ln in lines)
     note = next(ln for ln in lines if ln.startswith("Note: "))
-    assert len(note) < 140 and note.endswith("…")
+    assert note == "Note: " + "x" * 400                     # whole: nothing is cut to fit (cardspec.continued)
     assert "{" not in shown and "Wait" not in shown and "Timeout" not in shown and "record:" not in shown
-    assert labels[0] == "Update Harbor Freight"
+    assert labels == ["Update Harbor Freight", "Edit", "Skip"]
 
 
 def test_no_held_call_card_is_a_bare_model_sentence():
     req, confirm = held_request()
     shown, _, _ = card(req, confirm)
-    body = shown.split("\n\n", 1)[1]
-    assert body.split("\n")[0] == "Run 1 script in harbor-sandbox"
-    assert not body.startswith("I would")
+    work = shown.partition("\nI would run\n\n")[2]
+    assert work.split("\n")[0] == "What: Run 1 script in harbor-sandbox"
+    assert not work.startswith("I would") and "\nWhy: I would run a read-only check" in work     # labelled, and last
 
 
-def test_replay_the_reported_card_names_the_task_never_the_trigger_sentence():
+def test_replay_the_reported_card_names_the_step_never_the_trigger_sentence():
     # The reported card: its header was "<person> emailed an hour ago naming you" and its body one model sentence.
     req, confirm = held_request(status={"ask": {"summary": "Dana Lee emailed an hour ago naming you"}})
     shown, labels, _ = card(req, confirm)
     head = shown.split("\n")[0]
-    assert head.startswith("Hosting plan for the data room") and "emailed" not in head
-    assert "S3: list buckets" in shown and "Changes nothing" in shown and labels[0] == "Run script"
+    assert head == "Approval needed: Run 1 cloud script" and "emailed" not in shown
+    assert "Reads: S3: list buckets" in shown and "Changes: nothing" in shown and labels[0] == "Run script"
 
 
 def test_then_falls_back_to_the_tasks_title():

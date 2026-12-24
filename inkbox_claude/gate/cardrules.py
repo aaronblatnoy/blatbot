@@ -143,8 +143,9 @@ def header_problem(header: Any, *, short_ok: bool = False) -> str:
     head = _plain(header).rstrip(".:!")
     if not head:
         return "empty"
-    if head.startswith(SUGGESTED_TASK.rstrip()):
-        return _task_problem(head[len(SUGGESTED_TASK.rstrip()):].strip())
+    opening = opening_of(head)
+    if opening:
+        return _task_problem(head[len(opening.rstrip()):].strip(), opening)
     words = _words(head)
     if len(words) == 1:
         return "only one word" if not _SYSTEM_RE.match(words[0]) else "only a system name"
@@ -178,15 +179,33 @@ def header_problem(header: Any, *, short_ok: bool = False) -> str:
 # action (my one gripe is I'd like for this to say 'Suggested task: {do X action}') each time." The opening is a fixed
 # label; the rule is held by the action after it: it opens with its verb, names what it acts on, and keeps the shape.
 SUGGESTED_TASK = "Suggested task: "
+# The header of every card that asks him to approve a held write (gate/approvalcard.py). The owner, 2026-12-24: "for the
+# approvals use the same format as for suggested, but obv the header would be differen.t" The same rule holds it: the
+# fixed opening, then the action in plain words. Only that kind of card carries it (cardspec.validate).
+APPROVAL_NEEDED = "Approval needed: "
+OPENINGS = (SUGGESTED_TASK, APPROVAL_NEEDED)
 _REPLACES_RE = re.compile(r"\s*\(this replaces the earlier card\)$")
 
 
-def _task_problem(action: str) -> str:
+def opening_of(header: Any) -> str:
+    """The fixed opening a header carries (OPENINGS), "" when it carries none."""
+    head = _plain(header)
+    return next((o for o in OPENINGS if head.startswith(o.rstrip())), "")
+
+
+# What a held browser step opens with (cardtemplates.web_headline), an action only on an approval's card: "Press" or
+# "Type" opens a noun phrase anywhere else ("Press release for Dana").
+STEP_LEADS = frozenset("click double-click type fill press hover point drag drop tick untick scroll switch resize upload "
+                       "download wait go react let".split())
+
+
+def _task_problem(action: str, opening: str = SUGGESTED_TASK) -> str:
     action = _REPLACES_RE.sub("", action).strip().rstrip(".:!")
     words = _words(action)
     if not words:
-        return "a suggested task with no action"
-    if not _is_lead(words[0].casefold().strip(".-'’")):
+        return "a suggested task with no action" if opening == SUGGESTED_TASK else "an approval with no action"
+    first = words[0].casefold().strip(".-'’")
+    if not _is_lead(first) and not (opening == APPROVAL_NEEDED and first in STEP_LEADS):
         return "its action does not open with a verb"
     if len(words) < 2:
         return "its action names nothing"
@@ -238,11 +257,9 @@ def without_reply(header: Any) -> str:
 
 
 def task_action(header: Any) -> str:
-    """The action a suggested task's header names (after SUGGESTED_TASK), "" when it is not one."""
-    head = _plain(header)
-    if not head.startswith(SUGGESTED_TASK.rstrip()):
-        return ""
-    return _REPLACES_RE.sub("", head[len(SUGGESTED_TASK.rstrip()):]).strip()
+    """The action a header names after its fixed opening (OPENINGS), "" when it has none."""
+    opening = opening_of(header)
+    return _REPLACES_RE.sub("", _plain(header)[len(opening.rstrip()):]).strip() if opening else ""
 
 
 # A header never ends on one of these (the owner, 2026-12-17, about "Answer Fw: <subject> about their"): it is the
@@ -457,8 +474,8 @@ def _repaired(header: Any) -> str:
     """A task's header with only what breaks its shape changed: the function words it ends on dropped (a phrase cut
     off before its object), and a subject line where a person belongs said as what it is. "" when that is not enough."""
     head = _plain(header)
-    opening = SUGGESTED_TASK if head.startswith(SUGGESTED_TASK.rstrip()) else ""
-    head = head[len(SUGGESTED_TASK.rstrip()):].strip() if opening else head
+    opening = opening_of(head)
+    head = head[len(opening.rstrip()):].strip() if opening else head
     words = head.rstrip(".:!").split()
     while len(words) > 2 and words[-1].casefold().strip(".,;:'’") in HEADER_FUNCTION_WORDS:
         words.pop()

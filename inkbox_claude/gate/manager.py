@@ -5397,7 +5397,8 @@ class GateSessionManager:
                     req = self.store.get_request(int(ask)) or req
             held_call = ((req.status or {}).get("confirm") or {}) if req is not None else {}
             held = bool(held_call.get("tool"))
-            from . import alwaysrules
+            from . import alwaysrules, approvalcard
+            editable = bool(approvalcard.call_of(req))       # a held write, or a held message: its card has Edit
             always = held and not (req.status or {}).get("suggestion_id") and alwaysrules.offer(
                 held_call["tool"], held_call.get("args") or {}, req=req, manager=self)
             # A run's question, yes-or-no ones included, is laid out as that question with its own answers
@@ -5406,7 +5407,7 @@ class GateSessionManager:
             if answer and held:
                 # A run waiting on his answer is asked that question, whatever step of it is also held:
                 # never a Run card for it (askcard.wants_words), at first send or on any re-send.
-                held = always = False
+                held = always = editable = False
                 from .. import telegram as _tg
                 if ownertext.CARD_FULL in text or _tg.is_card(text):
                     text = askcard.question_text(self, req)
@@ -5419,7 +5420,7 @@ class GateSessionManager:
                 # long words get their one-sentence summary written and kept now (once; a reminder
                 # reuses it), since the render never calls a model.
                 await askcard.summarize_trigger(self, req)
-            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held, answer=answer, req=req, manager=self)
+            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=editable, answer=answer, req=req, manager=self)
             options = askcard.options_of(req) if answer else None
             if answer and where == "telegram":
                 # Answers written into the text as "1. ... 2. ..." are buttons here, never text
@@ -5436,13 +5437,11 @@ class GateSessionManager:
             # The opened card (More) comes from the same render as the card at rest, so a More
             # button always has something to open.
             later: List[str] = []         # what only the opened card cannot hold: sent on More, never now
-            text, markup, full, follow = askcard.render_card(text, int(ask), where, edit=held, always=always,
+            text, markup, full, follow = askcard.render_card(text, int(ask), where, edit=editable, always=always,
                                                              answer=answer, options=options, req=req, manager=self,
                                                              more_follow=later)
-            if reminder:
-                text = "Waiting — " + text
-                plain_text = "Waiting — " + plain_text
-            if req is not None and (req.status or {}).get("confirm_start"):
+            start_card = req is not None and (req.status or {}).get("confirm_start")
+            if start_card:
                 # The start card: the work's name, then what would start in words. Never a bare name.
                 text = plain_text = askcard.start_card_text(req)
                 full, follow = "", []
@@ -5467,6 +5466,9 @@ class GateSessionManager:
                     carried = cardspec.asks_of(markup, int(ask))
                     if carried:
                         extra["card_asks"] = carried
+            if reminder and not start_card:
+                text = "Waiting — " + text          # said over the card, after its own check
+                plain_text = "Waiting — " + plain_text
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -5475,20 +5477,11 @@ class GateSessionManager:
                     # loses its buttons, so only the newest one can be tapped.
                     from . import editanswer
                     await askcard.settle(self, int(ask), editanswer.replaced_line(req))
-                if held and held_call.get("compact"):
-                    # At rest only the verb, Skip and More; Edit and Always allow sit behind More.
-                    compact = askcard.compact_buttons(markup)
-                    if compact != markup:
-                        if not any(str(b.get("callback_data") or "").endswith((":more", ":less"))
-                                   for row in markup for b in row):
-                            # Nothing more to read: More opens the same card with the rest of its buttons.
-                            full = full or text
-                            markup = [list(row) for row in markup]
-                            markup[-1] = markup[-1] + [{"text": askcard.more_label(text),
-                                                        "callback_data": f"ask:{int(ask)}:more"}]
-                        extra["card_more_buttons"] = askcard.toggled(markup, opened=True,
-                                                                     label=askcard.more_label(text))
-                        markup = askcard.compact_buttons(markup)
+                if held:
+                    # At rest the write, Edit, Skip and More; Always allow sits behind More.
+                    markup, full, behind = askcard.at_rest(markup, text, full, int(ask))
+                    if behind:
+                        extra["card_more_buttons"] = behind
                 extra["telegram_buttons"] = markup
                 extra["card_for"] = f"#{int(ask)}"
                 if full:
@@ -5863,6 +5856,7 @@ class GateSessionManager:
         meta = {**meta, **stamp}
         plain = text                   # the words as they go on a channel with no buttons (the fallback below)
         under: List[str] = []          # the rest of a held call's card too long for one message, right under it
+        before: List[str] = []         # the messages of a card before its last one, which has its buttons
         if mode == "telegram":
             # Every ask on Telegram carries its buttons, decided here by code (the owner, 2026-12-21: "all of these
             # should come with a button. it should be a deterministic thing"), in his own chat and in a group alike:
@@ -5873,17 +5867,17 @@ class GateSessionManager:
             elif ask:
                 from . import askcard
                 try:
-                    text, card_meta, under = askcard.schedule_card(self, int(ask), text,
-                                                                   group=meta.get("conversation_kind") == "group")
+                    text, card_meta, under, before = askcard.schedule_card(
+                        self, int(ask), text, group=meta.get("conversation_kind") == "group")
                     meta.update(card_meta)
                 except Exception:  # noqa: BLE001 - the ask still goes, in its words; a typed yes answers it
                     logger.exception("[gate] schedule %s: the held call's card could not be laid out",
                                      getattr(schedule, "id", "?"))
-                    text, under = plain, []
+                    text, under, before = plain, [], []
         # The card, then (rarely) the rest of a long held call right under it: words only, no buttons.
         piece = {k: v for k, v in meta.items() if k not in _TELEGRAM_ONLY_META and k != "group_ask"}
         piece.update({"card_piece": True, "_prepared_exact": True})
-        messages = [(text, meta)] + [(words, dict(piece)) for words in under]
+        messages = [(words, dict(piece)) for words in before] + [(text, meta)] + [(words, dict(piece)) for words in under]
         sent = False
         if target and mode and mode != "console":
             try:
@@ -6540,10 +6534,6 @@ class GateSessionManager:
         shown = {k: v for k, v in c["args"].items() if k != "user_google_email"}
         about = "\n".join(f"  {ln}" for ln in c.get("about") or []) or "  (no further detail found)"
         self.task_note(req, "request", f"Waiting on {_OWNER_FIRST} to confirm: {short} {json.dumps(shown, ensure_ascii=False)}", state=TASK_WAITING_OWNER)
-        schedule_title = ""
-        if req.schedule_id:
-            sch = self.store.get_schedule(req.schedule_id)
-            schedule_title = str(getattr(sch, "title", "") or "") if sch is not None else ""
         # One card: kind and who, the call's fields, Why, the exact content (askcard.py).
         from . import askcard
         try:
@@ -6560,11 +6550,7 @@ class GateSessionManager:
             return
         if rule is not None and await self._send_under_rule(req, rule, card):
             return
-        if schedule_title:
-            # Behind the tap with the rest of the card's detail, never on the card at rest.
-            sep = "\n\n" if ownertext.DETAIL in card else "\n\n" + ownertext.DETAIL
-            card = card + sep + f"schedule {schedule_title}"
-        full_text = card
+        full_text = card            # its schedule, when it has one, is on its source line (gate/approvalcard.py)
         schedule = self.store.get_schedule(req.schedule_id) if req.schedule_id else None
         if schedule is not None:
             # A held call that belongs to a scheduled run asks on that
@@ -7726,6 +7712,11 @@ class GateSessionManager:
         if (req.status or {}).get("owner_deferral"):
             from . import ownerdeferral
             return await ownerdeferral.decide(self, req, (decision or '').strip().lower(), note)
+        if (req.status or {}).get("held_message") and (decision or "").strip().lower() == "edit" and note.strip():
+            # His words change the message that waits, and its card is laid out again with it (gate/heldedit.py).
+            from . import heldedit
+            return await heldedit.apply(self, req, note.strip(), quiet=source == "console") or {
+                "ok": False, "state": req.state, "error": "That change could not be made to this message."}
         if (req.status or {}).get("held_message"):
             return await self._decide_held_message(req, (decision or "").strip().lower(), actor)
         hold = (req.status or {}).get("admin_hold")
@@ -7906,16 +7897,24 @@ class GateSessionManager:
         if d == "edit":
             if not note.strip():
                 return {"ok": False, "error": "an edit needs instructions", "state": req.state}
-            if access_ask or deferred:
+            by_owner = str(actor).strip().lower() == _OWNER_FIRST.lower()
+            if confirm.get("tool") and not access_ask:
+                # His words change what the held call carries, and its card is laid out again with it: his yes then
+                # carries out the changed call, never the one before it (gate/heldedit.py).
+                from . import heldedit
+                out = await heldedit.apply(self, req, note.strip(), by_owner=by_owner, quiet=source == "console")
+                if out is not None:
+                    return out
+                req = self.store.get_request(req.id) or req
+            if access_ask or deferred or confirm:
+                # His words are instructions for the work itself: it is asked again with them, and the call held before
+                # them is gone, so no later yes can carry it out.
                 clean = dict(req.status or {})
-                clean.pop("access_request", None)
-                clean.pop("deferred", None)
-                clean.pop("deferred_decision", None)
-                clean.pop("confirm", None)
+                for key in ("access_request", "deferred", "deferred_decision", "confirm", "card_edit_at"):
+                    clean.pop(key, None)
+                if confirm and by_owner:
+                    clean = learned.stash_edit(clean, confirm, note)      # his change, so approving it can teach
                 self.store.set_state(req.id, "pending", status=clean)
-            if (req.status or {}).get("confirm") and str(actor).strip().lower() == _OWNER_FIRST.lower():
-                # A held send he asked for: keep his change, so approving it can teach.
-                self.store.set_state(req.id, "pending", status=learned.stash_edit(dict(req.status), req.status["confirm"], note))
             # The revised card goes out now; as it goes, the older card says it was replaced (send_to_approver). Nothing
             # is said on the older card before that, so it never promises a card that does not come.
             base = req.prompt.split(f"\n\n{EDIT_MARK}")[0]

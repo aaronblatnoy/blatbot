@@ -1842,149 +1842,46 @@ def would_sentence(phrase: str) -> str:
 
 async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_why: str = "",
                     lead_why: str = "") -> str:
-    """One held write as a card: the card at rest, then (after ownertext.CARD_FULL) the card opened.
-    deliverable() shows the first on Telegram with Approve / Reject / More, and the second on More.
-    Every part is whole; a long part that is not a message is summarized at rest (summaries_for)."""
-    from . import prepare
+    """One held write as a card: the card at rest, then (after ownertext.CARD_FULL) the card opened by More. It is laid
+    out by the one builder of task cards (cardspec.task_card) from its record (gate/approvalcard.py): a suggested task's
+    layout under its own header (the owner, 2026-12-24). The only words a model writes on it are made here, once, and
+    kept on the request: the one sentence that says what a short message was about, and a browser step's phrase.
+    `extra_why`: the other write of the same job (More). `lead_why` is read from the request itself (a coding run's
+    finding: trigger)."""
+    from . import approvalcard, cardids, cardspec, cardtemplates
     tool, args = confirm["tool"], confirm.get("args") or {}
-    p = (getattr(req, "status", None) or {}).get("prepare") or {}
-    d = describe(req, tool, args, manager=manager, about=confirm.get("about"))
-    phrased = d is None            # a step no layout knows
-    from . import cardtemplates as _ct
-    listed = phrased and not _ct.is_web(tool)      # said by code from its own arguments (a browser step: its own
-    if listed:                                     # template headline, and its plain-words phrase, as before)
-        # The owner, 2026-12-17, about a card whose body was one model sentence: "not actually clear on what it's
-        # gonna do." What the call does is listed by code from the call itself (gate/heldcall.py), then what the run
-        # does with the result; the run's own why is at most one line under it. No model call.
-        from . import heldcall
-        d = {"kind": HELD_CALL, "who": _system(tool) + " · " + tool.rsplit("__", 1)[-1].replace("_", " "),
-             "fields": [], "content": heldcall.body(req, tool, args, str(confirm.get("why") or ""),
-                                                    store=getattr(manager, "store", None))}
-    elif d is None:
-        short = tool.rsplit("__", 1)[-1]
-        phrase = ""
-        if _READ_ONLY.get():
-            # A read (the console's card_view) calls no model: the phrase kept when the card was made.
-            phrase = stored_summary(req, PHRASE_SLOT, held_hash(tool, args))
-        elif manager is not None and hasattr(manager, "_phrase_confirmation"):
-            try:
-                phrase = await manager._phrase_confirmation(req, short, {k: v for k, v in args.items()
-                                                                        if k != "user_google_email"},
-                                                            confirm.get("about") or [])
-            except Exception as exc:
-                logger.warning("[cards] #%s could not phrase %s: %s", getattr(req, "id", 0), short, exc)
-            if phrase and not _NO_NEW_SUMMARIES.get():
-                _keep_summaries(manager, req, {summary_key(PHRASE_SLOT, held_hash(tool, args)): phrase})
-        phrase = would_sentence(re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", phrase or "").strip())
-        if phrase:
-            from . import blob
-            phrase = blob.restructure(phrase)    # a long list of things is a lead line and bullets
-        d = {"kind": _system(tool), "who": _system(tool) + " · " + short.replace("_", " "), "fields": [],
-             "content": phrase}
-    icon = ICONS.get(str(d["kind"]), "⚙️")
-    who = ownertext.one_line(ownertext.scrub(_unmark(d["who"])))
-    place = who               # where it acts, for the opened card (cardtemplates.opened_place)
-    if d["kind"] == "agent":
-        # The repo or target, never the generic word "Agent" (2026-12-10).
-        from . import wording
-        target = str(args.get("repo") or args.get("target") or args.get("cwd") or "").strip()
-        who = ownertext.one_line(target) if target else (
-            "" if who.strip().lower() == "agent" else who) or first_sentence(args.get("brief")) or \
-            wording.work_name(getattr(req, "summary", ""))
-        place = ownertext.one_line(target) if target else ""     # never the brief or the request's name
-    header = f"{icon} {who}" + (" ✏️" if p.get("revised") else "")
-    fields = [_unmark(ownertext.one_line(ownertext.scrub(f, ids=False))) for f in d["fields"] if f]
-    content = _unmark(d.get("content") or "")
-    extras: List[str] = []
-    attachments = prepare.attachment_names(args)
-    if attachments and not any(re.match(r"files?:", f) or "files:" in f or f.startswith("with ") for f in d["fields"]):
-        extras.append("📎 " + _unmark(", ".join(attachments)))
     trig = trigger(req, manager)
-    if d["kind"] == "email" and d.get("subject") and trig.get("words"):
-        # The subject is the card's own line: the incoming email's same subject is not said again.
-        first, _, after = str(trig["words"]).partition("\n\n")
-        if _same_subject(first, d["subject"]):
-            trig = {**trig, "words": after.strip(), "rest_words": after.strip()}
-    if lead_why and not trig:
-        words = _verbatim(ownertext.scrub(lead_why))
-        trig = {"line": "🔧 Coding run", "words": words, "rest_words": words}
-    # With nothing to show as the trigger, the run's own words stand in (never as "Why:"): its
-    # first whole sentence at rest, all of it when opened.
-    note_full = "" if trig or listed else _unmark(ownertext.scrub(confirm.get("why") or "")) or (
-        "" if trig else ownertext.one_line(_unmark(why_for(req, confirm, manager))))
-    note_full = ownertext.one_line(note_full)
-    note = whole_sentences(note_full, WHY_LIMIT) if note_full else ""
-    sums = await summaries_for(manager, req, _summary_wants(d, content, fields, trig, who))
-    p_item = p.get("item") or {}
-    source = str((getattr(req, "status", None) or {}).get("feed_source") or "")
-    chat = _chat_title(p_item, source) if p_item and source in prepare.CHAT_SOURCES else ""
-
-    def at_rest(lead: str = "", omit: bool = False) -> str:
-        action = ("", False) if omit else _action(d, content, fields, opened=False, summary=sums.get("action", ""),
-                                                  lead=lead)
-        bare = bool(trig) and shows_whole(action[0], trig.get("words"))     # never their words twice
-        # A trigger that leans on the exchange before it: the context sentence (a summary, never
-        # their words), whether or not their words are on the card already.
-        summary = sums.get("context") or ("" if bare else sums.get("trigger", ""))
-        return no_ids(_layout(header, action, extras, trig, opened=False, note=note,
-                              trig_summary=summary, bare=bare), chat)
-
-    rest = at_rest()
-    if listed:
-        # The task the call belongs to and the action asked; the trigger stays the source line.
-        from . import heldcall
-        head = heldcall.header(req, tool, args, store=getattr(manager, "store", None))
-    else:
-        head = headline(req, rest, confirm, manager=manager)
-    detail = _norm(head.partition(" — ")[2])
-    # A message the headline carries whole, exactly, is not said again under it, opened or at rest.
-    carried = bool(detail and d["kind"] in _MESSAGE_KINDS and d["kind"] != "email" and content.strip()
-                   and detail == _norm(email_body(content)))
-    full = _layout(header, ("", False) if carried else _action(d, content, fields, opened=True), list(extras), trig,
-                   opened=True, note=note_full)
-    if listed:
-        # More: the whole script, or every argument whole.
-        from . import heldcall
-        whole = heldcall.whole_text(tool, args, req)
-        if whole:
-            full += "\n\n" + _q(whole, expandable=True)
-    account = goal_account(req, manager)
-    if account:
-        full += "\n\n" + account
-    if extra_why:
-        # The sibling cards of a several-write job: opened only, under the trigger.
-        full += "\n\n" + _unmark(ownertext.one_line(ownertext.scrub(extra_why)))
-    full = no_ids(full, chat)
-    if d["kind"] == "email" or phrased:
-        # Opened: the same order, under the same headline (a phrased step's opened card was headed by
-        # its connection and tool, "⚙️ Playwright · browser click", on 2026-12-12).
-        full = _join(head, _blocks(full)[1])
-    else:
-        # The owner's decision (2026-12-14, "Headline first"): the card opened starts with the same
-        # headline as at rest, never with an icon and a name ("📅 your calendar"). What that first line
-        # named that the headline does not (the calendar, the invitees' addresses) is the line right
-        # under the headline; a part the headline already says goes, as at rest, and an agent's brief
-        # that starts with the headline's sentence goes on from the next one (cardtemplates).
-        from . import cardtemplates
-        full = with_headline(head, opened(head, full))
-        line = cardtemplates.opened_place(cardtemplates.kind_of(req, confirm, d), place, head, mark=icon)
-        if line:
-            first, parts = _blocks(full)
-            full = _join(first, [(no_ids(line, chat), True)] + [(x, False) for x, _ in parts])
-    if detail and d["kind"] == "agent" and not sums.get("action"):
-        lead = first_sentence(content)
-        if lead and _norm(lead) == detail:
-            rest = at_rest(lead=lead)          # the headline carries its first sentence whole
-    elif carried:
-        rest = at_rest(omit=True)              # the headline carries the whole message, exactly
-    rest = with_headline(head, rest)
-    # No identifier on either layout (gate/cardids.py), the last step of every card renderer.
-    from . import cardids
-    rest = cardids.guard(rest, req, tool=tool, args=args, where="held card")
-    full = cardids.guard(full, req, tool=tool, args=args, where="held card")
+    if trig.get("exchange"):
+        await summaries_for(manager, req, _context_wants(trig))
+    phrase = ""
+    if cardtemplates.is_web(tool) and describe(req, tool, args, manager=manager, about=confirm.get("about")) is None:
+        phrase = await _step_phrase(manager, req, tool, args, confirm.get("about") or [])
+    data = approvalcard.data(req, confirm, manager, phrase=phrase, extra_why=extra_why)
+    rest, _buttons, full = cardspec.task_card(data, "telegram", req=req)
+    rest = cardids.guard(no_ids(rest), req, tool=tool, args=args, where="held card")
+    full = cardids.guard(no_ids(full), req, tool=tool, args=args, where="held card") if full else rest
     # Both layouts, always: where the card is laid out (render_card), More is offered only when the
     # opened card shows more than the card at rest.
     return rest + "\n" + ownertext.CARD_FULL + "\n" + full
+
+
+async def _step_phrase(manager: Any, req: Any, tool: str, args: Dict[str, Any], about: Any) -> str:
+    """A browser step in one plain sentence, written once when its card is first built and kept on the ask; a read
+    (the console's card_view) uses the one kept."""
+    kept = stored_summary(req, PHRASE_SLOT, held_hash(tool, args))
+    if kept or _READ_ONLY.get() or manager is None or not hasattr(manager, "_phrase_confirmation"):
+        return would_sentence(kept)
+    short = tool.rsplit("__", 1)[-1]
+    phrase = ""
+    try:
+        phrase = await manager._phrase_confirmation(req, short, {k: v for k, v in args.items()
+                                                                if k != "user_google_email"}, about)
+    except Exception as exc:  # noqa: BLE001 - the step's own words name it
+        logger.warning("[cards] #%s could not phrase %s: %s", getattr(req, "id", 0), short, exc)
+    phrase = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", phrase or "").strip()
+    if phrase and not _NO_NEW_SUMMARIES.get():
+        _keep_summaries(manager, req, {summary_key(PHRASE_SLOT, held_hash(tool, args)): phrase})
+    return would_sentence(phrase)
 
 
 _CHAT_ID_PAREN_RE = re.compile(r"\s*\((?:the\s+)?(?:telegram\s+|whatsapp\s+)?(?:group\s+)?chat(?:\s+id)?\s*[:=]?\s*-?\d{6,}\)", re.I)
@@ -2118,15 +2015,15 @@ def lift_options(text: str) -> Tuple[str, list]:
     return head, [ownertext.one_line(item, 80) for _, item in found]
 
 
-def action_verb(req: Any = None, text: str = "", *, held: bool = False) -> str:
+def action_verb(req: Any = None, text: str = "", *, held: bool = False, call: Any = None) -> str:
     """The label of the button that says yes: fixed by the card's kind (cardtemplates.TEMPLATES), never
     matched from words in a tool's name. A card with no request to read takes its kind from its own
-    headline's fixed opening words."""
+    headline's fixed opening words. `call`: a held call its request does not hold (a preview)."""
     from . import cardtemplates
-    if req is None:
+    if req is None and not call:
         return cardtemplates.verb(cardtemplates.kind_from_headline(telegram_visible(text)))
-    status = getattr(req, "status", None) or {}
-    call = status.get("confirm") or {}
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    call = call or status.get("confirm") or {}
     tool = str(call.get("tool") or "")
     args = call.get("args") or {}
     d = describe(req, tool, args, about=call.get("about")) if tool else None
@@ -2956,14 +2853,26 @@ def offers_draft(req: Any) -> bool:
 
 
 def compact_buttons(markup: Any) -> list:
-    """The same buttons at rest with only the verb, Skip and More: Edit and Always allow go behind More."""
-    out = []
-    for row in markup or []:
-        kept = [b for b in row if (_DATA_RE.match(str(b.get("callback_data") or "")) or [None, None, ""])[2]
-                not in ("edit", "always")]
-        if kept:
-            out.append(kept)
-    return out
+    """The same buttons at rest without Always allow: it goes behind More."""
+    from .. import telegram
+    kept = [b for row in markup or [] for b in row
+            if (_DATA_RE.match(str(b.get("callback_data") or "")) or [None, None, ""])[2] != "always"]
+    return telegram.fit_rows([kept]) if kept else []
+
+
+def at_rest(markup: Any, text: str, full: str, rid: int) -> Tuple[list, str, list]:
+    """(a held write's buttons at rest, the card More opens, the buttons it opens with or []): the write, Edit, Skip and
+    More; Always allow, when it is offered, sits behind More (which then opens the same card when there is nothing more
+    to read)."""
+    if compact_buttons(markup) == markup or not any(str(b.get("callback_data") or "").endswith(":always")
+                                                    for row in markup or [] for b in row):
+        return markup, full, []
+    row = [b for r in markup for b in r]
+    if not any(str(b.get("callback_data") or "").endswith((":more", ":less")) for b in row):
+        full = full or text
+        row.append({"text": more_label(text), "callback_data": f"ask:{int(rid)}:more"})
+    from .. import telegram
+    return compact_buttons([row]), full, toggled(telegram.fit_rows([row]), opened=True, label=more_label(text))
 
 
 def toggled(markup: Any, *, opened: bool, label: str) -> list:
@@ -3003,10 +2912,13 @@ def pointless(card: str) -> str:
     """The card's own line saying its call does not serve the task, or "". Only what the call will
     do is read: never the trigger (someone else's words) or a Why."""
     from .. import telegram
-    rest, full = card_parts(card)
-    text = full or rest or str(card or "")
-    text = telegram.visible(text.partition(ownertext.TRIGGER)[0])
-    for line in text.splitlines():
+    from . import cardspec
+    rest, _full = card_parts(card)
+    text = rest or str(card or "")
+    blocks = cardspec.blocks_of(text)       # a held write's card: its header and its own block, never the original
+    lines = [telegram.visible(text).split("\n", 1)[0]] + [ln for _h, block, _r in blocks for ln in block] if blocks else \
+        telegram.visible(text.partition(ownertext.TRIGGER)[0]).splitlines()
+    for line in lines:
         if line.startswith("Why:"):
             continue
         if _POINTLESS_RE.search(line):
@@ -3143,10 +3055,11 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
                                                      decide=True, verb=action_verb(req, rest, held=False), edit=edit,
                                                      person=_person_access(req))
         return rest, (markup or None), (full if opens else ""), []
+    from . import approvalcard
+    if req is not None and (ownertext.CARD_FULL in body or approvalcard.call_of(req)):
+        return _render_held(body, rid, where, req, manager, edit=edit, always=always)
     rest, full = fold(body)
-    held = ownertext.CARD_FULL in body or telegram.is_card(body)      # held_card's own two layouts
-    drafted = bool(req is not None and getattr(req, "state", "") == "drafted"
-                   and (getattr(req, "status", None) or {}).get("drafted"))
+    held = ownertext.CARD_FULL in body or telegram.is_card(body)
     open_ = full or rest
     # A held card's first line is the headline held_card already gave it.
     built = telegram.visible(rest.split("\n", 1)[0]).strip() if ownertext.CARD_FULL in body else ""
@@ -3175,14 +3088,6 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
                                                                    bare=bare))
             open_ = base + "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, head, opened=True))
             full = open_
-    if drafted:
-        # Made the moment it was held (his own task's draft): the card goes out settled, with no
-        # button to tap (manager._held_draft_now).
-        from .referent import DRAFTED_LINE
-        if where != "telegram":
-            return plain_quote(opened(head, open_, dedupe=held)) + "\n\n" + DRAFTED_LINE, None, "", []
-        shown, _, follow = split_follow(with_headline(head, rest), "")
-        return shown + "\n\n" + DRAFTED_LINE, None, "", follow
     if where != "telegram":
         return plain_quote(opened(head, open_, dedupe=held)), None, "", []
     shown = with_headline(head, rest)
@@ -3207,9 +3112,56 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
         always, edit, no = False, False, cardtemplates.NO
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if opens else "",
                                                  decide=True, verb=action_verb(req, shown, held=held), edit=edit,
-                                                 draft=offers_draft(req), no=no, person=_person_access(req))
-    markup = merge_buttons(req, rid, markup)
+                                                 no=no, person=_person_access(req))
     return shown, (markup or None), more, follow
+
+
+# The yes button of a card laid out from its text alone, by the kind of write its phrase names (writekinds.WOULD).
+_KIND_VERB = {"reply": "Send", "message": "Send", "submit": "Submit", "merge": "Merge", "save": "Save", "share": "Share",
+              "create": "Create", "post": "Post", "delete": "Delete", "start": "Start"}
+
+
+def _render_held(body: str, rid: int, where: str, req: Any, manager: Any, *, edit: bool, always: bool
+                 ) -> Tuple[str, Optional[list], str, List[str]]:
+    """A held write's card as it goes out (render_card): the two layouts held_card made (rest, then opened), else, for a
+    text that carries none (a reminder), both laid out now from the request. Its buttons are its record's own
+    (gate/approvalcard.py), with Always allow after Skip when it is offered. On a channel with no buttons the opened
+    card, as one text."""
+    from . import approvalcard, cardrules, cardspec
+    from .referent import DRAFTED_LINE
+    from .cardtemplates import ALWAYS, MORE
+    from .. import telegram
+    if not approvalcard.call_of(req):
+        # A preview of a call its request does not hold: the button is named by the phrase its block stands under.
+        rest, full = card_parts(body)
+        from .writekinds import WOULD
+        phrase = next(iter(cardspec.blocks_of(rest)), ("",))[0]
+        verb = next((v for kind, v in _KIND_VERB.items() if WOULD[kind] == phrase), "Run")
+        full = full if _norm(full) != _norm(rest) else ""
+        if where != "telegram":
+            return plain_card(full or rest), None, "", []
+        return rest, buttons(rid, always, more=more_label(rest) if full else "", verb=verb, edit=edit), full, []
+    data = approvalcard.data(req, None, manager, where)
+    laid, markup, laid_full = cardspec.task_card(data, "telegram", req=req)
+    # The two layouts held_card made; any other text (a reminder, a card older code laid out) is laid out now.
+    made = ownertext.CARD_FULL in body and (data["settled"] or telegram.visible(body).startswith(cardrules.APPROVAL_NEEDED))
+    rest, full = card_parts(body) if made else (no_ids(laid), no_ids(laid_full))
+    full = full if full and _norm(full) != _norm(rest) else ""
+    if data["settled"]:
+        # Made the moment it was held (his own task's draft): the card goes out settled, with no button to tap.
+        if where != "telegram":
+            return plain_card(full or rest) + "\n\n" + DRAFTED_LINE, None, "", []
+        return rest + "\n\n" + DRAFTED_LINE, None, "", []
+    if where != "telegram":
+        return plain_card(full or rest), None, "", []
+    row = [b for r in markup or [] for b in r if b.get("text") != MORE]
+    if not edit:
+        row = [b for b in row if not str(b.get("callback_data") or "").endswith(":edit")]
+    if always and not _saved_text_kind(req):
+        row.append({"text": ALWAYS, "callback_data": f"ask:{int(rid)}:always"})
+    if full:
+        row.append({"text": more_label(rest), "callback_data": f"ask:{int(rid)}:more"})
+    return rest, telegram.fit_rows([row]), full, []
 
 
 def merge_words(req: Any, summary: str, url: str, deploys: bool) -> str:
@@ -3245,12 +3197,13 @@ def goal_step(req: Any) -> Dict[str, Any]:
     return {"goal": goalwork.goal_of(req), "title": title, "step": "" if step.startswith("Goal:") else step}
 
 
-def goal_account(req: Any, manager: Any = None) -> str:
+def goal_parts(req: Any, manager: Any = None) -> List[Tuple[str, str]]:
     """Behind More on a card a goal led to: why (his goal and what it is for), then what the step's run did, in its
-    own sentences, with the time it said so; never its prompt or its closing JSON."""
+    own sentences, with the time it said so; never its prompt or its closing JSON. [(label, words)], [] for any other
+    card."""
     step = goal_step(req)
     if not step:
-        return ""
+        return []
     from . import cleantext, goals, plainout
     status = getattr(req, "status", None) or {}
     outcome = ""
@@ -3264,9 +3217,8 @@ def goal_account(req: Any, manager: Any = None) -> str:
     why = " ".join(x for x in (f"It is a step of your goal “{step['title']}”." if step["title"] else "",
                                outcome.rstrip(".") + "." if outcome.strip() else "") if x)
     at = short_when(status.get("finished_at")) if status.get("finished_at") else ""
-    parts = [_b("Why:") + " " + _verbatim(why) if why else "",
-             _b("What was done" + (f", as of {at}" if at else "") + ":") + "\n" + _whole(_verbatim(did)) if did else ""]
-    return "\n\n".join(p for p in parts if p)
+    parts = [("Why", _verbatim(why)), ("What was done" + (f", as of {at}" if at else ""), _verbatim(did))]
+    return [(name, words) for name, words in parts if words.strip()]
 
 
 def merge_lines(req: Any) -> List[str]:
@@ -3497,7 +3449,9 @@ def rule_notice(card: str, rid: int, where: str, rule_label: str, *, req: Any = 
     would have been, laid out by the same renderer (its words whole, never cut or summarized), marked
     as sent under the rule. (the first message, the messages right under it). The caller adds the
     one button that removes the rule; no verb, Skip or Edit, since nothing waits for him."""
+    from . import cardrules
     shown, _markup, _more, follow = render_card(card, rid, where, edit=False, req=req, manager=manager)
+    shown = shown.replace(cardrules.APPROVAL_NEEDED, "", 1)       # nothing is asked: it went out
     mark = RULE_MARK + ownertext.one_line(rule_label)
     return shown + "\n\n" + (_i(mark) if where == "telegram" else mark), follow
 
@@ -3738,22 +3692,29 @@ async def settle(manager: Any, rid: int, line: str) -> bool:
 GROUP_CHOICES = re.compile(r"^(?:o[0-3]|yes|no|draft|more|less|w_[a-z_]{2,12})$")
 
 
-def schedule_card(manager: Any, rid: int, text: str, *, group: bool) -> Tuple[str, Dict[str, Any], List[str]]:
+def schedule_card(manager: Any, rid: int, text: str, *, group: bool
+                  ) -> Tuple[str, Dict[str, Any], List[str], List[str]]:
     """A scheduled run's held call, asked on its schedule's own Telegram chat (manager.send_schedule_notice): the
     card laid out as every other ask card is (render_card), with its buttons, so a tap answers it (the owner's rule,
     2026-12-12 and 2026-12-21: every ask comes with its buttons). In a group (`group`) the card carries no Edit and
     no Always allow, and is marked as posted there, so only his own tap on it counts (groupask.tap_allowed).
-    Returns (the card's words, the meta it goes with, the messages that go right under it)."""
+    Returns (the card's words, the meta it goes with, the messages that go right under it, the ones that go before it:
+    a card too long for one message, whose buttons are on its last)."""
+    from . import cardspec
     req = manager.store.get_request(int(rid))
     if req is None:
-        return text, {}, []
+        return text, {}, [], []
     held = bool(((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool"))
     answer = laid_out_as_question(req)
     options = options_of(req) if answer else None
     shown, markup, full, follow = render_card(text, int(rid), "telegram", edit=held and not group, always=False,
                                               answer=answer, options=options, req=req, manager=manager)
     if not markup:
-        return text, {}, []
+        return text, {}, [], []
+    if held and not group and not answer:
+        # The same check as every card (gate/cardspec.py). In a group it carries no Edit, so it is not held to that rule.
+        shown, markup, _files = cardspec.checked(manager, req, shown, markup, None)
+    *before, shown = cardspec.continued(shown)
     meta: Dict[str, Any] = {"telegram_buttons": markup, "card_for": f"#{int(rid)}", "card_hash": card_hash(req)}
     if options:
         meta["ask_options"] = [str(o) for o in options][:4]
@@ -3761,7 +3722,7 @@ def schedule_card(manager: Any, rid: int, text: str, *, group: bool) -> Tuple[st
         meta["card_more"] = full
     if group:
         meta["group_ask"] = True
-    return shown, meta, list(follow or [])
+    return shown, meta, list(follow or []), before
 
 
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
@@ -4319,7 +4280,8 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
     if not m or not owner or m.group(1) != owner:
         return {"error": "not a card in the owner's chat"}
-    confirm = (req.status or {}).get("confirm") or {}
+    from . import approvalcard
+    confirm = approvalcard.call_of(req)
     question = waits_on_answer(req) or permission_question(req)
     # Someone else's ask waiting on him (or his own work waiting to start) whose words grew since it was sent:
     # laid out again from the request as it is now (manager.join_waiting_request).
@@ -4353,7 +4315,8 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
             text = await prepare.ask_text(manager, req, confirm)
         else:
             text = await held_card(manager, req, confirm)
-        always = any(b.get("callback_data", "").endswith(":always") for r in meta.get("telegram_buttons") or [] for b in r)
+        always = any(b.get("callback_data", "").endswith(":always") for r in (meta.get("telegram_buttons") or []) +
+                     (meta.get("card_more_buttons") or []) for b in r)
         rest, markup, full, follow = render_card(text, int(rid), "telegram", always=always, req=req, manager=manager,
                                                  more_follow=later)
     if follow:
@@ -4370,11 +4333,16 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     carried = cardspec.asks_of(markup, int(rid))
     if carried:
         meta["card_asks"] = carried
+    behind: list = []
+    if confirm.get("tool") and not question:
+        markup, full, behind = at_rest(markup, rest, full, int(rid))
     # A card that goes on over several messages has its buttons on the last one, the message edited here.
     rest = (cardspec.continued(rest) + follow)[-1]
     await telegram.edit_message(m.group(1), m.group(2), rest, buttons=markup)
-    meta = {k: v for k, v in meta.items() if k not in ("card_more", "card_more_follow")}
+    meta = {k: v for k, v in meta.items() if k not in ("card_more", "card_more_follow", "card_more_buttons")}
     meta["telegram_buttons"] = markup
+    if behind:
+        meta["card_more_buttons"] = behind
     if full:
         meta["card_more"] = full
     if later:
@@ -4614,7 +4582,7 @@ async def _card_source(manager: Any, req: Any) -> Dict[str, Any]:
             text = await held_card(manager, req, held_call)
     elif status.get("held_message"):
         from .manager import held_message_card
-        text = held_message_card(status["held_message"])
+        text, held = held_message_card(status["held_message"]), True
     elif status.get("access_request") and hasattr(manager, "access_card_text"):
         text = manager.access_card_text(req)
     elif hasattr(manager, "format_request"):
@@ -4867,6 +4835,9 @@ async def console_settle(manager: Any, rid: int, decision: str, note: str, start
         readycard.record_tap(manager.store, int(rid), readycard.tapped_option(req, decision), by="console")
     if float((getattr(manager, "_cards_settled", None) or {}).get(int(rid), 0)) >= started:
         return
+    from . import approvalcard
+    if decision == "edit" and req.state == "pending" and approvalcard.call_of(req):
+        return          # its card was laid out again with the changed call, and still waits (gate/heldedit.py)
     line = {"yes": "Started.", "no": "Skipped. Nothing was done.",
             "edit": ("Changed: " + ownertext.one_line(note, 160)) if note else "Changed."}.get(decision, "")
     if ready and decision in ("yes", "no"):
