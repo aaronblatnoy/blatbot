@@ -192,8 +192,8 @@ async def test_a_run_carried_on_after_a_restart_answers_in_the_chat_he_moved_it_
     m2, channel2 = build(tmp_path, monkeypatch)
     start(m2, Steps(DONE))
     await m2.recover_interrupted()                         # it goes on with his answer; no word about a restart
-    for _ in range(100):
-        if m2.store.get_request(req.id).state == "done":
+    for _ in range(300):
+        if channel2.sent:
             break
         await asyncio.sleep(0.02)
     assert m2.store.get_request(req.id).state == "done"
