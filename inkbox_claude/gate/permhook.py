@@ -669,8 +669,14 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # schedule or the chat. He sees the exact words and who gets them; "#N yes" sends it once.
         return "defer", f"Ask {_OWNER_FIRST} before texting {args.get('chat') or '(no chat in the call)'}.", "send"
     if name == workactions.START_AGENT:
-        # Every ordinary launch is held, including owner and scheduled calls.
-        # A native deferred/resumed SDK call must never become a launch route.
+        # His own message asking for the work is his yes to it: it starts (the tool body checks whose ask it is again,
+        # and a repo launch stops at an open PR). Every other launch, a scheduled one included, is held for his tap;
+        # a native deferred/resumed SDK call must never become a launch route.
+        if workactions.own_launch(req, manager, from_owner):
+            perm = toolclass.permission_of(name, args, toolclass.class_of(name, args))
+            if perm.value == toolclass.NEVER:
+                return "deny", never_reason(name, perm), "never"
+            return "allow", "", ""
         return "deny", workactions.hold_agent(manager, req, args), "agent"
     if (req.status or {}).get("feed_source"):
         if name == outcomes.SEND_TOOL:

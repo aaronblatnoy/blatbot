@@ -30,6 +30,14 @@ START_AGENT_DESCRIPTION = (
     "After calling, end with nothing_to_send; nothing starts before approval. Give model only when the "
     "owner named one for this agent (fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2); "
     "otherwise leave it out and the agent runs on the main model.")
+# The same tool in the owner's own ask (own_launch): it starts at once.
+START_OWN_AGENT_DESCRIPTION = (
+    "Start an agent for a concrete task he asked for. It starts at once: his own message is the go-ahead, so there is "
+    "no card and nothing waits for his yes. With repo a coding agent makes the change and opens a PR (only the merge is "
+    "held for him); without repo it makes files (a deck, a document), which are sent to him when they are ready. Give "
+    "the complete brief, with everything already read that it needs. Give model only when he named one for this agent "
+    "(fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2). After calling, end with one short line that "
+    "you are on it.")
 START_AGENT_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
     "brief": {"type": "string"}, "repo": {"type": "string"}, "model": {"type": "string"}},
     "additionalProperties": False}
@@ -57,6 +65,101 @@ def offered_tools(req: Any) -> list[str]:
     return tools
 
 
+# Request status: this work came out of proactive work (a suggestion, a timer) whose own mark it does not carry.
+FROM_PROACTIVE = "from_proactive"
+# Channels whose sender can be forged (a From line, a caller ID): never enough alone to start an agent.
+_FORGEABLE_MODES = ("email", "voice")
+
+
+def own_launch(req: Any, manager: Any, from_owner: bool) -> bool:
+    """Whether the owner himself asked for this work just now, in a chat message of his own, so starting an agent for
+    it needs no further yes. Never an arriving item, a schedule, a suggestion, a timer, a goal, someone else's message
+    or work that came out of any of those; never an email or a call, whose sender can be forged. Read from the stored
+    request as well as the run's copy. Any doubt: no, and the launch waits for his tap."""
+    from . import permhook
+    try:
+        if req is None or manager is None:
+            return False
+        stored = manager.store.get_request(req.id)
+        if stored is None:
+            return False
+        for one in (req, stored):
+            if str(one.mode or "") in _FORGEABLE_MODES or (one.status or {}).get(FROM_PROACTIVE):
+                return False
+            if not permhook.owner_own(one, manager, from_owner):
+                return False
+        parent_id = (stored.status or {}).get("action_parent_id")
+        if not parent_id:
+            return bool(stored.inbound_id)
+        parent = manager.store.get_request(int(parent_id))      # a step of work he asked for: judged by that work
+        return parent is not None and bool(parent.inbound_id) and not came_from_proactive(parent)
+    except Exception:  # noqa: BLE001 - who it is for unknown: it waits for his tap
+        return False
+
+
+def came_from_proactive(req: Any) -> bool:
+    """Whether a request is proactive work, or was made from some."""
+    from . import permhook
+    return bool((getattr(req, "status", None) or {}).get(FROM_PROACTIVE)) or permhook.proactive(req)
+
+
+def _brief_problem(args: dict) -> str:
+    """Why a launch with no brief is refused (the run makes the call again with it), or ""."""
+    if str(args.get("brief") or "").strip():
+        return ""
+    wrong = sorted(k for k in args if k not in ("brief", "repo", "model"))
+    return ("start_agent takes the whole brief as brief" + (f", not {', '.join(wrong)}" if wrong else "") +
+            ". Make the call again with brief.")
+
+
+_launches: set = set()      # started launches: asyncio itself keeps only a weak reference to a task
+
+
+async def start_agent(args: dict, manager: Any, req: Any, *, from_owner: bool = False) -> str:
+    """The start_agent tool body. It starts something only for the owner's own ask, checked again here; every other
+    launch was held by the permission hook and is carried out by the manager after his tap, never by this call."""
+    if not own_launch(req, manager, from_owner):
+        return await unconfirmed_agent(args, manager, req)
+    args = dict(args or {})
+    problem = _brief_problem(args)
+    if problem:
+        return "Not started: " + problem
+    brief = str(args["brief"]).strip()
+    repo = str(args.get("repo") or "").strip()
+    if repo:
+        # The code-change path: it opens a PR and never merges. An approved launch's own path merges when its checks
+        # pass, and a merge always keeps its card.
+        from . import codework
+        return await codework.start({"repo": repo, "change": brief}, manager, req, from_owner=from_owner)
+    if not agent_available(False):
+        return "The agent system is unavailable, so nothing started. Say so plainly."
+    store = manager.store
+    fresh = store.get_request(req.id)
+    task_id = store.task_id_for_request(req.id)
+    for other in store.requests_for_task(task_id) if task_id else []:
+        held = (other.status or {}).get("confirm") or {}
+        if ((other.status or {}).get("action_parent_id") == int(req.id) and held.get("tool") == START_AGENT
+                and other.state in ("approved", "running") and (held.get("args") or {}).get("brief") == brief):
+            return "That agent is already running. End with one short line that you are on it."
+    from . import agentmodel
+    call = {"brief": brief, "model": agentmodel.decide(manager, fresh, args.get("model"))}
+    # The launch is a request of its own on the same task: this run ends and answers as usual, a restart starts an
+    # approved launch once (manager.recover_interrupted), and its files reach him through the approved-launch path.
+    child, _ = store.create_request_once(
+        chat_id=fresh.chat_id, sender=fresh.sender, sender_name=fresh.sender_name, mode=fresh.mode,
+        subject=fresh.subject or "", original_message=fresh.original_message, summary=fresh.summary,
+        scopes=[], prompt=brief, state="approved", task_id=task_id, bypass_dedupe=True)
+    store.set_state(child.id, "approved", status={
+        "action_parent_id": int(req.id), "silent_action": True,
+        "confirm": {"tool": START_AGENT, "args": call, "kind": "agent", "about": []}})
+    task = asyncio.create_task(manager.perform_confirmed(store.get_request(child.id)), name=f"own-agent-{child.id}")
+    _launches.add(task)
+    task.add_done_callback(_launches.discard)
+    logger.info("[agent] #%s started an agent for the owner's own ask as #%s", req.id, child.id)
+    return ("Started: an agent is making it now and its files are sent to him when they are ready. Nothing waits for "
+            "his yes, so never say it does. End with one short line that you are on it.")
+
+
 def agent_line(args: dict) -> str:
     brief = " ".join(str(args.get("brief") or "").split())
     repo = str(args.get("repo") or "").strip()
@@ -71,13 +174,12 @@ def hold_agent(manager: Any, req: Any, args: dict) -> str:
     if fresh is None or fresh.state not in ("running", "approved"):
         return "This request cannot hold an agent launch. Nothing started."
     args = dict(args)
-    if not str(args.get("brief") or "").strip():
+    problem = _brief_problem(args)
+    if problem:
         # A launch with no brief (the brief put under another name) is a card that says nothing he
         # can judge ("Build a task" over a reply line, 2026-12-14) and an agent that cannot start:
         # refused, so the run makes the call again with its brief.
-        wrong = sorted(k for k in args if k not in ("brief", "repo", "model"))
-        return ("Not held: start_agent takes the whole brief as brief" +
-                (f", not {', '.join(wrong)}" if wrong else "") + ". Make the call again with brief.")
+        return "Not held: " + problem
     repo = str(args.get("repo") or "").strip()
     if repo:
         # The repo on the card is a real one: the name or address the run gave is looked up on GitHub
