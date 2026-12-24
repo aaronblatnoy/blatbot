@@ -4,7 +4,7 @@ The miss (2026-12-23). A deploy restarted the service. Two steps of a goal that 
 were set to failed, "interrupted by a restart", and nothing tried them again; a run cut off mid-way was failed the same
 way and its owner was handed a Try again button. A restart is not a failure of the work, so it never ends any.
 
-What happens to each request at start-up is decided in one place (`plan`), from its stored record alone, so the check
+What happens to each request at start-up is decided in one place (`after_restart`), from its stored record alone, so the check
 run before a deploy (scripts/restart_check.py, `disturbed`) gives the same answer the start-up will:
 
 * waiting on a card or a question: nothing is touched. Its state, its held call and its saved session are on disk, and
@@ -160,13 +160,13 @@ def late(req: Any, now: Optional[float] = None) -> bool:
 # -- what a restart does to it -----------------------------------------------------------------------------------
 
 def refs(store: Any) -> Dict[str, set]:
-    """What the event inbox still holds, or already answered, read once for `plan`."""
+    """What the event inbox still holds, or already answered, read once for `after_restart`."""
     replied_requests, replied_followups = store.replied_timer_refs()
     return {"requests": store.active_timer_request_ids(), "followups": store.active_timer_followup_ids(),
             "replied": replied_requests, "replied_followups": replied_followups}
 
 
-def plan(store: Any, req: Any, held: Dict[str, set], *, mine: Optional[Callable[[str], bool]] = None,
+def after_restart(store: Any, req: Any, held: Dict[str, set], *, mine: Optional[Callable[[str], bool]] = None,
          coding: Optional[Callable[[int], bool]] = None) -> str:
     """What the start-up does with a request found approved or running. Reads only."""
     from . import limithold
@@ -229,7 +229,7 @@ def disturbed(store: Any) -> List[Tuple[Any, str]]:
     held = refs(store)
     out = []
     for req in under_way(store):
-        what = plan(store, req, held)
+        what = after_restart(store, req, held)
         if what not in WHY and _status(req).get(CARRYING) and req.state == "running" and not _inside(
                 _status(req).get("confirm") or {}):
             what = CARD
@@ -271,7 +271,7 @@ async def recover(manager: Any) -> None:
         if req.state not in ("running", "approved"):
             continue
         try:
-            what = plan(store, req, held, mine=mine, coding=codework.busy)
+            what = after_restart(store, req, held, mine=mine, coding=codework.busy)
             await _carry(manager, req, what)
             logger.info("[carry on] #%s (%s) after a restart: %s", req.id, req.state, what)
         except Exception:  # noqa: BLE001 - one request never keeps the others from going on
