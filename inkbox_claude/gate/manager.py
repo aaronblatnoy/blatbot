@@ -50,6 +50,7 @@ from . import sendpress
 from . import closingline
 from . import ignoretask
 from . import workactions
+from . import yescheck
 
 # What a run paused on a mail draft call is told when the gateway made that draft at once
 # (GateSessionManager._hold_mail): done, so it never makes a second one.
@@ -4515,6 +4516,13 @@ class GateSessionManager:
             if corrected != text and isinstance(fallback, dict) and fallback.get("text") == text:
                 meta["_fallback"] = {**fallback, "text": corrected}
             text = corrected
+        if is_owner and not meta.get("ask_request_id") and not meta.get("card_for"):
+            # Nothing tells him something waits for his yes unless its card or question is open (gate/yescheck.py).
+            about = int(meta.get("_request_id") or runguard.current() or 0)
+            fallback = meta.get("_fallback")
+            if isinstance(fallback, dict) and fallback.get("text"):
+                meta["_fallback"] = {**fallback, "text": yescheck.no_false_wait(self, fallback["text"], about)}
+            text = yescheck.no_false_wait(self, text, about)
         from . import secretsend
         if (not is_owner or meta.get("_build_proof")) and secretsend.found(text):
             # A key, token or password never goes out in a message (gate/secretsend.py). Build proof to him has
@@ -5205,6 +5213,7 @@ class GateSessionManager:
         except Exception:
             logger.exception("[gate] could not carry interrupted work on")
 
+    @yescheck.notes_the_ask
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
@@ -5708,7 +5717,13 @@ class GateSessionManager:
             state="pending", task_id=self.store.task_id_for_request(origin.id), bypass_dedupe=True)
         self.store.set_state(req.id, "pending", status={"held_message": held})
         logger.info(f"[gate] #%s: %s message to %s held for {_OWNER_FIRST} as #%s", origin.id, mode, target, req.id)
-        await self.send_to_approver(held_message_card(held), kind="approval", ask=req.id)
+        try:
+            await self.send_to_approver(held_message_card(held), kind="approval", ask=req.id)
+        except Exception:
+            if yescheck.asked(self, req.id) is not True:
+                # He was never shown it: it does not wait for a yes nobody asked for; the run is told it failed.
+                self.store.set_state(req.id, "failed", status={"held_message": held, "error": "its card could not be sent"})
+            raise
         return req
 
     @results.recorded
@@ -6394,6 +6409,29 @@ class GateSessionManager:
         return self._is_owner_request(req) or self._sent_by_owner(req)
 
     async def ask_confirmation(self, req: Request, status: Dict[str, Any]) -> None:
+        """Put a held call to the owner: the request waits on it only once its card was handed to a channel
+        (gate/yescheck.py). An agent start that needs no yes of his starts instead."""
+        c = status.get("confirm") or {}
+        if c.get("tool") == workactions.START_AGENT and not c.get("prepared") and workactions.own_launch(req, self, False):
+            saved = {**status, "ok": True}
+            saved.pop("confirm")
+            self.store.set_state(req.id, "done", status=saved)
+            self.store.set_thread(req.chat_id, "idle")
+            logger.info("[gate] #%s its held agent start is the owner's own ask; starting it", req.id)
+            said = await workactions.start_agent(c.get("args") or {}, self, req)
+            if not said.startswith(("Started", "That agent is already running")):
+                await self.send_to_approver(f"{wording.plain_title(self.store, req)}: the agent did not start.")
+            return
+        failed = False
+        yescheck.forget(self, req.id)           # an earlier card of this request says nothing about this one
+        try:
+            await self._ask_confirmation(req, status)
+        except Exception:  # noqa: BLE001 - a card that failed on its way is sent again below, or he is told
+            failed = True
+            logger.warning("[gate] #%s its card failed on its way", req.id, exc_info=True)
+        await yescheck.ensure_card(self, req.id, failed=failed)
+
+    async def _ask_confirmation(self, req: Request, status: Dict[str, Any]) -> None:
         """A destructive call is waiting. Park the request as pending with the exact call
         stored, and text the owner what it is. '#N yes' performs that one call."""
         c = status["confirm"]
@@ -9321,6 +9359,7 @@ class GateSessionManager:
             new_req = self.store.get_request(new_req.id)
         return new_req
 
+    @yescheck.checked_at_its_end
     @results.recorded
     async def deliver_late_result(self, req: Request, status: Dict[str, Any]) -> None:
         """A run that outran its live timeout has now actually finished. Deliver the
@@ -9558,6 +9597,7 @@ class GateSessionManager:
                 _goals.after_run(self, req)   # ended before its result is true: an outcome goal
                 # Answered the same ask as one of its sender's asks still waiting for him: that one is closed.
                 await self.close_waiting_it_answered(req)
+                await yescheck.at_run_end(self, req.id)
             return result
         finally:
             runguard.unbind(token)
@@ -9874,6 +9914,8 @@ class GateSessionManager:
                 return ""          # his own draft, made at once: the card says so and the run goes on
             if (after.status or {}).get("sent_under_rule"):
                 return ""          # sent under an always rule: its notice said so and the run goes on
+            if after.state != "pending":
+                return ""          # started at once, or its card could not be sent and he was told
             return "I need your yes before I change anything; I have texted you what it is."
         from . import steplimit
         if steplimit.applies(req, status):

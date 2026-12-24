@@ -9,7 +9,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, DeferredToolUse, ResultMessage, TextBlock, UserMessage
 from claude_agent_sdk import ToolResultBlock, ToolUseBlock
 
-from inkbox_claude.gate import executor, hosttools, permhook
+from inkbox_claude.gate import executor, hosttools, permhook, yescheck
 from test_convrecord import owner_session
 from test_run_lifecycle import request
 from test_sent_context import make_manager
@@ -162,6 +162,7 @@ def test_held_call_after_grant_gets_its_card_and_his_yes_resumes_it(tmp_path, mo
     async def ask_confirmation(r, status):
         asked.append(status)
         m.store.set_state(r.id, "pending", status=status)
+        yescheck._notes(m)[r.id] = True       # his card went out, as the real one notes (gate/yescheck.py)
     m.ask_confirmation = ask_confirmation
 
     asyncio.run(m.execute(req))

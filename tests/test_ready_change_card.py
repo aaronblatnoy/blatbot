@@ -151,6 +151,7 @@ def test_a_bot_made_run_ending_without_a_send_delivers_its_closing_words(tmp_pat
     from test_limithold import ask
     manager, sent = make_manager(tmp_path)
     parent = ask(manager, text='Add the donors panel')
+    manager.store.set_state(parent.id, 'pending', status={'confirm': {'tool': 'mcp__host__merge_pr', 'args': {}}})  # its card
     req = ask(manager, text='Capture and send the missing screenshot of the build')
     manager.store.set_state(req.id, 'approved', status={'silent_action': True, 'action_parent_id': parent.id,
                                                         'proof_capture': True})

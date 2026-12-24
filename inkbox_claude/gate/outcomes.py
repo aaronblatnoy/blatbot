@@ -668,6 +668,13 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         if made_refusal:
             logger.info("[outcomes] #%s message about a made document sent back", request.id)
             return made_refusal
+    if not confirmed and dest["owner"] and card_meta is None:
+        from . import yescheck
+        false_wait = yescheck.refusal(manager, text, request.id)
+        if false_wait:
+            logger.info("[outcomes] #%s message to the owner sent back (says it waits for a yes nobody asked for)",
+                        request.id)
+            return false_wait
     if confirmed:
         meta["_prepared_exact"] = True
     elif dest["owner"] and card_meta is None:
