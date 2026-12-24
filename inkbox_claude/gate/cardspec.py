@@ -108,6 +108,8 @@ NOTE = "Note"
 FILE = "File"
 WHAT = "What"
 DETAIL = "Detail"
+WILL_DO = "Will do"                   # an agent's work at rest: a short list (gate/outline.py)
+BRIEF = "Brief"                       # behind More: the whole brief the agent is given
 RUNS = "Runs"                         # behind More: what the action runs, as Edit would change it
 SHORT_LABELLED = 80                   # content this short, on one line, goes on its label's own line
 SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE) + RESPONSE_LABELS + (
@@ -580,13 +582,22 @@ PRODUCTS: Dict[str, Dict[str, Any]] = {
     WOULD["submit"]: {"headers": ("Course", "Assignment", "Due", "On"), "must": ("On",), "words": "", "body": True},
     WOULD["merge"]: {"headers": ("Repository", "Branch", "Pull request"), "must": ("Repository",),
                      "words": "Summary", "body": False},
-    WOULD["start"]: {"headers": ("Repository", "Model"), "must": (), "words": "Brief", "body": True},
+    # An agent's work: a short list at rest, its whole brief behind More (rested).
+    WOULD["start"]: {"headers": ("Repository", "Model"), "must": (), "words": WILL_DO, "body": True},
     WOULD["save"]: {"headers": ("From", "To", "Cc", "Bcc", "On", "Subject"), "must": (), "words": "", "body": True},
     WOULD["share"]: {"headers": ("To", "On"), "must": (), "words": "", "body": True},
     WOULD["create"]: {"headers": ("Event", "When", "Where", "Guests", "Meet", "On"), "must": ("Event",),
                       "words": "Description", "body": False},
     WOULD["change"]: {"headers": ("Record", "On"), "must": (), "words": "", "body": True},
 }
+# Long free text that is not a message someone will receive (an agent's brief, a task's description, a plan) is never on a
+# card at rest (the owner, 2026-12-24: "this is too much text slop"): it is shown as a short list under its label, and is
+# whole behind More. The words that go out (a reply, a message, a post, a submission, a file or text saved or shared, an
+# event's description) stay whole at rest: the blocks they are in, and the labels they stand under in any other block.
+SENT_BLOCKS = tuple(WOULD[k] for k in ("reply", "message", "post", "submit", "save", "share"))
+SENT_LABELS = (MESSAGE, "Text", "Body", "Content", "Comment", "Answers", "Draft", "Document", "Caption", "Subject", FILE)
+LONG_TEXT = 40                         # words of one unbroken paragraph
+SHORT_LINE = 14                        # words a line of the short list may take on the card (outline.WORDS_MAX as written)
 TASK_NOTE_STARTS = NOTE_STARTS + ("Nothing to send yet", "Could not be shown:")
 WORK_PHRASES = tuple(v for k, v in WOULD.items() if k != "reply")
 STEPS_LABELS = (WHAT_I_DID, WHAT_I_WOULD_DO)
@@ -610,7 +621,8 @@ def task_sections(opening: str = SUGGESTED_TASK_OPENING) -> tuple:
          "kinds": ORIGINALS,
          "rule": "the label, the thing's own header lines (ORIGINALS), one blank line, then its own words"},
         {"name": "product", "required": "when the work produced something", "labels": tuple(PRODUCTS),
-         "rule": "headed by what I would do with it (writekinds.WOULD), its header lines, its content under its label"},
+         "rule": "headed by what I would do with it (writekinds.WOULD), its header lines, its content under its label; "
+                 "an agent's brief, or other long text nobody will receive, as a short list, whole behind More (rested)"},
         {"name": "change", "required": "when its one write produced nothing to show (a change)", "labels": WORK_PHRASES,
          "rule": "the held write in plain words under its own phrase; for a change, from what to what"},
         {"name": "notes", "required": False, "max": NOTES_MAX, "rule": "at most two plain lines"},
@@ -618,7 +630,7 @@ def task_sections(opening: str = SUGGESTED_TASK_OPENING) -> tuple:
 
 
 _TASK_RULES = _EVERY_CARD + ("task sections", "no steps at rest", "at least one button", "Edit and Skip",
-                             "a write or why")
+                             "a write or why", "no long work at rest")
 for _kind in TASK_KINDS:
     SPECS[_kind] = {"sections": task_sections(), "buttons": "writes, Edit, Skip, More", "rules": _TASK_RULES}
 SPECS[HELD] = {"sections": task_sections(APPROVAL_NEEDED), "buttons": "writes, Edit, Skip, More", "rules": _TASK_RULES}
@@ -756,6 +768,57 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
     return {"kind": kind, "lines": lines, "body": str(body or "").strip(), "link": str(link_ or "")}
 
 
+def _too_long(line: Any) -> str:
+    """The label of a labelled line whose text is long free text that nobody receives, else ""."""
+    label, _, words = str(line or "").partition(": ")
+    return label if label not in SENT_LABELS and len(words.split()) > LONG_TEXT else ""
+
+
+def rested(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A task card's data with its long work as it is at rest: an agent's brief becomes the product's "short" (the lines
+    shown under Will do), any other long text that nobody receives a (label, lines) item in its place, and each whole text
+    goes first in `behind`, what More opens. The same data comes back when there is nothing long (and when given twice)."""
+    from . import cardrules, outline, ownertext
+    prod = data.get("product") if isinstance(data.get("product"), dict) else None
+    behind: List[Tuple[str, str]] = []
+    if prod is None:
+        block = next(iter(data.get("will_do") or []), None)
+        said = [ownertext.one_line(cardrules.plain_value(x)) for x in (
+            block if isinstance(block, (list, tuple)) else [block]) if str(x or "").strip()]
+        if not any(_too_long(x) for x in write_lines(said)):
+            return data
+        w = next((w for w in data.get("writes") or [] if isinstance(w, dict) and not w.get("own")), {})
+        prod = {"heading": phrase_of(str(w.get("kind") or ""), str(w.get("label") or "")), "items": write_lines(said)}
+    heading, body = str(prod.get("heading") or ""), str(prod.get("body") or "").strip()
+    if heading in SENT_BLOCKS:
+        return data
+    new = dict(prod)
+    if heading == WOULD["start"]:
+        if body:
+            new.update(body="", short=outline.shown(prod.get("outline"), body))
+            behind.append((BRIEF, body))
+    elif heading != WOULD["create"] and any(len(p.split()) > LONG_TEXT for p in body.split("\n")):
+        label = str((PRODUCTS.get(heading) or {}).get("words") or DETAIL)
+        new.update(body="", short=_short_lines(body))
+        behind.append((f"Whole {label.lower()}", body))
+    items: List[Any] = []
+    for x in prod.get("items") or []:
+        label = _too_long(x) if isinstance(x, str) else ""
+        if label:
+            words = x[len(label) + 2:]
+            behind.append((f"Whole {label.lower()}" if label not in (WHAT, DETAIL) else "Whole text", words))
+            x = (label, _short_lines(words))
+        items.append(x)
+    if not behind:
+        return data
+    return {**data, "product": {**new, "items": items}, "will_do": [], "behind": behind + list(data.get("behind") or [])}
+
+
+def _short_lines(text: str) -> List[str]:
+    from . import outline
+    return outline.split(text, work=False, most=SHORT_LINE) or [f"{len(text.split())} words"]
+
+
 def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
               ) -> Tuple[str, Optional[list], str]:
     """THE card of a suggested task, from its record, as task_sections says: (its text on `where`, its buttons on
@@ -771,6 +834,8 @@ def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     * product: {"heading": PRODUCTS or "Draft <it>", "lines": [[name, value]], "body": the work, whole, "items":
       labelled lines, "words" and "text": a value of several lines and its label, "link": the pull request's} or None
     * will_do: what its one write does (a list of lines, in a list), when there is no product to show
+      Long work in either is a short list at rest and whole behind More (rested); an agent's product carries the run's own
+      "outline" (gate/outline.py).
     * notes: at most two plain lines
     * writes: [{"label", "data", "own"}] every write, in order
     * edit: Edit is offered (default True); more: what the action runs (More unfolds it under the steps)
@@ -780,6 +845,7 @@ def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
 
     Every value goes through the identifier guard (cardids.guard) before it is placed."""
     from . import askcard, cardids, cardtemplates
+    data = rested(data)
     text, full = _task_text(data, where, req=req)
     rid = int(data.get("rid") or 0)
     if where != "telegram":
@@ -818,7 +884,8 @@ def task_header(data: Dict[str, Any], req: Any = None) -> str:
 
 def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[str, str]:
     """(the text of one suggested task at rest, the same opened by More (the steps and what the action runs) or "")."""
-    from . import askcard, cardids, cardrules, ownertext
+    from . import askcard, cardids, cardrules, outline, ownertext
+    data = rested(data)
     call = data.get("call") if isinstance(data.get("call"), dict) else {}
 
     def guard(text: Any) -> str:
@@ -879,12 +946,15 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
         heading = ownertext.one_line(str(prod.get("heading") or WOULD["change"]), 40)
         spec = PRODUCTS.get(heading) or PRODUCTS[WOULD["change"]]
         body = guard(str(prod.get("body") or "").strip())
-        items = [one(x) for x in prod.get("items") or [] if str(x or "").strip()]
+        def listed(label: str, lines: Sequence[str]) -> str:
+            return "\n".join([_bold(f"{label}:", where)] + [outline.BULLET + one(x) for x in lines])
+        items = [one(x) if isinstance(x, str) else listed(*x) for x in prod.get("items") or [] if x and str(x).strip()]
         if str(data.get("kind") or "") == HELD:
             items = [re.sub(r"^([A-Z][\w'’ -]{0,40}:)(?=\s)", lambda m: _bold(m.group(1), where), x) for x in items]
         # A value of several lines under a label of its own (a draft's words, the answers of a quiz).
         whole = guard(str(prod.get("text") or "").strip())
-        content = "\n".join(([labelled(spec["words"], body, where)] if spec["words"] and body else []) + items + (
+        short = [listed(spec["words"] or DETAIL, prod["short"])] if prod.get("short") else []
+        content = "\n".join(short + ([labelled(spec["words"], body, where)] if spec["words"] and body else []) + items + (
             [labelled(str(prod.get("words") or DETAIL), whole, where)] if whole else []))
         heads = lines_of(prod.get("lines") or [])
         if prod.get("link"):
@@ -905,10 +975,14 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
     steps = [one(s) for s in (data.get("steps") or []) if str(s or "").strip()] if str(
         data.get("more") or "").strip() else []
     label = WHAT_I_DID if data.get("done") else WHAT_I_WOULD_DO
+    whole = [p for p in (labelled(name, guard(words), where) for name, words in data.get("behind") or []) if p]
+    if whole and where != "telegram" and not steps:
+        text = "\n\n".join([text] + whole)          # a channel with no More: what it would open follows the card
+        return text, ""
     more = [p for p in (
         "\n".join([_bold(label, where)] + [f"{i}. {s}" for i, s in enumerate(steps, 1)]) if steps else "",
         labelled(RUNS, one(data["more"]), where) if str(data.get("more") or "").strip() else "",
-        *[labelled(name, guard(words), where) for name, words in data.get("behind") or []]) if p]
+        *whole) if p]
     full = (text + "\n\n" + "\n\n".join(more)) if more else ""
     return text, full
 
@@ -1083,7 +1157,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     lines = [_unnote(ln) for ln in noted]
     vis = "\n".join(lines)
     raw_lines = raw.split("\n")
-    if str(kind or "") == HELD and task is not None and task.get("behind"):
+    task = rested(task) if task is not None else None
+    if task is not None and task.get("behind") and (str(kind or "") == HELD or buttons is None):
         # On a channel with no More, what it opens follows the card: the rules hold the card itself.
         first = str(task["behind"][0][0]) + ":"
         at = next((i for i in range(len(lines) - 1, 0, -1) if lines[i].startswith(first) and not lines[i - 1].strip()), 0)
@@ -1486,6 +1561,9 @@ TASK_RULES: Dict[str, str] = {
     "no write or why": "no write among the buttons and no line saying why",
     "free text": "free text between blocks, under no heading",
     "no label": "the content of the {block!r} block has no label ({want!r})",
+    "brief at rest": "an agent's brief on the card at rest: it is behind More, its work a short list under 'Will do:'",
+    "long text": "a paragraph of {n} words under {label!r} at rest: a short list there, the whole of it behind More",
+    "short list": "the list under {label!r} is not {most} short lines at most ({line!r})",
     "unlabelled line": "a line in the {block!r} block with no label ({line!r})",
     "note label": "a note with no 'Note:' label ({line!r})",
 }
@@ -1635,6 +1713,7 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool, ta
         if not any(stripped[p + 1:stop(p)]):
             out.append(f"no words under the {stripped[p]!r} heading")
         out.extend(_content_problems(stripped, p, stop(p), spec["words"], stripped[p]))
+        out.extend(_long_problems(stripped, p, stop(p)))
     first_head = min([h for h in (o, p) if h is not None], default=end)
     if any(stripped[(src + 1) if src is not None else 1:first_head]):
         out.append(task_rule("free text"))
@@ -1663,6 +1742,35 @@ def _content_problems(stripped: List[str], at: int, stop: int, label: str, block
     opened = next((n for n, ln in enumerate(rows) if _LABEL_ALONE_RE.match(ln)), len(rows))
     bad = [ln for ln in rows[:opened] if not _LABELLED_RE.match(ln)]
     return [task_rule("unlabelled line", block=block, line=bad[0][:60])] if bad else []
+
+
+def _long_problems(stripped: List[str], at: int, stop: int) -> List[str]:
+    """A work block at rest holds no long free text nobody will receive (rested): no Brief under an agent's block, only its
+    short list; no paragraph over LONG_TEXT words in any other that is not a message, a post, a submission or a text."""
+    from . import outline
+    block = stripped[at]
+    rows = [ln for ln in stripped[at + 1:stop] if ln]
+    if block == WOULD["start"]:
+        if any(ln.startswith(BRIEF + ":") for ln in rows):
+            return [task_rule("brief at rest")]
+        first = next((i for i, ln in enumerate(rows) if ln.startswith(WILL_DO + ":")), None)
+        if first is None:
+            return []                   # said by the label's own rule
+        bad = [ln for ln in rows[first:] if ln != WILL_DO + ":" and (
+            not ln.startswith(outline.BULLET) or len(ln.split()) - 1 > SHORT_LINE)]
+        if bad or len(rows) - first - 1 > outline.LINES_MAX:
+            return [task_rule("short list", label=WILL_DO, most=outline.LINES_MAX, line=(bad or rows)[0][:60])]
+        return []
+    if block in SENT_BLOCKS:
+        return []
+    label = ""
+    for ln in rows:
+        m = re.match(r"^([A-Z][\w'’ -]{0,40}):(?:\s|$)", ln)
+        label = m.group(1) if m else label
+        n = len((ln[m.end():] if m else ln).split())
+        if n > LONG_TEXT and label not in SENT_LABELS and not (block == WOULD["create"] and label == "Description"):
+            return [task_rule("long text", n=n, label=label or block)]
+    return []
 
 
 def _note_label_problems(noted: List[str], starts: Sequence[str]) -> List[str]:

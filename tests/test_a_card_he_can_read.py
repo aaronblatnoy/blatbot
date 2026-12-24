@@ -164,16 +164,17 @@ def test_a_card_kept_from_before_opens_with_no_prompt_in_it(phone):
     assert_written_for_him(*phone.texts())
 
 
-def test_a_card_too_long_for_one_message_goes_on_and_its_buttons_are_on_the_last(phone):
+def test_a_long_summary_is_a_short_list_and_more_goes_on_over_messages_to_its_last_word(phone):
     long = " ".join(f"Station {n} gets its own table of high and low water." for n in range(140))
     req = merge_of_a_goal(phone.m, summary=long)
     ask(phone.m, req)
-    texts, rows = phone.texts(), [r for _, r in phone.shown.values()]
-    assert len(texts) > 1 and texts[0].startswith("Approval needed: Merge pull request 75 into club-org/tide-tables")
-    assert not any(rows[:-1]) and rows[-1] == [["Merge", "Edit"], ["Skip", "More"]]
-    whole = " ".join(" ".join(texts).split())
-    assert long in whole and "Merging it:" in texts[-1] and "…" not in whole
-    assert "Station 0 " in texts[0] and all(t.rstrip().endswith((".", "PM", "AM")) for t in texts)
+    (text, rows), = phone.shown.values()
+    assert text.startswith("Approval needed: Merge pull request 75 into club-org/tide-tables")
+    assert "Summary:\n• Station 0 gets its own table of high and low water\n• Station 1 " in text and long not in text
+    assert "Merging it:" in text and "…" not in text and rows == [["Merge", "Edit"], ["Skip", "More"]]
+    phone.tap(req.id, "more")
+    whole = " ".join(" ".join(phone.texts()).split())
+    assert len(phone.shown) > 1 and long in whole and "…" not in whole
 
 
 @pytest.mark.parametrize("labels,rows", [

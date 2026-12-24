@@ -13,6 +13,8 @@ from test_prepare import manager, make_request, check, park
 
 DEV_AVAILABLE = workactions.dev_available
 
+OUTLINE = ['Build the export', 'Add a test for the export', 'Open a pull request']
+
 
 @pytest.fixture(autouse=True)
 def fake_work(monkeypatch, tmp_path):
@@ -164,7 +166,7 @@ def test_manager_passes_worker_continuation_into_prepared_executor(manager):
 
 def test_unconfirmed_agent_body_never_starts_and_yes_is_once(manager, monkeypatch):
     req, _ = make_request(manager, kind='agent')
-    args = {'brief': 'Research five fictional companies.'}
+    args = {'brief': 'Research five fictional companies.', 'outline': OUTLINE}
     perform = AsyncMock(return_value={'ok': True, 'summary': 'Made the report.', 'files': []})
     monkeypatch.setattr(workactions, 'perform_agent', perform)
     async def run():
@@ -187,7 +189,7 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     req, _ = make_request(manager)
     req.status = {}
     manager.store.set_state(req.id, 'approved', status={})
-    args = {'brief': 'Build the export.', 'repo': 'fictional-owner/project'}
+    args = {'brief': 'Build the export.', 'repo': 'fictional-owner/project', 'outline': OUTLINE}
     async def run_executor(*a, **kw):
         workactions.hold_agent(manager, req, args)
         return {'ok': True, 'outcome': 'quiet'}
@@ -198,7 +200,7 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     assert fresh.state == 'pending' and fresh.status['confirm']['args'] == {**args, 'model': 'opus'}
     said = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert 'I would start\nRepository: fictional-owner/project\nModel: Opus\n\nBrief: Build the export.' in telegram.visible(said)
+    assert 'I would start\nRepository: fictional-owner/project\nModel: Opus\n\nWill do:\n• Build the export\n• ' in telegram.visible(said)
     assert 'Why' not in said and 'Build the export.' in ownertext.unfold(said)
     assert 'Nobody asked for this' not in said and not re.search(r'(?m)^#\d+ yes', said)
     manager.caller.perform.assert_not_called()

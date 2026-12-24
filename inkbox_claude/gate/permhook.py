@@ -529,6 +529,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                 # Never held (the assistant's own host, settings and connections), but never silent: the card says it.
                 blockedwrites.note_not_prepared(manager, req, name, args, blockedwrites.WHY_NOT_CARDED)
             return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
+        if name == workactions.START_AGENT and manager is not None and name in allowed_set:
+            # Its card says what the agent will do in a few lines: the run writes them with the brief (gate/outline.py).
+            again = workactions.outline_again(manager, req, args)
+            if again:
+                return "deny", "Not held yet: " + again, "prepare"
         if done_first:
             requested = _requested_in_work_done_first(req, name, args, allowed_set, prepared, manager=manager,
                                                       owner_handle=owner_handle, protected=protected)

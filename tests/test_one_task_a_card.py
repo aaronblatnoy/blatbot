@@ -48,7 +48,7 @@ def test_an_email_that_needs_a_reply_and_work_gets_a_card_for_each(phone, holds)
     assert "repository" not in reply.split("I would reply")[1] and r_rows == [["Send", "Draft"], ["Edit", "Skip"]]
     assert work.startswith("Suggested task: Set up ") and "reply" not in work.splitlines()[0].lower()
     assert "Original email\nFrom: Riley Park" in work and "I would start\nRepository: club-org/harbour-map" in work.replace("\n\n", "\n")
-    assert BRIEF in work and RESPONSE["body"] not in work and "…" not in work
+    assert "Will do:\n• Create an empty private repository\n" in work and BRIEF not in work and RESPONSE["body"] not in work and "…" not in work
     assert [b for row in w_rows for b in row][0] == "Start" and "Send" not in sum(w_rows, [])
     for text in (reply, work):
         assert "I would also" not in text and "What: Start agent" not in text

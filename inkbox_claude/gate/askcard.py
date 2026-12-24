@@ -3861,6 +3861,11 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
                                                         or _DATA_RE.match(b["callback_data"]).group(2).startswith("o"))
                                                    for b in r)]
         from .. import telegram as tg
+        if choice == "more":
+            # An opened card longer than one message (a long brief) goes on right under it, every word (once).
+            from . import cardspec
+            full, *under = cardspec.continued(full)
+            meta = {**meta, "card_more_follow": under + list(meta.get("card_more_follow") or [])}
         try:
             await tg.edit_message(t["chat_id"], t["message_id"], full if choice == "more" else rest, buttons=markup)
         except Exception as exc:

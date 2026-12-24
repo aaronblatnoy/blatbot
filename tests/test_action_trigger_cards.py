@@ -84,15 +84,16 @@ def test_long_message_and_the_message_that_asked_are_each_whole_and_once(manager
     assert 'Why' not in shown and len(shown) <= 4096
 
 
-def test_agent_card_has_its_whole_brief_and_nothing_for_more_to_open(manager):
+def test_agent_card_has_a_short_list_and_its_whole_brief_behind_more(manager):
     req = _chat_req(manager)
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'cobalt-crm'})
     rest, markup = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
     html, shown = telegram.to_html(rest), telegram.visible(rest)
     assert html.startswith('<b>Approval needed: Start a coding agent on cobalt-crm</b>') and '<blockquote' not in html
-    assert 'I would start\nRepository: cobalt-crm\n\nBrief:\n' + BRIEF in shown
-    assert shown.count('Verify the activities-tab fix') == 1 and '…' not in shown
-    assert _labels(markup) == ['Start', 'Edit', 'Skip']
+    assert 'I would start\nRepository: cobalt-crm\n\nWill do:\n• Verify the activities-tab fix worked for Bram' in shown
+    assert 'Long detail' not in shown and 'Definition of done' not in shown and '…' not in shown
+    assert 'Brief:\n' + BRIEF in telegram.visible(askcard.card_parts(card)[1])
+    assert _labels(markup) == ['Start', 'Edit', 'Skip', 'More']
 
 
 def test_email_trigger_shows_its_source_line_and_subject(manager):
@@ -134,7 +135,9 @@ def test_every_kind_of_card_goes_whole_over_messages_telegram_takes(manager):
             assert all(len(p) <= askcard.CARD_ROOM and '…' not in p for p in parts)
             assert ' '.join(' '.join(parts).split()) == ' '.join(telegram.visible(face).split())
         for words in [str(v) for k, v in args.items() if k in ('brief', 'body', 'text')]:
-            assert ' '.join(words.split()) in ' '.join(telegram.visible(rest).split())
+            # What is sent is whole at rest; an agent's brief is whole behind More.
+            face = more if tool.endswith('start_agent') else rest
+            assert ' '.join(words.split()) in ' '.join(telegram.visible(face).split())
 
 
 def test_imessage_gets_the_card_once_in_the_same_order(manager):
@@ -143,7 +146,7 @@ def test_imessage_gets_the_card_once_in_the_same_order(manager):
     text, markup = askcard.deliverable(card, req.id, 'imessage', req=req, manager=manager)
     assert markup is None and text.startswith('Approval needed: Start a coding agent on cobalt-crm\n\n↩ Dana Whitfield')
     assert text.index('Original message') < text.index('I would start') < text.index('Definition of done')
-    assert text.count('Verify the activities-tab fix') == 1 and 'can you move the <b>3:30</b>' in text
+    assert text.index('Will do:') < text.index('Brief:\n' + BRIEF) and text.count(BRIEF) == 1 and 'can you move the <b>3:30</b>' in text
     assert text.endswith('\n\nRelated: It goes first.')             # no More there: what it opens follows the card
     assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
 
@@ -232,7 +235,7 @@ def test_card_never_shows_a_raw_chat_id(manager):
     for part in (askcard.deliverable(card, req.id, 'telegram')[0], askcard.full_text(card)):
         shown = telegram.visible(part)
         assert '1001234567890' not in shown and 'chat id' not in shown
-        assert 'report the result in the Example Team Chat.' in shown
+    assert 'report the result in the Example Team Chat.' in shown
     assert askcard.no_ids('post it in chat -1001234567890 now', 'Deck Club') == 'post it in Deck Club now'
 
 

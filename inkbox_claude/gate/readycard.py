@@ -585,7 +585,8 @@ def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: s
                 "body": "; ".join(fields_)}
     if kind == "agent":
         repo = ownertext.one_line(str(args.get("repo") or ""))
-        return {"heading": would["start"], "lines": [("Repository", repo)], "body": content}
+        return {"heading": would["start"], "lines": [("Repository", repo)], "body": content,
+                "outline": args.get("outline")}
     if kind == "calendar":
         return {"heading": would["create"],
                 "lines": [("Event", ownertext.one_line(str((d or {}).get("title") or args.get("summary") or who))),
@@ -940,8 +941,12 @@ def email_card_kind(req: Any) -> bool:
 
 def work_card(req: Any) -> bool:
     """The card of the work an email asks for (prepare.py _email_cards): the email and the one thing that would be
-    done, never its reply, which has its own card."""
-    return marked(req) and bool(prepared(req).get(WORK_CARD))
+    done, never its reply, which has its own card. So is a card about an email that holds no reply (his own email) when
+    its one write starts an agent: what the agent will do is a short list, its brief behind More (cardspec.rested)."""
+    from . import workactions
+    return marked(req) and (bool(prepared(req).get(WORK_CARD)) or (
+        _confirm(req).get("tool") == workactions.START_AGENT and email_item(req) and not schoolwork_of(req)
+        and reply_only_if_held(req)))
 
 
 def email_link_of(item: Dict[str, Any]) -> str:

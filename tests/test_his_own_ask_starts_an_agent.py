@@ -205,7 +205,8 @@ def test_what_he_set_never_to_run_never_runs(gate, monkeypatch):
 
 def held_run(gate, req):
     async def run_executor(*a, **kw):
-        assert 'Held' in workactions.hold_agent(gate, req, DECK)
+        assert 'Held' in workactions.hold_agent(gate, req, {
+            **DECK, 'outline': ['Read the project notes', 'Write ten pages', 'Check every page']})
         confirm = gate.store.get_request(req.id).status['confirm']
         # What the executor returns for a held launch (executor._with_agent_hold).
         return {'ok': False, 'held': True, 'outcome': 'held', 'confirm': confirm, 'quiet_reason': 'waits for his yes'}

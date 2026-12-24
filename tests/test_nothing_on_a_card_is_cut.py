@@ -24,11 +24,11 @@ def test_a_long_brief_and_a_long_reply_are_whole_with_the_buttons_on_the_last_me
     arrives(phone.m, [mail, work], action="Set up an empty repository for the harbour map")
     said, rows = phone.texts(), [r for _t, r in phone.shown.values()]
     assert "…" not in whole(said) and "..." not in whole(said)
-    assert whole(said).count(" ".join(LONG.split())) == 2                       # the reply's words, then the brief's
+    assert whole(said).count(" ".join(LONG.split())) == 1       # the reply's words; the brief's are behind More
     starts = [n for n, t in enumerate(said) if t.startswith("Suggested task: ")]
     assert len(starts) == 2
     for first, last in ((starts[0], starts[1] - 1), (starts[1], len(said) - 1)):
-        assert last > first and not any(rows[first:last]) and rows[last]
+        assert (last > first) == (first == starts[0]) and not any(rows[first:last]) and rows[last]
         assert all(len(t) <= 4096 for t in said[first:last + 1])
 
 
@@ -48,7 +48,8 @@ def test_a_long_original_is_whole_and_ends_with_its_link():
 def test_what_a_write_would_do_is_said_whole(phone, tool, args, said):  # noqa: F811
     req = arrives(phone.m, [MAIL, {**WORK, "tool": tool, "args": args}], action="Change the harbour page")
     child = phone.m.store.get_request([i for i in req.status["prepare"]["family"] if i != req.id][0])
-    text = cardspec._visible(readycard.render(child, child.id, "telegram", phone.m)[0])
+    rest, _rows, opened, _under = readycard.render(child, child.id, "telegram", phone.m)
+    text = cardspec._visible(opened if tool == WORK["tool"] else rest)          # an agent's brief is behind More
     assert " ".join(said.split()) in " ".join(text.split()) and "…" not in text
     assert prepare.holds_of(child.status["prepare"])
 

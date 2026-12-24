@@ -127,17 +127,20 @@ def test_an_approved_agent_on_an_unresolvable_repo_starts_nothing(manager, monke
     assert run.call_args.args[0].slug == 'Cobalt-HQ/cobalt-hq-crm-frontend'
 
 
+OUTLINE = ['Fix the board', 'Add a test for it', 'Open a pull request']
+
+
 def test_the_card_names_the_real_repo_or_the_run_asks_first(manager, monkeypatch):
     req, _ = make_request(manager)
     manager.store.set_state(req.id, 'running', status={})
     monkeypatch.setattr(reporesolve, '_listing', listing)
-    said = workactions.hold_agent(manager, req, {'brief': BUGS, 'repo': 'cobalt-crm'})
+    said = workactions.hold_agent(manager, req, {'brief': BUGS, 'repo': 'cobalt-crm', 'outline': OUTLINE})
     assert 'Held' in said
     fresh = manager.store.get_request(req.id)
     assert fresh.status['confirm']['args']['repo'] == 'Cobalt-HQ/cobalt-hq-crm-frontend'
     manager.store.set_state(req.id, 'running', status={})
     req.status = {}
-    said = workactions.hold_agent(manager, req, {'brief': 'Update the CRM.', 'repo': 'cobalt-crm'})
+    said = workactions.hold_agent(manager, req, {'brief': 'Update the CRM.', 'repo': 'cobalt-crm', 'outline': OUTLINE})
     assert 'ask_owner' in said and 'cobalt-hq-crm-backend' in said and 'Held' not in said
     assert not manager.store.get_request(req.id).status.get('confirm')
 

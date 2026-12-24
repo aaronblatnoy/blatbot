@@ -22,6 +22,8 @@ from test_prepare import manager, make_request  # noqa: F401
 _REAL_LISTING = reporesolve._listing
 LIMIT_TEXT = "You've hit your Fable limit · resets Dec 18, 1pm"
 
+OUTLINE = ['Fix the cart total', 'Add a test for the total', 'Open a pull request']
+
 
 @pytest.fixture(autouse=True)
 def main_model(monkeypatch, tmp_path):
@@ -86,7 +88,8 @@ def test_his_model_and_effort_reach_a_file_agent_as_settings(manager, monkeypatc
     real = workers.prepare
     monkeypatch.setattr(workers, 'prepare', lambda *a, **k: prepared.append(real(*a, **k)) or prepared[-1])
     # The run passes neither, or something he did not say: his words decide.
-    workactions.hold_agent(manager, req, {'brief': 'Make the deck.', 'model': 'haiku', 'effort': 'low'})
+    workactions.hold_agent(manager, req, {'brief': 'Make the deck.', 'model': 'haiku', 'effort': 'low',
+                                          'outline': OUTLINE})
     args = manager.store.get_request(req.id).status['confirm']['args']
     assert args == {'brief': 'Make the deck.', 'model': 'claude-opus-5-6', 'effort': 'xhigh'}
     asyncio.run(workactions.perform_agent(manager, req, args))
@@ -206,24 +209,24 @@ def test_the_held_call_carries_the_model_and_the_card_shows_it_as_one_value(mana
     for text, shown in (('launch an agent on fable to fix the cart total', 'Fable'),
                         ('launch an agent to fix the cart total', 'Opus')):
         req = _owner_request(manager, text)
-        said = workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'repo': 'project'})
+        said = workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'repo': 'project', 'outline': OUTLINE})
         assert 'Held' in said
         fresh = manager.store.get_request(req.id)
         args = fresh.status['confirm']['args']
         assert args['model'] == shown.lower() and args['repo'] == 'fictional-owner/project'
         card = asyncio.run(askcard.held_card(manager, fresh, fresh.status['confirm']))
         assert telegram.visible(card).startswith('Approval needed: Start a coding agent on fictional-owner/project\n')
-        assert (f'I would start\nRepository: fictional-owner/project\nModel: {shown}\n\nBrief: Fix the cart total.'
+        assert (f'I would start\nRepository: fictional-owner/project\nModel: {shown}\n\nWill do:\n• Fix the cart total\n• '
                 in telegram.visible(card))
 
 
 def test_the_run_naming_a_model_he_did_not_is_ignored_and_one_he_named_is_kept(manager):
     owner_is(manager, OWNER)
     req = _owner_request(manager, 'launch an agent to fix the cart total')
-    workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'model': 'haiku'})
+    workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'model': 'haiku', 'outline': OUTLINE})
     assert manager.store.get_request(req.id).status['confirm']['args']['model'] == 'opus'
     req = _owner_request(manager, 'launch an agent, haiku is fine, to fix the cart total')
-    workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'model': 'haiku'})
+    workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'model': 'haiku', 'outline': OUTLINE})
     assert manager.store.get_request(req.id).status['confirm']['args']['model'] == 'haiku'
 
 
@@ -401,7 +404,8 @@ def test_an_agent_that_hit_the_limit_comes_back_as_a_limit_not_a_failure_to_retr
 
 def _approved_agent(manager, text='launch an agent on fable to fix the cart'):
     req = _owner_request(manager, text)
-    assert 'Held' in workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'repo': 'project'})
+    assert 'Held' in workactions.hold_agent(manager, req, {'brief': 'Fix the cart total.', 'repo': 'project',
+                                                              'outline': OUTLINE})
     manager.store.set_state(req.id, 'pending', status=manager.store.get_request(req.id).status)
     return manager.store.get_request(req.id)
 
@@ -485,7 +489,7 @@ def test_a_worker_that_hit_the_limit_is_told_the_same_way(manager, monkeypatch):
     owner_is(manager, OWNER)
     manager.card_outcome = AsyncMock()
     req = _owner_request(manager, 'launch an agent on fable to make the report')
-    assert 'Held' in workactions.hold_agent(manager, req, {'brief': 'Make the report.'})
+    assert 'Held' in workactions.hold_agent(manager, req, {'brief': 'Make the report.', 'outline': OUTLINE})
     manager.store.set_state(req.id, 'pending', status=manager.store.get_request(req.id).status)
     monkeypatch.setattr(workers, 'start', AsyncMock(return_value=workers.WorkResult(
         'w', 'failed', [], '', f'Worker failed: {LIMIT_TEXT}')))

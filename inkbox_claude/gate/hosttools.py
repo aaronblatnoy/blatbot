@@ -1524,7 +1524,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         own_launch = workactions.own_launch(request, manager, code_owner)
 
         @tool("start_agent", workactions.START_OWN_AGENT_DESCRIPTION if own_launch else
-              workactions.START_AGENT_DESCRIPTION, workactions.START_AGENT_SCHEMA)
+              workactions.START_AGENT_DESCRIPTION, workactions.START_OWN_AGENT_SCHEMA if own_launch else
+              workactions.START_AGENT_SCHEMA)
         async def _start_agent(args: Dict[str, Any]) -> Dict[str, Any]:
             # Starts only for the owner's own ask. For any other request the manager alone performs an exact
             # confirmed call: SDK invocation is never itself evidence of owner confirmation, resumed calls included.

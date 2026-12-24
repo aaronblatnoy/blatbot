@@ -32,7 +32,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
 
-from . import ownertext
+from . import outline, ownertext
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ def fields(tool: str, args: Optional[Dict[str, Any]], d: Optional[Dict[str, Any]
     if not any(isinstance(v, (str, list, dict)) or (isinstance(v, (int, float)) and not isinstance(v, bool)) for v in out.values()):
         return {}
     adds = _EMAIL_ADDS if kind == "email" else _EVENT_ADDS if kind == "calendar" and any(
-        k in args for k in ("start_time", "start", "summary")) else {}
+        k in args for k in ("start_time", "start", "summary")) else {outline.FIELD: []} if kind == "agent" else {}
     return {**out, **{k: v for k, v in adds.items() if args.get(k) in (None, "", [])}}
 
 
@@ -190,10 +190,11 @@ async def revise(tool: str, args: Dict[str, Any], words: str, d: Optional[Dict[s
         from . import prepare
         ask = prepare.ask_model
     prompt = json.dumps({"fields": have, "the owner's change": str(words or "").strip()}, ensure_ascii=False, default=str)
-    said = ""
-    for _ in range(TRIES):
+    agent = "brief" in have and outline.FIELD in have
+    system, said = SYSTEM + (outline.EDIT_RULE if agent else ""), ""
+    for n in range(TRIES):
         try:
-            raw = await ask(SYSTEM, prompt + (f"\nYour last answer could not be used: {said}." if said else ""))
+            raw = await ask(system, prompt + (f"\nYour last answer could not be used: {said}." if said else ""))
             found = re.search(r"\{.*\}", str(raw or ""), re.S)
             got = json.loads(found.group(0)) if found else {}
         except Exception as exc:  # noqa: BLE001 - no change that can be checked
@@ -205,6 +206,8 @@ async def revise(tool: str, args: Dict[str, Any], words: str, d: Optional[Dict[s
             return None
         changes = got.get("changes") if isinstance(got, dict) else None
         wrong = problems(have, changes, words, args)
+        if not wrong and agent:
+            changes, wrong = outline.edited(have, changes, last=n == TRIES - 1)
         if not wrong:
             return {**args, **{k: v for k, v in changes.items() if v != have[k]}}
         said = "; ".join(wrong)

@@ -10,7 +10,7 @@ import shutil
 from typing import Any
 import logging
 
-from . import devwork, runguard
+from . import devwork, outline, runguard
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,8 @@ START_AGENT_DESCRIPTION = (
     "After calling, end with nothing_to_send; nothing starts before approval. Give model only when the "
     "owner named one for this agent (fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2); "
     "otherwise leave it out and the agent runs on the main model. Give effort only when he named one. Both are settings "
-    "the agent is started with: never write them into the brief.")
+    "the agent is started with: never write them into the brief. outline is the same work as the owner reads it on the "
+    "card: 3 to 5 plain lines of at most 10 words, each starting with a verb; the whole brief is behind More.")
 # The same tool in the owner's own ask (own_launch): it starts at once.
 START_OWN_AGENT_DESCRIPTION = (
     "Start an agent for a concrete task he asked for. It starts at once: his own message is the go-ahead, so there is "
@@ -40,10 +41,13 @@ START_OWN_AGENT_DESCRIPTION = (
     "(fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2), and effort only when he named one; both are "
     "settings the agent is started with, never lines of the brief. After calling, end with one short line that "
     "you are on it.")
-START_AGENT_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
+START_OWN_AGENT_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
     "brief": {"type": "string"}, "repo": {"type": "string"}, "model": {"type": "string"},
     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}},
     "additionalProperties": False}
+# A launch that waits for his yes also says what the agent will do, as its card shows it (gate/outline.py).
+START_AGENT_SCHEMA = {**START_OWN_AGENT_SCHEMA, "required": ["brief", outline.FIELD],
+                      "properties": {**START_OWN_AGENT_SCHEMA["properties"], outline.FIELD: outline.SCHEMA}}
 
 
 def dev_available() -> bool:
@@ -110,9 +114,33 @@ def _brief_problem(args: dict) -> str:
     """Why a launch with no brief is refused (the run makes the call again with it), or ""."""
     if str(args.get("brief") or "").strip():
         return ""
-    wrong = sorted(k for k in args if k not in ("brief", "repo", "model", "effort"))
+    wrong = sorted(k for k in args if k not in ("brief", "repo", "model", "effort", outline.FIELD))
     return ("start_agent takes the whole brief as brief" + (f", not {', '.join(wrong)}" if wrong else "") +
             ". Make the call again with brief.")
+
+
+OUTLINE_ASKED = "outline_asked"        # request status: its launch was sent back once for its outline
+
+
+def outline_again(manager: Any, req: Any, args: dict) -> str:
+    """Why a launch about to be held is sent back for its outline (gate/outline.py), or "". Once for a launch: the next
+    one is held whatever its outline is (its card then takes its lines from the brief), so a card is never lost for it."""
+    if not str((args or {}).get("brief") or "").strip():
+        return ""                       # refused for its brief, or shown by what was asked
+    wrong = outline.problems((args or {}).get(outline.FIELD))
+    try:
+        fresh = manager.store.get_request(req.id)
+        asked = bool((fresh.status or {}).get(OUTLINE_ASKED))
+        if wrong and not asked:
+            manager.store.put_status(req.id, OUTLINE_ASKED, True)
+        elif asked:
+            manager.store.put_status(req.id, OUTLINE_ASKED, None)
+    except Exception:  # noqa: BLE001 - not known whether it was asked before: held as it is
+        logger.debug("[agent] #%s its outline could not be asked for", getattr(req, "id", 0), exc_info=True)
+        return ""
+    if not wrong or asked:
+        return ""
+    return "; ".join(wrong) + ". Make the same start_agent call again with its outline written to these rules."
 
 
 _launches: set = set()      # started launches: asyncio itself keeps only a weak reference to a task
@@ -185,6 +213,10 @@ def hold_agent(manager: Any, req: Any, args: dict) -> str:
         # can judge ("Build a task" over a reply line, 2026-12-14) and an agent that cannot start:
         # refused, so the run makes the call again with its brief.
         return "Not held: " + problem
+    again = outline_again(manager, req, args)
+    if again:
+        return "Not held: " + again
+    fresh = manager.store.get_request(req.id) or fresh
     repo = str(args.get("repo") or "").strip()
     if repo:
         # The repo on the card is a real one: the name or address the run gave is looked up on GitHub

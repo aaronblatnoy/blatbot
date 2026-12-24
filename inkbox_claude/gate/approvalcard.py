@@ -18,7 +18,8 @@ order (cardspec.task_sections):
     buttons: the write by its own name (an email's Send and Draft), Edit when the call has content to change
     (gate/heldedit.py), Skip, and More when the opened card shows more.
 
-Behind More: the conversation the ask leans on, why its goal needs it and what its run did, the other write of the same
+Behind More: an agent's whole brief, and any other long text the block shows as a short list (cardspec.rested), the
+conversation the ask leans on, why its goal needs it and what its run did, the other write of the same
 job, a script's whole text, and Always allow when it is offered. On a channel with no buttons those parts follow the card.
 
 Everything is said by code from the held call, the request and the item: no model writes any of it, but the one sentence
@@ -329,7 +330,7 @@ def work(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: Any 
     if kind == "agent":
         model = agentmodel.mark(args.get("model")).strip(" ·")
         return {"heading": WOULD["start"], "lines": [("Repository", _one(args.get("repo"))), ("Model", model)],
-                "body": askcard.email_body(content) or _asked(req)}
+                "body": askcard.email_body(content) or _asked(req), "outline": args.get("outline")}
     if kind == "calendar":
         return _event(req, args, d, tool)
     if kind in ("school", "submit"):
@@ -455,8 +456,9 @@ def _product(req: Any, made: Dict[str, Any]) -> Dict[str, Any]:
            "body": str(made.get("body") or ""), "items": [x for x in made.get("items") or [] if x]}
     if str(made.get("text") or "").strip():
         out["words"], out["text"] = made.get("words") or "Text", str(made["text"])
-    if made.get("link"):
-        out["link"] = made["link"]
+    for key in ("link", "outline"):
+        if made.get(key):
+            out[key] = made[key]
     return out
 
 
