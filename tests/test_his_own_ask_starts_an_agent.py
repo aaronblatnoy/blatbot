@@ -40,12 +40,13 @@ def gate(manager):  # noqa: F811
 
 
 def ask(m, *, sender=f'telegram:{OWNER_TG}', chat=f'tg:{OWNER_TG}', mode='telegram', status=None, schedule_id=None,
-        text='Make a deck for the harbour project.'):
+        text='Make a deck for the harbour project.', wrote=True):
+    said = m.store.add_message(chat, 'inbound', text, mode) if wrote else None
     task = m.store.create_task('Harbour deck', [])
     req, _ = m.store.create_request_once(
         chat_id=chat, sender=sender, sender_name='Someone', mode=mode, subject='', original_message=text,
         summary='Harbour deck', scopes=['web'], prompt=text, state='running', task_id=task['id'],
-        schedule_id=schedule_id, bypass_dedupe=True)
+        schedule_id=schedule_id, inbound_id=said, bypass_dedupe=True)
     m.store.set_state(req.id, 'running', status=status or {})
     return m.store.get_request(req.id)
 
@@ -116,6 +117,8 @@ NOT_HIS = {
     'a suggestion': dict(status={'suggestion_id': 4}),
     'a timer': dict(status={'followup_id': 4}),
     'a goal': dict(status={'goal_event': {'goal_id': 2}}),
+    'work in his name with no message of his behind it': dict(wrote=False),
+    'a step of a suggestion he took': dict(status={'action_parent_id': 'a suggestion'}),
     'a retry of a suggestion': dict(status={workactions.FROM_PROACTIVE: True}),
 }
 
@@ -126,7 +129,10 @@ def test_nobody_else_and_nothing_proactive_starts_one(gate, monkeypatch, who):
     monkeypatch.setattr(workers, 'start', start)
     monkeypatch.setattr(devwork, 'run', run_dev)
     monkeypatch.setattr(codework, 'launch', launch)
-    req = ask(gate, **NOT_HIS[who])
+    given = dict(NOT_HIS[who])
+    if (given.get('status') or {}).get('action_parent_id'):
+        given['status'] = {'action_parent_id': ask(gate, status={'suggestion_id': 4}).id}
+    req = ask(gate, **given)
 
     async def run():
         for args in (DECK, CODE):
@@ -165,6 +171,18 @@ def test_a_strangers_email_starts_no_agent_and_changes_no_code_without_his_tap(g
     asyncio.run(run())
     for started in (start, run_dev, launch):
         started.assert_not_called()
+
+
+def test_an_arriving_item_whose_marks_were_lost_still_starts_nothing(gate, monkeypatch):
+    """A request's status is replaced whole by later writes: the safety line does not rest on what is in it."""
+    start = AsyncMock()
+    monkeypatch.setattr(workers, 'start', start)
+    req, _ = make_request(gate, kind='agent')
+    gate.store.set_state(req.id, 'running', status={})
+    req = gate.store.get_request(req.id)
+    assert not permhook.proactive(req) and decide(gate, req, from_owner=True)[0] == 'deny'
+    assert 'Nothing started' in asyncio.run(workactions.start_agent(DECK, gate, req, from_owner=True))
+    start.assert_not_called()
 
 
 def test_a_retry_of_proactive_work_keeps_waiting_for_his_tap(gate):

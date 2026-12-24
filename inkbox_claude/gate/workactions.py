@@ -89,10 +89,10 @@ def own_launch(req: Any, manager: Any, from_owner: bool) -> bool:
             if not permhook.owner_own(one, manager, from_owner):
                 return False
         parent_id = (stored.status or {}).get("action_parent_id")
-        if parent_id:
-            parent = manager.store.get_request(int(parent_id))
-            return parent is not None and not came_from_proactive(parent)
-        return True
+        if not parent_id:
+            return bool(stored.inbound_id)
+        parent = manager.store.get_request(int(parent_id))      # a step of work he asked for: judged by that work
+        return parent is not None and bool(parent.inbound_id) and not came_from_proactive(parent)
     except Exception:  # noqa: BLE001 - who it is for unknown: it waits for his tap
         return False
 
