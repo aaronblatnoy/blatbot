@@ -324,7 +324,7 @@ One PreToolUse hook (`gate/permhook.py`) decides every tool call, including the 
                        anything outside it?          ──> waits for my yes
 ```
 
-- **Chat is free; tools and memory are gated.** A plain reply goes to anyone, with no hold and no notice to me. I am looped in only when a run needs a tool or a memory lookup the sender does not hold. Reading the public web is granted to everyone.
+- **Chat is free; tools and memory are gated.** A plain reply goes to anyone, with no hold and no notice to me. I am looped in only when a run needs a tool or a memory lookup the sender does not hold. A public read (the web, public records, how the assistant itself works) is everyone's: it runs at once, never asks me, and the person who asked gets the answer (`gate/publicread.py` says what counts).
 - **Everyone starts with nothing.** A role names a level of trust and the scopes it carries; a person can hold several. A group chat can be given a role for everyone in it.
 - **A role bound to a group chat** (2026-12-15: "if they're in the groupchat, they should have access to the contents from the group chat", "and be given that role"; `gate/chatroles.py`, `tests/test_chat_bound_roles.py`). I can bind a role to a Telegram group chat: everyone in the chat holds the role for as long as they are in it, and reads the chat's stored contents. Joining gives it; leaving takes it away at the next refresh; a role given by hand is separate and stays. The hold is worked out from who is in the chat, never written into anyone's role text, and everything that asks which roles a person holds sees it: their scopes and memory grants (`Store.resolve_handles`, `held_role_names`), team membership, the People and Roles pages and their counts.
   - **Mine to set.** Only I bind: on the Roles page (a role's group chats are chips on its row; open it to add or remove one, `POST /console/api/roles/chats/bind|unbind`), or by chat ("anyone in the board chat is the board role", "bind the board role to the board chat", "unbind ... from ..."), which opens the same confirm card as a setting and changes nothing until I tap. Bindings are stored with the roles (`role_chats`), never in code, and each change is audited with the other permission changes (`binding:role` in the audit log). The commander role can never be bound, and no chat gives a role I did not bind to it: being in a work team's chat does not give the team's role.
@@ -1372,6 +1372,8 @@ These are in the console's Settings (the database wins over the environment, and
 | `FEED_POLL_SECONDS` | 300 (minimum 60) | seconds between polls of a source |
 | `FEEDS_OFF` | none | comma-separated sources to leave off, for example `code` |
 | `GATE_PREPARE` | on | prepared actions; off falls back to a text about each batch of items |
+| `ASSISTANT_SOURCE_URL` | none | where the assistant's own code is published; a run answering a question about how it works is pointed there |
+| `GATE_PUBLIC_READS_PER_HOUR` | 30 (0 to 1000; 0 is no limit) | public lookups one person may have in an hour; past it they are told to try later and I am not asked |
 | `PREPARE_PER_HOUR` | 6 (0 to 100) | prepared actions started per rolling hour; more are only told |
 | `PREPARE_TIMEOUT_S` | 900 (120 to 3600) | seconds a drafting run may take |
 | `PREPARE_CHECK` | on | check each draft does the work before asking |

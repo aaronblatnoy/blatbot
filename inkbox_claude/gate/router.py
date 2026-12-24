@@ -213,6 +213,8 @@ class RouterOutput(BaseModel):
     # instead of a list of hedges.
     reasoning: Optional[str] = None
     needs_owner: bool = False
+    # Anyone could answer it from public information (gate/publicread.py). None: the writer did not say.
+    public_read: Optional[bool] = None
     owner_action: Optional[str] = None
     confirm_start: bool = False
     reply: Optional[str] = None
@@ -263,16 +265,19 @@ class Router:
             "anything, create a request for it; it runs immediately without approval and you will get a "
             "system note with the result. Reply to him briefly to acknowledge."
             if is_approver else
-            f"This message is from someone who is NOT {_OWNER_FIRST}. Any task request will be shown to {_OWNER_FIRST} for "
-            f"approval first; tell the sender you will confirm with {_OWNER_FIRST}."
+            f"This message is from someone who is NOT {_OWNER_FIRST}. Looking up public information for them (the web, "
+            f"public records, how {_ASSISTANT} itself works, whose source is public) runs at once: never say you will "
+            f"check or confirm that with {_OWNER_FIRST}. Any other task request may be shown to {_OWNER_FIRST} for "
+            f"approval first; only for one that is his to give, tell the sender you will confirm with {_OWNER_FIRST}."
         )
         return (
             f"{who}\n\n{self.standing()}\n\n{who}\n\n"
             "Available task scopes (choose the minimal set):\n"
             f"{scope_lines}\n\n"
             "Respond with ONLY a JSON object, no prose, of the form:\n"
-            '{"needs_owner": boolean, "owner_action": string or null, "reasoning": string or null, "reply": string or null, "request": null or {"prompt": string, "scopes": [string], "summary": string, "counterpart": string or null}, "schedule": null or {"title": string, "prompt": string, "cadence_kind": "once"|"every"|"daily"|"weekdays"|"weekly"|"cron", "cadence": object, "timezone": IANA timezone or null, "report_every_time": true|false|null, "until": ISO date or null, "scopes": [string], "start_now": true|false, "start_at": ISO local datetime or null, "stop_when": string or null}, "schedule_command": null or {"action": "list"|"last"|"change"|"pause"|"resume"|"run_now"|"stop"|"add_capability"|"approve"|"reject", "target": string or null, "changes": object}, "access_command": null or {"action": string, "person": string or null, "role": string or null, "abilities": string or null, "chat": string or null, "mode": string or null, "setting": string or null, "value": string or null}}\n'
+            '{"needs_owner": boolean, "public_read": boolean, "owner_action": string or null, "reasoning": string or null, "reply": string or null, "request": null or {"prompt": string, "scopes": [string], "summary": string, "counterpart": string or null}, "schedule": null or {"title": string, "prompt": string, "cadence_kind": "once"|"every"|"daily"|"weekdays"|"weekly"|"cron", "cadence": object, "timezone": IANA timezone or null, "report_every_time": true|false|null, "until": ISO date or null, "scopes": [string], "start_now": true|false, "start_at": ISO local datetime or null, "stop_when": string or null}, "schedule_command": null or {"action": "list"|"last"|"change"|"pause"|"resume"|"run_now"|"stop"|"add_capability"|"approve"|"reject", "target": string or null, "changes": object}, "access_command": null or {"action": string, "person": string or null, "role": string or null, "abilities": string or null, "chat": string or null, "mode": string or null, "setting": string or null, "value": string or null}}\n'
             f"- needs_owner: true only when the answer is {_OWNER_FIRST}'s to give: it is about him or his private information, asks for his opinion or decision, needs him to disclose, approve or authorize something, or concerns permissions and roles. Set this even if no tools are needed. Needing a lookup, a search or a tool is never by itself a reason: public information (an organization's site, a person's public profile, an article) is looked up without him, and what else the work may use is checked by code.\n"
+            f"- public_read: true when anyone could answer the message from public information alone: the public web, public records, or how {_ASSISTANT} itself works (its source is public). False when it needs anything about {_OWNER_FIRST} that is not public, his opinion or decision, who may do what, or a change or a message to someone. When it is true, needs_owner is false.\n"
             "- owner_action: a short plain description of what you would do if he allows it. A deferral MUST set needs_owner=true; never merely refuse and offer to check later.\n"
             "- reply: what to send back to the sender now, or null to send nothing.\n"
             "- request.counterpart: the email (preferred), phone, or full name of the person the task is\n"

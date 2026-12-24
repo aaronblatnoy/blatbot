@@ -1100,7 +1100,8 @@ class Executor:
                     protected=self.protected, manager=self.manager, confirm_sends=False,
                     owner_handle=_is_owner_handle)
                 return _allowed(tool_name, input_data) if decision == "allow" else PermissionResultDeny(message=reason)
-            if tool_name not in allowed_set and not permhook._granted_during_run(req, tool_name, self.manager):
+            if tool_name not in allowed_set and not permhook._granted_during_run(req, tool_name, self.manager) \
+                    and not permhook.public_call(req, tool_name, input_data or {}):
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "scope"})
                 from .scopes import scope_for_tool
                 scope = scope_for_tool(tool_name)
