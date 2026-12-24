@@ -125,7 +125,8 @@ OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 _TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
                                  "photo_caption", "photo_buttons", "card_more", "card_more_follow", "telegram_reply_to",
                                  "ask_options", "card_more_buttons"})
-OUTBOX_BACKOFF = (30, 120, 600)
+OUTBOX_BACKOFF = (30, 120, 600, 1800, 3600)     # (the last two for a message to the owner only)
+OWNER_SENDS = 9                 # a message to the owner is handed to its channel this often, over about five hours
 
 
 def _normalize_caller_words(text: str) -> str:
@@ -289,6 +290,15 @@ class GateSession:
         # only -- it resets with the session, which is the documented fallback
         # ("the voice session object's lifetime") when no call_id is available.
         self._call_ask_replies: Dict[Tuple[Optional[str], int], int] = {}
+
+    went_on_at: float = 0.0         # set on a run's own session when his yes or answer moved the run on (execute)
+
+    def answered_already(self) -> bool:
+        """Whether this message has its answer. What went out before he moved the run on is not the answer of what his
+        yes started: that result was once dropped as a second answer and never reached him (2026-12-23)."""
+        if not self.inbound_id or "answer" not in self.m.store.responses_to(self.inbound_id):
+            return False
+        return not self.went_on_at or self.m.store.answered_since(self.inbound_id, self.went_on_at)
 
     @property
     def record_id(self) -> str:
@@ -3729,7 +3739,7 @@ class GateSession:
                 extra_meta = {"telegram_buttons": wording.failure_buttons(failed.id, failed.status or {}),
                               "failure_request_id": failed.id}
         given = self.m.store.responses_to(self.inbound_id or 0)
-        if self.inbound_id and role in given:
+        if self.inbound_id and (self.answered_already() if role == "answer" else role in given):
             logger.warning("[gate %s] refused a second %s for inbound #%s: %r", self.chat_id, role, self.inbound_id, text)
             return False
         if self.mode == "voice" and not self.m.call_active(self.chat_id):
@@ -3910,7 +3920,7 @@ class GateSession:
             if inbound_id:
                 self.inbound_id = inbound_id
             _store_result_note(self.m.store, self.record_id, note)
-            if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
+            if self.answered_already():
                 logger.warning("[gate %s] inbound #%s already answered; failure result not delivered again",
                                self.chat_id, self.inbound_id)
                 return True
@@ -3949,7 +3959,7 @@ class GateSession:
             if inbound_id:
                 self.inbound_id = inbound_id
             _store_result_note(self.m.store, self.record_id, note)
-            if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
+            if self.answered_already():
                 logger.warning("[gate %s] inbound #%s already answered; run text not delivered again",
                                self.chat_id, self.inbound_id)
                 return True
@@ -4005,7 +4015,7 @@ class GateSession:
             if inbound_id:
                 self.inbound_id = inbound_id
             _store_result_note(self.m.store, self.record_id, note)
-            if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
+            if self.answered_already():
                 logger.warning("[gate %s] inbound #%s already answered; result of a request not delivered again",
                                self.chat_id, self.inbound_id)
                 return True
@@ -4361,6 +4371,10 @@ class GateSessionManager:
         self._outbox_dispatch_lock = asyncio.Lock()
         if self._outbox_enabled():
             try:
+                from . import ownerroute
+                again = self.store.requeue_outbox_to([t for t, _ in ownerroute.targets(self).values()], OWNER_SENDS)
+                if again:
+                    logger.warning("[gate] outbox: %d message(s) to the owner a restart held up go out now", again)
                 interrupted = self.store.fail_interrupted_outbox()
                 if interrupted:
                     logger.warning("[gate] outbox marked %d interrupted sends failed; not retried", interrupted)
@@ -4503,6 +4517,11 @@ class GateSessionManager:
         request (runguard) to anyone but the owner is not sent but held for his exact yes
         (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only."""
         meta = dict(meta or {})
+        if target == OWNER_THREAD and mode in ("imessage", "telegram") and not meta.get("conversation_id"):
+            # His one record is where his words are kept, not an address: a run started there (a goal's step he had tried
+            # again) had its answer refused by the channel (2026-12-23). It goes to his own chat.
+            from . import ownerroute
+            target, mode, meta = ownerroute.address(self, target, mode, meta)
         is_owner = self._is_owner_target(target, meta)
         if is_owner and kind in ("reply", "late_result") and not knowledge.chat_is_group(self.store, target):
             from . import convrecord
@@ -4839,6 +4858,7 @@ class GateSessionManager:
                         if not self._telegram_unreachable(again):
                             break
                 if result is None:
+                    again = self._telegram_unreachable(exc) and int(row["attempts"]) < OWNER_SENDS
                     try:
                         self.store.set_outbox_state(row_id, "failed", error=str(exc))
                     except Exception as store_exc:
@@ -4852,14 +4872,19 @@ class GateSessionManager:
                             # send to Telegram works again (_resend_cards_on_telegram).
                             self._telegram_resend[int(row_id)] = dict(row)
                         return done
+                    if again:
+                        # Neither of his chats could be reached: it stays queued and goes out when one can be.
+                        self.store.set_outbox_state(row_id, "queued", error=str(exc), not_before=time.time() +
+                                                    OUTBOX_BACKOFF[min(int(row["attempts"]), len(OUTBOX_BACKOFF)) - 1])
                     exc._outbox_settled = True      # recorded as failed, its fallback tried: nothing more here
                     raise exc
         except Exception as exc:
             if getattr(exc, "_outbox_settled", False):
                 raise
             attempts = int(row["attempts"])
-            transient = retry_on_failure and self._outbox_transient(exc) and attempts < 4
-            delay = OUTBOX_BACKOFF[min(attempts - 1, 2)] if transient else 0
+            his = self._is_owner_target(row["target"], {}) and row["mode"] in ("telegram", "imessage")
+            transient = retry_on_failure and self._outbox_transient(exc) and attempts < (OWNER_SENDS if his else 4)
+            delay = OUTBOX_BACKOFF[min(attempts - 1, len(OUTBOX_BACKOFF) - 1 if his else 2)] if transient else 0
             try:
                 self.store.set_outbox_state(row_id, "queued" if transient else "failed",
                                             error=str(exc), not_before=time.time() + delay)
@@ -4867,6 +4892,8 @@ class GateSessionManager:
                 logger.warning("[gate] outbox could not record send failure: %s", store_exc)
             if not transient:
                 done = await self._outbox_fallback([row], exc)
+                if done is None and his:
+                    done = await self._outbox_elsewhere(row, exc)
                 if done is not None:
                     return done
             raise
@@ -4981,6 +5008,18 @@ class GateSessionManager:
         out = dict(result) if isinstance(result, dict) else {}
         out["_fell_back"] = "imessage"
         return out
+
+    async def _outbox_elsewhere(self, row: Dict[str, Any], exc: Exception) -> Any:
+        """A message to him that its channel refused for good, once, in plain words on his other chat. None when he has no
+        other chat or that failed too."""
+        from . import ownerroute
+        other = next(((t, m) for t, m in ownerroute.targets(self).items() if t != row["mode"]), None)
+        if other is None or str(row.get("last_error") or "").startswith("elsewhere"):
+            return None
+        mode, (target, meta) = other
+        from .. import telegram
+        fb = {"_fallback": {"target": target, "mode": mode, "text": telegram.visible(str(row["text"])), "meta": meta}}
+        return await self._outbox_fallback([{**row, "meta_json": json.dumps(fb)}], exc)
 
     async def _outbox_loop(self) -> None:
         while True:
@@ -9462,6 +9501,8 @@ class GateSessionManager:
             return
         previous_kind = getattr(session, "_outbox_kind", "reply")
         session._outbox_kind = "late_result"
+        if not (req.status or {}).get("followup_id"):
+            carryon.owe(self.store, req, message, ok)       # until it is handed over, below
         try:
             if self._owner_message(req) and self._closing_held_back(req, status, session):
                 delivered = True        # sent back for a note about stopping or waiting; nothing was said after it
@@ -9479,6 +9520,7 @@ class GateSessionManager:
                 # Telegram when that is still the newest message there.
                 await self.send_to_approver(self.result_notice(req, title, message, ok=ok, late=True, own=own),
                                             kind="late_result", update_key="" if own else f"result:{req.id}", failure=req if not ok else None)
+            carryon.handed_over(self.store, req.id)
         except Exception:
             logger.exception("[gate] #%s late delivery failed", req.id)
         finally:
@@ -9568,6 +9610,8 @@ class GateSessionManager:
         if outer:
             self._run_tasks[req.id] = task  # type: ignore[assignment]
             self._prepare_run_session(req, self.get(req.chat_id))
+            if continuation and (req.status or {}).get("deferred_decision") and req.id in self._run_sessions:
+                self._run_sessions[req.id].went_on_at = time.time()
         from . import carryon
         fresh_ask = (outer and not continuation and resume_session is None
                      and carryon.KEY not in (getattr(req, "status", None) or {}))
@@ -9597,6 +9641,8 @@ class GateSessionManager:
                 blockedwrites.run_started(self, req)   # a continued run's added connection is in use (taken off below)
             result = await self._execute(req, notify, continuation=continuation,
                                          resume_session=resume_session)
+            if notify:
+                carryon.handed_over(self.store, req.id)
             if outer:
                 from . import goals as _goals
                 _goals.after_run(self, req)   # ended before its result is true: an outcome goal
@@ -10026,6 +10072,8 @@ class GateSessionManager:
             return ""
         from . import codework
         codework.delivering(req.id)     # its first text to the owner carries a started coding agent's tmux line
+        if notify:
+            carryon.owe(self.store, req, message, ok)       # until it is handed over (execute), whatever happens next
         if not notify:
             _store_result_note(self.store, req.chat_id, f"Task #{req.id} {outcome}: {req.summary}\nResult:\n{result}")
             if told_already:
@@ -10251,6 +10299,11 @@ class GateSessionManager:
                 await limithold.tick(self)       # the usage limit lifted: run what it held, oldest first
             except Exception:
                 logger.exception("held-request loop error")
+            try:
+                from . import carryon
+                await carryon.deliver_owed(self)    # a result whose delivery broke: handed over now
+            except Exception:
+                logger.exception("result delivery loop error")
 
     def queue_timer(self, chat_id: str, source_event_id: str, meta: Dict[str, Any], *, body: str = "") -> bool:
         """Put a ready timer behind this chat's earlier events when the inbox is on."""

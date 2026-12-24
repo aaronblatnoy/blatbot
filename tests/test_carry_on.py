@@ -284,10 +284,19 @@ def test_an_agent_session_left_running_is_picked_up_never_started_twice(tmp_path
 
 # -- waiting on a card or a question -----------------------------------------------------------------------------
 
+HIS = f"tg:{OWNER}"
+
+
+def _carded(m, rid):
+    """Its card went out: the row a card leaves in the outbox."""
+    m.store.set_outbox_state(m.store.add_outbox(HIS, HIS, "telegram", "Do it?", {"ask_request_id": rid}, "approval"), "sent")
+
+
 def test_a_waiting_card_is_untouched_and_its_yes_still_carries_it_out(tmp_path):
     before, _ = start(tmp_path)
     status = {"confirm": {"tool": WRITE, "args": {"id": 9}, "kind": "destructive", "about": ["The guest list"]}}
     rid = ask(before, "pending", status)
+    _carded(before, rid)
 
     async def run():
         m, sent = start(tmp_path)
@@ -373,6 +382,7 @@ def test_a_goal_step_waiting_on_its_card_is_untouched_and_its_yes_works(tmp_path
         before, _ = start(tmp_path)
         rid = _goal_step(before, confirm={"tool": WRITE, "args": {"id": 1}, "kind": "destructive", "about": ["Bookings"]})
         before.store.set_state(rid, "pending")
+        _carded(before, rid)
         m, sent = start(tmp_path)
         calls = _answered(m)
         await restart(m)

@@ -2022,6 +2022,14 @@ class Store:
             self._db.commit()
         self.notify_change("inbox", int(event_id))
 
+    def reopen_inbox_event(self, event_id: int) -> None:
+        """An event whose step broke, back in its lane to be taken again."""
+        with self._lock:
+            self._db.execute("UPDATE inbox_events SET status='pending', started_at=NULL WHERE id=? AND status='running'",
+                             (int(event_id),))
+            self._db.commit()
+        self.notify_change("inbox", int(event_id))
+
     def requeue_failed_inbox_event(self, source: str, source_event_id: str) -> Optional[str]:
         # A2A catch-up can retry a task that its registry still calls unfinished.
         with self._lock:
@@ -2725,6 +2733,20 @@ class Store:
                 out.setdefault(int(r["task_id"]), []).append(req)
         return out
 
+    def requeue_outbox_to(self, targets: List[str], sends: int) -> int:
+        """Messages to these chats (the owner's own) that a stop cut off mid-send or left waiting: sent from here on,
+        whatever their age. Their time is set to now so the clean-up of old replies to others leaves them."""
+        if not targets:
+            return 0
+        marks = ",".join("?" for _ in targets)
+        with self._lock:
+            cur = self._db.execute(
+                f"UPDATE outbox SET status='queued', not_before=0, created_at=? WHERE target IN ({marks}) "
+                "AND mode<>'session' AND attempts<? AND (status='sending' OR (status='queued' AND created_at<?))",
+                (time.time(), *targets, int(sends), time.time() - 300))
+            self._db.commit()
+            return cur.rowcount
+
     def outbox_being_sent(self) -> List[Dict[str, Any]]:
         """Messages handed to their channel whose answer is not in yet."""
         with self._lock:
@@ -2853,6 +2875,13 @@ class Store:
             rows = self._db.execute("SELECT role FROM messages WHERE reply_to=? AND kind='outbound' ORDER BY id",
                                     (inbound_id,)).fetchall()
         return [r["role"] or "answer" for r in rows]
+
+    def answered_since(self, inbound_id: int, since: float) -> bool:
+        """Whether an answer to this message went out at or after `since`."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT 1 FROM messages WHERE reply_to=? AND kind='outbound' AND created_at>=? "
+                "AND (role IS NULL OR role='answer') LIMIT 1", (int(inbound_id or 0), float(since))).fetchone() is not None
 
     def mark_owner_thread(self, chat_id: str, mode: str = "") -> None:
         """Remember that this thread is the owner's. Notices have to reach his record even
@@ -4825,6 +4854,13 @@ class Store:
             self._db.execute("UPDATE requests SET scopes_json=?, updated_at=? WHERE id=?",
                              (json.dumps(sorted(set(scopes))), time.time(), int(rid)))
             self._db.commit()
+
+    def requests_with_status(self, key: str, since: float) -> List[Request]:
+        """Requests touched since `since` that carry this key on their status, oldest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM requests WHERE updated_at>=? AND status_json LIKE ? ORDER BY id",
+                                    (float(since), f'%"{key}"%')).fetchall()
+        return [r for r in (Request.from_row(row) for row in rows) if (r.status or {}).get(key)]
 
     def requests_in_state(self, state: str) -> List[Request]:
         """Every request sitting in one state. Used at startup to find runs the process

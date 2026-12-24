@@ -228,8 +228,16 @@ scope widening path. A missing scope is reported and the run stops.
 writes other than `schedule_continue`. A failed final once run and every final
 continue run are reported regardless of mode. Declining or allowing a held
 destructive call to expire closes a once or continue run as done without adding
-a failure; a recurring schedule keeps its next firing. Restart recovery sends
-an interrupted scheduled request through the same failed-run completion path.
+a failure; a recurring schedule keeps its next firing. A scheduled request a
+restart cut off runs again as itself, unless it had already made a change or
+would answer other people long after its time; then it waits for its next firing.
+
+## Restarts
+
+Every request under way carries on as itself after a restart
+(`inkbox_claude/gate/carryon.py`); none is failed for it. Before a deploy,
+`python -m scripts.restart_check` prints the requests a restart at that moment
+would disturb, or `none`.
 
 ## Text / email vs phone
 

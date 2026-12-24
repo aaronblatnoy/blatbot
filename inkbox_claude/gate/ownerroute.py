@@ -159,6 +159,12 @@ def targets(manager: Any) -> Dict[str, Tuple[str, Dict[str, Any]]]:
     return out
 
 
+def address(manager: Any, target: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any]]:
+    """Where a message meant for his one record goes: his own chat (pick), or unchanged when he has none here."""
+    chats, where = targets(manager), pick(manager)
+    return (chats[where][0], where, {**meta, **chats[where][1]}) if where in chats else (target, mode, meta)
+
+
 def is_owner_dm(manager: Any, target: str) -> bool:
     """Whether an outbox target is one of the owner's own private chats (never a group)."""
     t = str(target or "")

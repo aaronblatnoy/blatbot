@@ -41,7 +41,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "787858e8412a090987c20b04e393e5446683756a9d7e9f55c74eba856aa27f6d",
+      "body": "66412182c67e119b32231b7ad0fd952c3afd4e88572d47320b1505570c19e4a1",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {

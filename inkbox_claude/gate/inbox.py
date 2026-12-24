@@ -14,6 +14,10 @@ from . import settings
 logger = logging.getLogger(__name__)
 
 
+AGAIN_KINDS = ("goal",)
+AGAIN_WAITS = (5.0, 30.0)       # by how often the event was taken before
+
+
 class Inbox:
     def __init__(self, store: Any, session_factory: Callable[..., Any] | None = None,
                  record_id_for_event: Callable[[Dict[str, Any]], str] | None = None,
@@ -251,6 +255,16 @@ class Inbox:
                                 else:
                                     await session.handle_inbound(body, newest["mode"], meta)
                     except Exception as exc:
+                        wait = AGAIN_WAITS[newest["attempts"]] if (
+                            newest.get("kind") in AGAIN_KINDS and newest["attempts"] < len(AGAIN_WAITS)) else None
+                        if wait is not None:
+                            # The system's own work: nobody has heard of it yet, and its Decide step takes a repeat for
+                            # what it is, so it is simply taken again.
+                            logger.warning("[inbox] %s event %s failed (%s); taken again in %.0f s", newest["kind"],
+                                           newest["id"], exc, wait)
+                            self.store.reopen_inbox_event(newest["id"])
+                            await asyncio.sleep(wait)
+                            continue
                         logger.warning("[inbox] chat %s turn failed: %s", chat_id, exc)
                         for event_id in self._turn_event_ids(events, meta):
                             self.store.finish_inbox_event(event_id, "failed", str(exc))

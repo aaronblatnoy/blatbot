@@ -286,6 +286,19 @@ async def recover(manager: Any) -> None:
             logger.info("[carry on] #%s (%s) after a restart: %s", req.id, req.state, what)
         except Exception:  # noqa: BLE001 - one request never keeps the others from going on
             logger.exception("[carry on] #%s could not be carried on", req.id)
+    await _cards_cut_off(manager)
+
+
+async def _cards_cut_off(manager: Any) -> None:
+    """A call that was held just before the restart and whose card had not gone out yet: the check every run ends with
+    (gate/yescheck.py) puts it to him. An older one is left alone, it was not this restart."""
+    from . import limithold, yescheck
+    store, since = manager.store, time.time() - limithold.ALONE_SECONDS
+    for req in store.requests_in_state("waiting") + store.requests_in_state("pending"):
+        if (float(req.updated_at or 0) >= since and (_status(req).get("confirm") or {}).get("tool")
+                and yescheck.asked(manager, req.id) is False):
+            logger.info("[carry on] #%s was held and its card had not gone out", req.id)
+            await yescheck.at_run_end(manager, req.id)
 
 
 async def _carry(manager: Any, req: Any, what: str) -> None:
@@ -534,3 +547,91 @@ async def again_in_background(manager: Any, req: Any, status: Dict[str, Any]) ->
                    str(status.get("error") or "")[:160], n + 1, TRIES)
     await _go_on(manager, manager.store.get_request(req.id) or fresh, RUN, wait=WAITS[min(n - 1, len(WAITS) - 1)])
     return True
+
+
+# -- a result that was never handed over -------------------------------------------------------------------------
+
+OWED = "undelivered"            # on a finished request's status until its result was handed over
+OWED_TRIES = 5
+OWED_WAIT_S = 90.0              # its own run may still be handing it over
+OWED_FOR_S = 24 * 3600.0
+
+
+def owe(store: Any, req: Any, text: str, ok: bool) -> None:
+    try:
+        store.put_status(req.id, OWED, {"text": str(text or ""), "ok": bool(ok), "at": time.time(), "tries": 0})
+    except Exception:  # noqa: BLE001 - never keeps the result itself from going out
+        logger.debug("[carry on] #%s could not note its result", getattr(req, "id", "?"), exc_info=True)
+
+
+def handed_over(store: Any, rid: int) -> None:
+    try:
+        store.put_status(rid, OWED, None)
+    except Exception:  # noqa: BLE001
+        logger.debug("[carry on] #%s could not clear its result", rid, exc_info=True)
+
+
+def broken(req: Any) -> bool:
+    """Its result still has not reached the person after every try."""
+    return int((_status(req).get(OWED) or {}).get("tries") or 0) >= OWED_TRIES
+
+
+def _reached(manager: Any, req: Any, at: float) -> bool:
+    """Something of this request did go out since its result was due: an answer to its message, or a message tied to it
+    that is sent or on its way."""
+    import json
+    store = manager.store
+    if req.inbound_id and store.answered_since(req.inbound_id, at - 1):
+        return True
+    from . import ownerroute
+    chats = [str(req.chat_id), *(t for t, _ in ownerroute.targets(manager).values())]
+    for row in store.outbox_to_since(chats, at - 1):
+        try:
+            meta = json.loads(row.get("meta_json") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if any(str(meta.get(k) or "") == str(req.id) for k in ("_request_id", "failure_request_id")) and (
+                store.get_outbox(int(row["id"])) or {}).get("status") in ("queued", "sending", "sent", "delivered"):
+            return True
+    return False
+
+
+async def deliver_owed(manager: Any) -> int:
+    """Every half minute, and first after a restart: a finished request whose result was never handed over has it handed
+    over now, in the chat it was asked in, a few tries at most. Returns how many went out."""
+    from . import runguard
+    store = manager.store
+    now, sent = time.time(), 0
+    for req in store.requests_with_status(OWED, now - OWED_FOR_S):
+        owed = _status(req).get(OWED) or {}
+        at, tries = float(owed.get("at") or 0), int(owed.get("tries") or 0)
+        if (req.state not in ("done", "failed") or manager.run_in_flight(req.id) or tries >= OWED_TRIES
+                or now - at < OWED_WAIT_S * (tries + 1)):
+            continue
+        if _reached(manager, req, at):
+            handed_over(store, req.id)
+            continue
+        st = dict(_status(req))
+        st[OWED] = {**owed, "tries": tries + 1}
+        if KEY not in st:
+            _mark(req, st)          # late to anyone but him: held for his yes, like any work carried on
+        store.set_state(req.id, req.state, status=st)
+        token = runguard.bind(req.id)
+        try:
+            session = manager.get(req.chat_id)
+            note = f"Task #{req.id} {req.state}: {req.summary}\nResult:\n{owed.get('text') or ''}"
+            if not owed.get("ok"):
+                done = await session.notify_failure(str(owed["text"]), note, inbound_id=req.inbound_id)
+            else:
+                done = await session.deliver_run_text(str(owed["text"]), note, inbound_id=req.inbound_id)
+            if not done:
+                await manager.send_to_approver(str(owed["text"]), about=req)
+            handed_over(store, req.id)
+            sent += 1
+            logger.warning("[carry on] #%s its result had not been handed over; it is now", req.id)
+        except Exception as exc:  # noqa: BLE001 - the next try, or the status answer says it is still broken
+            logger.warning("[carry on] #%s its result could not be handed over (try %d of %d): %s", req.id, tries + 1,
+                           OWED_TRIES, exc)
+        finally:
+            runguard.unbind(token)
+    return sent
