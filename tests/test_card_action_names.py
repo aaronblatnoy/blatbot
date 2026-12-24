@@ -63,7 +63,9 @@ def test_an_agent_launch_without_its_brief_is_not_held(manager):
     said = workactions.hold_agent(manager, req, {"task": "Make the example repo private, then scrub it."})
     assert "Held" not in said and "brief" in said and "task" in said
     assert not manager.store.get_request(req.id).status.get("confirm")
-    said = workactions.hold_agent(manager, req, {"brief": "Make the example repo private, then scrub it."})
+    said = workactions.hold_agent(manager, req, {
+        "brief": "Make the example repo private, then scrub it.",
+        "outline": ["Make the example repo private", "Remove secrets from its history", "Open a pull request"]})
     assert "Held" in said
 
 

@@ -136,7 +136,7 @@ def test_merge_and_agent_cards():
 
 
 def test_cards_stay_short(manager):
-    """The Why is about one sentence (2026-12-10); an agent's brief is whole, once, and never the run's own reason."""
+    """The Why is about one sentence (2026-12-10); an agent's brief is a short list, whole behind More, and never the run's own reason."""
     from inkbox_claude import telegram
     long_why = ('Luke Ashworth asked in the Cobalt HQ Team Chat on Dec 9 (11:50pm) to confirm the fix worked for '
                 'Bram. I read the whole thread through today. Robin said "yup, adding this" and posted screenshots, '
@@ -150,9 +150,9 @@ def test_cards_stay_short(manager):
     head = telegram.visible(rest)
     assert head.startswith('Approval needed: Start a coding agent on cobalt-crm\n\n↩ Dana Whitfield')
     assert 'Luke Ashworth' not in head
-    assert 'Background detail.' in head and '…' not in head
-    assert head.count('Verify the activities-tab fix worked for Bram.') == 1
-    assert [b['text'] for row in markup for b in row] == ['Start', 'Edit', 'Skip']
+    assert 'Will do:\n• Verify the activities-tab fix worked for Bram' in head and 'Background detail' not in head
+    assert '…' not in head and 'Brief:\n' + brief.strip() in telegram.visible(askcard.card_parts(card)[1])
+    assert [b['text'] for row in markup for b in row] == ['Start', 'Edit', 'Skip', 'More']
 
 
 def test_why_comes_from_the_run_when_it_states_it(manager):

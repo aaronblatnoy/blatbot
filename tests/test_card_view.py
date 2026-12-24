@@ -137,7 +137,7 @@ def test_a_message_to_a_chat_shows_its_words_whole(tmp_path):
     same_unsent(m, req.id, v)
 
 
-def test_a_code_card_has_its_whole_brief_and_a_read_calls_no_model(tmp_path, monkeypatch):
+def test_a_code_card_has_its_whole_brief_behind_more_and_a_read_calls_no_model(tmp_path, monkeypatch):
     m, sent = _telegram_owner(tmp_path)
     calls = stub(monkeypatch)
     req = chat_req(m, '4242:92', words='could the tracker get a CSV export?')
@@ -150,7 +150,8 @@ def test_a_code_card_has_its_whole_brief_and_a_read_calls_no_model(tmp_path, mon
     assert made == 0                                            # no model writes any of a held write's card
     v = view(m, req.id)
     agrees(v, sent[-1])
-    assert v['kind'] == 'code' and v['brief'] == BRIEF and BRIEF in v['telegram']['rest'] and not v['more']
+    assert v['kind'] == 'code' and v['brief'] == BRIEF and BRIEF not in v['telegram']['rest'] and v['more']
+    assert BRIEF in v['telegram']['opened'] and '• Add a CSV export of the task list' in v['telegram']['rest']
     # A read never writes a summary: the model is down now, and the card reads the same with no Telegram row.
     stub(monkeypatch, fail=True)
     again = same_unsent(m, req.id, v)

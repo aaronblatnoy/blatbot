@@ -374,11 +374,12 @@ def test_work_that_needs_the_web_is_not_widened_and_waits_on_start(m, caplog):
     assert m.store.note_prepared_why(req.id, "Riley asked today.", ready=READY)
     assert held_by_run(m, req, SEND, HELD)[0] == "deny"
     assert m.store.note_prepared_why(req.id, "The title change Riley asked for.", ready=READY)
-    assert check(m, m.store.get_request(req.id), workactions.START_AGENT, {"brief": "Change the title"})[0] == "deny"
+    assert check(m, m.store.get_request(req.id), workactions.START_AGENT, {
+        "brief": "Change the title", "outline": ["Open the member page", "Change the title", "Check the page shows it"]})[0] == "deny"
     req = finish(m, req)
     child = work_of(m, req)
     work, buttons = card(m, child)
-    assert labels(buttons)[0].startswith("Start") and "I would start\n\nBrief: Change the title" in telegram.visible(work)
+    assert labels(buttons)[0].startswith("Start") and "I would start\n\nWill do:\n• Open the member page\n• Change the title" in telegram.visible(work)
     assert cardspec.validate(cardspec.kind_of(child), work, buttons, []) == []
     text, markup = card(m, req)
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]

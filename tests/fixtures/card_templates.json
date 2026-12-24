@@ -91,19 +91,21 @@
   ]
  },
  "agent": {
-  "telegram": "Approval needed: Start a coding agent on acme/shop\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: the cart total is wrong on the shop, fix it\n\nI would start\nRepository: acme/shop\n\nBrief:\nFix the cart total on the checkout page. It double counts the shipping line when a coupon is applied.",
+  "telegram": "Approval needed: Start a coding agent on acme/shop\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: the cart total is wrong on the shop, fix it\n\nI would start\nRepository: acme/shop\n\nWill do:\n• Fix the cart total on the checkout page",
   "buttons": [
    "Start",
    "Edit",
-   "Skip"
+   "Skip",
+   "More"
   ]
  },
  "agent without its brief": {
-  "telegram": "Approval needed: Start work: lock down the repo\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: lock down the repo\n\nI would start\n\nBrief: lock down the repo",
+  "telegram": "Approval needed: Start work: lock down the repo\n\n↩ You · Telegram · Fri 12/12 5:40 PM\n\nOriginal message\nFrom: You\nIn: Telegram\nDate: Fri 12/12 5:40 PM\n\nMessage: lock down the repo\n\nI would start\n\nWill do:\n• Lock down the repo",
   "buttons": [
    "Start",
    "Edit",
-   "Skip"
+   "Skip",
+   "More"
   ]
  },
  "submission": {

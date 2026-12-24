@@ -208,7 +208,9 @@ def test_an_agent_started_on_a_yes_records_agent(manager, monkeypatch):  # noqa:
     monkeypatch.setattr(workactions, "perform_agent", perform)
 
     async def run():
-        await park(manager, req, workactions.START_AGENT, {"brief": "Research five invented companies."})
+        await park(manager, req, workactions.START_AGENT, {
+            "brief": "Research five invented companies.",
+            "outline": ["Research five companies", "Write one page on each", "List the sources"]})
         assert (await manager.decide_request(req.id, "yes"))["ok"]
         await asyncio.sleep(0)
         await manager.perform_confirmed(manager.store.get_request(req.id))

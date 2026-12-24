@@ -25,6 +25,7 @@ REPLY_ARGS = {'to': 'dana.lee@example.org', 'cc': 'team@example.org', 'subject':
                       'list, and the reminder can use the due dates we already store.\n\nBest,\nRobin',
               'thread_id': 'thread-dana', 'in_reply_to': 'msg-dana-1'}
 AGENT_ARGS = {'brief': 'Add a CSV export of the task list and a reminder the day before a task is due.',
+              'outline': ['Add a CSV export of the task list', 'Add a reminder before a task is due', 'Test both'],
               'repo': 'acme/tracker'}
 RESULT = 'Merged https://github.com/acme/tracker/pull/7 adding both features'
 FOLLOW_ARGS = {'to': 'dana.lee@example.org', 'cc': 'team@example.org', 'subject': 'Re: Two ideas for the tracker',

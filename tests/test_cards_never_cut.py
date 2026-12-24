@@ -146,7 +146,7 @@ def test_no_card_at_rest_or_opened_shows_a_cut_piece(manager, n):
     tool, args, source, _primary = KINDS[n]
     req = chat_req(manager, f'-2001:{n}', LONG_ASK)
     text = card(manager, req, tool, args)
-    rest, _more, follow, later, im, labels = faces(manager, req, text)
+    rest, more, follow, later, im, labels = faces(manager, req, text)
     no_cut_parts(rest, im, *sent(rest))
     assert not follow and not later                    # it goes on in order (cardspec.continued), nothing beside it
     # Who and when on the source line; their long words whole under Original, never a summary of them.
@@ -154,9 +154,12 @@ def test_no_card_at_rest_or_opened_shows_a_cut_piece(manager, n):
     shown = telegram.visible(rest)
     assert 'Original message' in shown and words(LONG_ASK) in words(rest) and words(LONG_ASK) in words(im)
     if source:
-        assert words(source) in words(rest) and words(source) in words(im)
+        # Long words nobody will receive (an agent's brief, a merge's summary) are a short list, whole behind More.
+        listed = tool in (AGENT, 'mcp__host__merge_pr')
+        assert words(source) in words(more if listed else rest) and words(source) in words(im)
+        assert (words(source) in words(rest)) != listed
         assert shown.index('Original message') < shown.index('\nI would ')
-    assert labels[-1] == 'Skip'                        # all of it is on the card: nothing for More to open
+    assert labels[-1] == ('More' if '\n• ' in shown else 'Skip')      # More only when the card has a short list
 
 
 # ---------------------------------------------------------------------------------------------
@@ -169,14 +172,13 @@ def test_no_card_at_rest_or_opened_shows_a_cut_piece(manager, n):
 def test_headline_never_carries_a_cut_sentence_and_never_repeats_it(manager, first):
     brief = first + ' Then run the tests.\n\nKeep the current board layout as it is.'
     req = chat_req(manager, f'-2002:{len(first)}')
-    rest, _more, _follow, _later, im, _ = faces(manager, req, card(manager, req, AGENT, {'brief': brief, 'repo': 'acme/tracker'}))
+    rest, more, _follow, _later, im, _ = faces(manager, req, card(manager, req, AGENT, {'brief': brief, 'repo': 'acme/tracker'}))
     assert telegram.visible(rest).split('\n', 1)[0] == 'Approval needed: Start a coding agent on acme/tracker'
     # With no repository its work names it, only when the whole first sentence fits.
     bare = telegram.visible(card(manager, req, AGENT, {'brief': brief})).split('\n', 1)[0]
     assert bare == 'Approval needed: ' + ('Start work: Add a CSV export' if len(first) < 40 else
                                           'Start work: can you look at the tracker?')
-    shown = telegram.visible(rest)
-    assert shown.count(first) == 1 and words(brief) in words(shown) and im.count(first) == 1
+    assert telegram.visible(more).count(brief) == 1 and im.count(brief) == 1 and brief not in telegram.visible(rest)
 
 
 @pytest.mark.parametrize('subject,head', [
@@ -279,14 +281,15 @@ def test_a_long_incoming_message_is_whole_under_original_and_calls_no_model(mana
     assert not follow and not later and not calls
 
 
-def test_a_long_agent_brief_is_whole_on_the_card_never_a_summary(manager, monkeypatch):
+def test_a_long_agent_brief_is_a_short_list_and_whole_behind_more_with_no_model(manager, monkeypatch):
     calls = stub(monkeypatch)
     req = chat_req(manager, '-2005:2')
-    rest, _more, _follow, _later, im, labels = faces(manager, req, card(manager, req, AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}))
+    rest, more, _follow, _later, im, labels = faces(manager, req, card(manager, req, AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}))
     shown = telegram.visible(rest)
-    assert ACTION_SAYS not in shown and ('I would start\nRepository: acme/tracker\n\nBrief:\n' + BRIEF) in shown
-    assert BRIEF in im and '<blockquote' not in telegram.to_html(rest)
-    assert labels == ['Start', 'Edit', 'Skip'] and not calls
+    assert ACTION_SAYS not in shown and BRIEF not in shown
+    assert 'I would start\nRepository: acme/tracker\n\nWill do:\n• Add a CSV export of the task list' in shown
+    assert 'Brief:\n' + BRIEF in telegram.visible(more) and BRIEF in im and '<blockquote' not in telegram.to_html(rest)
+    assert labels == ['Start', 'Edit', 'Skip', 'More'] and not calls
 
 
 
