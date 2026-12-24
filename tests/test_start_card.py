@@ -123,4 +123,4 @@ def test_a_plain_instruction_that_opens_with_the_bots_name_is_still_one():
     for text in ("@thebot", "@thebot any update?", "@thebot the donors tab.", "@thebot thanks!"):
         assert not wording.is_clear_instruction(text), text
     assert wording.without_lead_mention("@thebot") == "@thebot"
-    assert wording.without_lead_mention("email sam@x.org the deck") == "email sam@x.org the deck"
+    assert wording.without_lead_mention("send it to the @board group") == "send it to the @board group"
