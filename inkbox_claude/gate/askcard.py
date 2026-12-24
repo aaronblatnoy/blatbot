@@ -2908,6 +2908,18 @@ def more_label(rest: str = "") -> str:
     return MORE
 
 
+def access_used(req: Any) -> str:
+    """What someone else's request may read and use, for its opened card: never said as the work itself (cardspec
+    "permissions"). "" for an ask that has none, or whose question is the access."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    scopes = list(getattr(req, "scopes", None) or [])
+    if not scopes or getattr(req, "state", "") != "pending" or status.get("confirm") or status.get("deferred") or \
+            status.get("access_request") or status.get("ask") or status.get("outside_roles") or status.get("owner_deferral"):
+        return ""
+    from . import schedprop
+    return f"It would use: {schedprop.short_labels(scopes)}."
+
+
 def pointless(card: str) -> str:
     """The card's own line saying its call does not serve the task, or "". Only what the call will
     do is read: never the trigger (someone else's words) or a Why."""
@@ -3086,7 +3098,9 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
                 stored_summary(req, "trigger", trigger_words(trig)) if trigger_words(trig) and not bare else "")
             rest += "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, head, opened=False, summary=summary,
                                                                    bare=bare))
-            open_ = base + "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, head, opened=True))
+            used = access_used(req)
+            open_ = base + ("\n\n" + used if used else "") + "\n\n" + ownertext.TRIGGER + _i(
+                _trigger_line(trig, head, opened=True))
             full = open_
     if where != "telegram":
         return plain_quote(opened(head, open_, dedupe=held)), None, "", []
@@ -4335,6 +4349,8 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     except cardspec.ReplyRefused as exc:
         # A card that suggests a reply without its draft or its original is never laid out (gate/cardspec.py).
         return {"error": "reply suggestion refused", "rules": exc.problems}
+    except cardspec.CardRefused as exc:
+        return {"error": "card refused", "rules": exc.problems}
     carried = cardspec.asks_of(markup, int(rid))
     if carried:
         meta["card_asks"] = carried

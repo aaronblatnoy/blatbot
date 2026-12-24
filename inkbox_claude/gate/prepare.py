@@ -1082,6 +1082,16 @@ def item_who(item: dict, source: str = "") -> str:
     return ownertext.one_line(ownertext.scrub(name), 80) or NO_ONE
 
 
+def attachments_of(args: dict) -> list:
+    """Every file a call carries, as the call gives it (a path, or a dict naming one), in order, each once."""
+    out: list = []
+    for key in ("attachments", "attachment_paths", "attachment_file_paths", "attachment_path",
+                "files", "file_paths", "file_path", "attachment", "images"):
+        value = args.get(key) or []
+        out += [e for e in (value if isinstance(value, list) else [value]) if e and e not in out]
+    return out
+
+
 def attachment_names(args: dict) -> list[str]:
     out = []
     for key in ("attachments", "attachment_paths", "attachment_file_paths", "attachment_path",

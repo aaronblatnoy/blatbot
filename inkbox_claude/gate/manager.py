@@ -1838,6 +1838,9 @@ class GateSession:
         """One inbound turn's steps, in order, each of which may take the message."""
         self._early_steer = None
         self._settles_waiting = None
+        from . import calloff
+        if await calloff.handle(self, body):
+            return          # nothing but calling work off: ended, before anything can take it as more of that work
         burst = self._burst_target(body)
         if burst is not None and await self._steer_into_run(burst, body, body):
             return
@@ -1908,6 +1911,7 @@ class GateSession:
         # Only the later messages next in line: the first event that could not join ends the
         # search, so nothing is ever answered out of its order.
         candidates: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        from . import calloff
         for event in pending:
             try:
                 emeta = json.loads(event.get("meta_json") or "{}")
@@ -1919,7 +1923,7 @@ class GateSession:
                     or event.get("mode") != self.mode or str(emeta.get("sender") or "") != sender
                     or int(event.get("attempts") or 0) > 3 or emeta.get("reaction")
                     or emeta.get("_inbox_mode_command") or is_inbox_command(text) or is_inbox_command(words)
-                    or wording.parse_stop(text)[0] or wording.parse_stop(words)[0]
+                    or wording.parse_stop(text)[0] or wording.parse_stop(words)[0] or calloff.phrase(words)
                     or wording.is_progress_question(words) or wording.is_fixed_progress_phrase(words)):
                 break
             candidates.append((event, emeta))
@@ -3769,8 +3773,17 @@ class GateSession:
                                          inbox_ids=self.reply_meta.get("_inbox_event_ids") or [])
         logger.info("[gate %s] added to %s", self.chat_id, running.summary)
         if acknowledge and not burst_follow_up:
-            await self.send_to_sender(wording.STEER_ACK, role="ack")
+            await self.ack_addition(running)
         return True
+
+    async def ack_addition(self, req: Request) -> None:
+        """A message taken into work already under way: said once. In his own private chat, work he has already been told
+        is under way gets no second acknowledgement; the work's own next message answers this one too."""
+        if self.is_approver() and not self.in_group() and self.m.acknowledged(req):
+            from . import dmfloor
+            dmfloor.answer_carried(self, int(req.id))
+            return
+        await self.send_to_sender(wording.STEER_ACK, role="ack")
 
     def _held_notice_meta(self) -> Dict[str, Any]:
         """The held notice's Run now / Drop buttons are the owner's alone: they go only on his own
@@ -5591,6 +5604,8 @@ class GateSessionManager:
                     from . import replynotice
                     await replynotice.refused(self, req, exc.problems)
                     return
+                except cardspec.CardRefused:
+                    return          # what it asks is never his to be asked (gate/ownchat.py): nothing goes
                 if not markup:
                     full, follow = "", []
                 if markup:
@@ -6322,8 +6337,11 @@ class GateSessionManager:
         return f"{whose} “{words}”" if words else f"{whose} ask"
 
     def format_request(self, req: Request, revised: bool = False) -> str:
-        # Scope labels are already verb phrases ("look up and manage your work calendar").
-        would = f"I would {schedprop.short_labels(req.scopes)}" if req.scopes else ""
+        # What the work is, never the access it runs with: a list of what a run may read is not what it would do
+        # (2026-12-24: a card listed every system its run may read as if that were the work).
+        # The access is on the opened card (askcard.access_used).
+        would = ("" if not req.scopes else "I would do what you asked" if self._ask_who(req) == "You" else
+                 "I would do what they ask and answer them")
         outside = [s for s in ((req.status or {}).get("outside_roles") or []) if s]
         if outside:
             # Held only because the work needs what this person may not use: that, in one line.
@@ -6590,6 +6608,20 @@ class GateSessionManager:
             said = await workactions.start_agent(c.get("args") or {}, self, req)
             if not said.startswith(("Started", "That agent is already running")):
                 await self.send_to_approver(f"{wording.plain_title(self.store, req)}: the agent did not start.")
+            return
+        from . import ownchat
+        if ownchat.is_reaction(c.get("tool")) and not ownchat.asked_for_reaction(req):
+            # Nobody asked for one: it is neither made nor put to him (gate/ownchat.py).
+            self.store.set_state(req.id, "done", status={**{k: v for k, v in status.items() if k not in (
+                "confirm", "deferred", "held")}, "ok": True, "summary": "No reaction was made: nobody asked for one."})
+            self.store.set_thread(req.chat_id, "idle")
+            return
+        if ownchat.only_him(self, req, c.get("tool"), c.get("args") or {}):
+            # It reaches nobody but him: carried out, never asked (gate/ownchat.py).
+            self.store.set_state(req.id, "pending", status=status)
+            if self.store.claim_confirmation(req.id):
+                logger.info("[gate] #%s its held call reaches only the owner: carried out, not asked", req.id)
+                await self.perform_confirmed(self.store.get_request(req.id) or req)
             return
         failed = False
         yescheck.forget(self, req.id)           # an earlier card of this request says nothing about this one
@@ -8048,6 +8080,11 @@ class GateSessionManager:
                 if out is not None:
                     return out
                 req = self.store.get_request(req.id) or req
+            if ((access_ask or deferred or confirm) and by_owner and self._owner_message(req)
+                    and not req.schedule_id):
+                # His own request, changed in a way its held call cannot carry: the work goes on with his words and
+                # makes one new card. He is never asked for a yes to the work itself (2026-12-24).
+                return await self._again_with_words(req, note.strip())
             if access_ask or deferred or confirm:
                 # His words are instructions for the work itself: it is asked again with them, and the call held before
                 # them is gone, so no later yes can carry it out.
@@ -8064,6 +8101,39 @@ class GateSessionManager:
             await self.send_approval_text(new_req, revised=True)
             return {"ok": True, "state": "pending", "error": ""}
         return {"ok": False, "error": f"unknown decision {decision!r}", "state": req.state}
+
+    async def _again_with_words(self, req: Request, words: str) -> Dict[str, Any]:
+        """His own work goes on with the change he asked for on its card: the call that waited is not made, and the run
+        (its saved session when there is one) makes one new call that carries the whole of what he asked for."""
+        from . import heldedit, sentmedia
+        status = dict(req.status or {})
+        deferred = status.get("deferred") or {}
+        said = " ".join(words.split())
+        for key in ("access_request", "confirm", "card_edit_at", "deferred_decision"):
+            status.pop(key, None)
+        status[heldedit.EDITS] = (list(status.get(heldedit.EDITS) or []) + [said])[-12:]
+        shown = sentmedia.section(self, f"{req.original_message or ''}\n{said}")
+        tell = (f"{_OWNER_FIRST} did not say no. He changed what he asked for, on the card for this call: \"{said}\". Do the "
+                "work that way now and make ONE new call that carries all of it (every file for one place in one "
+                "send_message). Do not ask him about it." + (f"\n\n{shown}" if shown else ""))
+        session_id = str(deferred.get("session_id") or "")
+        saved_at = float(status.get("session_saved_at") or 0)
+        if saved_at and time.time() - saved_at > float(_settings.get("SESSION_MAX_AGE_HOURS")) * 3600:
+            session_id = ""
+        self.task_note(req, "approved", f"{_OWNER_FIRST} changed it: {said}", state="running")
+        if deferred.get("id") and session_id:
+            status["deferred_decision"] = {"id": deferred["id"], "allow": False, "changed": True, "reason": tell}
+            self.store.set_state(req.id, "approved", status=status)
+            asyncio.create_task(self.execute(self.store.get_request(req.id) or req, continuation="continue",
+                                             resume_session=session_id))
+        else:
+            status.pop("deferred", None)
+            base = req.prompt.split(f"\n\n{EDIT_MARK}")[0]
+            self.store.revise_prompt(req.id, f"{base}\n\n{EDIT_MARK}\n{said}\n\n{tell}")
+            self.store.set_state(req.id, "approved", status=status)
+            asyncio.create_task(self.execute(self.store.get_request(req.id) or req))
+        logger.info("[gate] #%s goes on with his change; one new card follows", req.id)
+        return {"ok": True, "state": "approved", "error": "", "revised": True}
 
     CALLED_OFF = "Okay, ignored."
 
@@ -9264,8 +9334,35 @@ class GateSessionManager:
 
     SLOW_ACK_AFTER_S = 7.0      # the default; the live value is read per run below
 
-    PROGRESS_AFTER_S = 60.0
-    PROGRESS_EVERY_S = 120.0
+    PROGRESS_AFTER_S = 180.0
+    PROGRESS_EVERY_S = 300.0
+
+    def _told_since(self, req: Request) -> List[Dict[str, Any]]:
+        """What went to the owner's own chats since this request came in, oldest first ([] when it cannot be read)."""
+        from . import ownerroute
+        try:
+            targets = [str(t) for t, _m in ownerroute.targets(self).values()] + [str(req.chat_id)]
+            return self.store.outbox_to_since(targets, float(req.created_at or 0) - 30.0)
+        except Exception:  # noqa: BLE001
+            logger.debug("[gate] what he was told about #%s could not be read", req.id, exc_info=True)
+            return []
+
+    def acknowledged(self, req: Request) -> bool:
+        """He was already told that this work is under way, or shown a card of it."""
+        for row in self._told_since(req):
+            try:
+                meta = json.loads(row.get("meta_json") or "{}")
+            except (TypeError, ValueError):
+                continue
+            about = str(meta.get("_request_id") or meta.get("ask_request_id") or "")
+            if about == str(req.id) or (meta.get("_role") == "ack" and not about):
+                return True             # said of this work; an acknowledgement of other work is not one of this
+        return False
+
+    def _card_waits(self, req: Request) -> bool:
+        """A card or a question of this work's task waits for him: he has heard of it, and it is his turn."""
+        tid = self.store.task_id_for_request(req.id)
+        return any(r.state == "pending" for r in (self.store.requests_for_task(int(tid)) if tid else []))
 
     def _owner_private(self, session: "GateSession", req: Request) -> bool:
         """His own message in his own private chat: the only place a working line goes on its own."""
@@ -9321,6 +9418,14 @@ class GateSessionManager:
             if fresh is None or fresh.state != "running":
                 return
             if time.time() < last.get(req.id, 0) + self.PROGRESS_EVERY_S:
+                continue
+            quiet_since = max([float(r.get("created_at") or 0) for r in self._told_since(req)] or [0.0])
+            if self._card_waits(req) or time.time() - quiet_since < self.PROGRESS_AFTER_S:
+                # He was told something moments ago, or a card of this work is in front of him: no line about waiting.
+                try:
+                    await asyncio.sleep(max(0.02, min(30.0, self.PROGRESS_AFTER_S / 4)))
+                except asyncio.CancelledError:
+                    return
                 continue
             last[req.id] = time.time()
             step = wording.latest_step_from_tool_calls((fresh.status or {}).get("tool_calls"))
@@ -9871,6 +9976,7 @@ class GateSessionManager:
         for him: stopped, and what had already gone out, if anything."""
         runguard.cancel(req.id)
         self.store.cancel_request(req.id, by=by)
+        self.store.cancel_auto_followups(req.id)        # nothing reminds him of work he stopped
         self.store.set_thread(req.chat_id, "idle")
         # Stopped: its Stop / Keep running controls, and any follow-on offer made for it, mean nothing now.
         await stalebuttons.settle_controls(self, req.id)

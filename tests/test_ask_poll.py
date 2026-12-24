@@ -81,8 +81,7 @@ def test_the_ask_is_who_where_their_words_and_one_line(tmp_path):
     m.store.add_contact(person["id"], "phone", "+15595550100")
     req = pending_ask(m, name="")
     text = m.format_request(req)
-    assert text == ("Desmond Pruitt, iMessage group\n\nI would "
-                    + gm.schedprop.short_labels(["lakeside_drive_read"]) + ".\n\n"
+    assert text == ("Desmond Pruitt, iMessage group\n\nI would do what they ask and answer them.\n\n"
                     + ownertext.DETAIL + "“Check ur shared with me folder”")
     assert not re.search(r"(?m)^#\d+ yes", text)
     assert not BANNED.search(text)
@@ -95,7 +94,7 @@ def test_a_phone_number_only_when_no_name_is_known_and_his_own_words_read_you(tm
     own = pending_ask(m, name="Robin Vale", sender="+15550100001",
                       original=GROUP_MSG.replace("Check ur shared with me folder", "find dinner nearby"))
     own_text = m.format_request(own)
-    assert own_text.startswith("You, iMessage group\n\nI would ")
+    assert own_text.startswith("You, iMessage group\n\nI would do what you asked.\n\n")
     assert ownertext.DETAIL + "“find dinner nearby”" in own_text
 
 
@@ -327,7 +326,8 @@ def test_more_on_a_strangers_ask_opens_their_whole_words(tmp_path, monkeypatch):
            "chat_type": "private", "is_bot": False, "message_id": "91"}
     assert asyncio.run(askcard.tap(m, tap))["result"] == "opened"
     opened = telegram.visible(edit.call_args.args[2])
-    assert opened.startswith("Answer Sam Lee — ") and "I would read" in opened
+    assert opened.startswith("Answer Sam Lee — ") and "I would do what they ask" in opened
+    assert "It would use: read" in opened           # the access, on the opened card only
     assert opened.count("THE LAST WORDS") == 1 and opened.count("Check ur shared folder.") == 1
 
 
@@ -344,4 +344,4 @@ def test_an_edited_ask_says_revised_and_shows_the_change_at_rest(tmp_path):
     assert after != before and sent[-1][2] == "telegram"
     assert after.startswith("Answer Sam Lee, revised — ")
     assert "With your change: only the shared folder" in after
-    assert "I would read" in after and "↩ Sam Lee in iMessage group: Check ur shared with me folder" in after
+    assert "I would do what they ask" in after and "↩ Sam Lee in iMessage group: Check ur shared with me folder" in after

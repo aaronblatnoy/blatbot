@@ -388,7 +388,11 @@ def _by_the_rules(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[s
         from . import goalwork
         return goalwork.decide(req, name, args, lambda: _ordinary(req, name, args, allowed, **kwargs),
                                manager=manager, owner_handle=owner_handle, protected=protected)
-    return approved_call(req, name, args, manager, _ordinary(req, name, args, allowed, **kwargs))
+    decision = approved_call(req, name, args, manager, _ordinary(req, name, args, allowed, **kwargs))
+    from . import ownchat
+    if decision[0] == "defer" and ownchat.is_reaction(name) and not ownchat.asked_for_reaction(req):
+        return "deny", ownchat.NO_REACTION, "reaction"      # never something for him to approve (gate/ownchat.py)
+    return decision
 
 
 def email_send(req: Any, name: str, args: Dict[str, Any], manager: Any, owner_handle: Any, protected: Any) -> bool:
@@ -525,6 +529,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
         from . import savedtexts
         return "deny", savedtexts.SHARE_REFUSAL, "commander_only"
+    from . import ownchat
+    if ownchat.is_reaction(name) and proactive(req) and not ownchat.asked_for_reaction(req):
+        return "deny", ownchat.NO_REACTION, "reaction"      # work he did not ask for proposes no reaction
     if "prepare" in (req.status or {}):
         from . import prepare, workactions
         fresh = manager.store.get_request(req.id) if manager is not None else None
@@ -599,8 +606,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                                     "when it ends. Make the held write (with state_why first), or deliver_result when "
                                     "nothing goes out, then end with nothing_to_send."), "prepare"
                 # The send IS the work the item asks for (the owner, 2026-12-18, of files asked for on his own chat
-                # that were refused twice and never offered): held below like every other write, the card's button
-                # named by the write table ("Send on iMessage"), carried out only on his tap.
+                # that were refused twice and never offered): kept below like every other write of a prepared run. It
+                # reaches only him, so no card asks him about it: it is carried out when the run ends
+                # (2026-12-24, manager.ask_confirmation, gate/ownchat.py). An email waits for his press as before.
             elif dest.get("owner") and dest.get("mode") != "email" and not args.get("images"):
                 if req.status["prepare"].get("preview"):
                     return "deny", "Preview sends nothing. End with nothing_to_send.", "prepare"
@@ -696,6 +704,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             # "it shouldn't give up for a hard write. it should request the hard write. always.").
             return "defer", OUTSIDE_WRITE_REASON, "destructive"
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
+    if ownchat.only_him(manager, req, name, args, owner_handle=owner_handle, protected=protected):
+        # A message, a file or a reaction for him alone, in a chat of his: it just goes (gate/ownchat.py).
+        return "allow", "", ""
     if name in hosttools.OWN_CHANGES_ALWAYS_HELD:
         # Always held for his yes on a card, in every chat and for every kind of run (askcard lays it out).
         return "defer", f"Ask {_OWNER_FIRST} first: this lets a role read a text he asked to keep word for word.", "destructive"
@@ -804,6 +815,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             return "allow", "", ""
         if dest.get("owner"):
             return "allow", "", ""
+        if owner_own(req, manager, from_owner):
+            from . import runguard, sentmedia
+            together = sentmedia.send_together(req, args, runguard.sent(getattr(req, "id", 0) or 0))
+            if together:
+                return "deny", together, "together"     # several files for one place are one send, one card, one yes
         if dest.get("requester") and not (_hold_sends_to_others() and not req.schedule_id):
             # Answering the person who asked, or telling the owner himself, needs no sign-off.
             return "allow", "", ""

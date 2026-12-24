@@ -1128,6 +1128,42 @@ def _quote_marks(text: str) -> bool:
         re.search(r"<\s*/?\s*blockquote\b", s, re.I))
 
 
+_NO_NAME_RE = re.compile(rf"^(?:{FILE}:|{CLIP})\s*(?:\.\w{{1,5}})?\s*(?:\([^)]*\))?$")
+_WOULD_LEAD_RE = re.compile(r"^(?!It would use:)\w+ would\b", re.I)      # "It would use:" is the access, said as that
+
+
+def _access_words() -> List[str]:
+    """Every phrase that names what a run may use (scopes.LABELS and their short forms), longest first."""
+    from . import schedprop
+    from .scopes import LABELS
+    said = {" ".join(str(x).split()).casefold().strip(" .") for s in LABELS for x in (LABELS[s], schedprop.short_label(s))}
+    return sorted((x for x in said if x), key=len, reverse=True)
+
+
+def permission_blocks(lines: Sequence[str]) -> List[Tuple[int, int]]:
+    """Where the card says, as the work it would do, only what the run may read or use: [(first line, one past the
+    last)]. The work is what a call does ("send three files to the team"), never the access it runs with."""
+    stripped = [str(ln).strip() for ln in lines]
+    out: List[Tuple[int, int]] = []
+    words: List[str] = []
+    for at, head in enumerate(stripped):
+        if not _WOULD_LEAD_RE.match(head):
+            continue
+        end = at + 1
+        while end < len(stripped) and (stripped[end].startswith("•") or not stripped[end] and end + 1 < len(stripped)
+                                       and stripped[end + 1].startswith("•")):
+            end += 1
+        rest = " ".join([_WOULD_LEAD_RE.sub("", head)] + [x.lstrip("• ") for x in stripped[at + 1:end]]).casefold()
+        words = words or _access_words()
+        found = False
+        for phrase in words:
+            if phrase in rest:
+                found, rest = True, rest.replace(phrase, " ")
+        if found and not re.sub(r"\band\b|[\W_]+", "", rest):
+            out.append((at, end))
+    return out
+
+
 def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False,
              record: Optional[Dict[str, Any]] = None, held: Optional[Sequence[Dict[str, Any]]] = None,
              unconfirmed: bool = False, reply: Optional[Dict[str, Any]] = None,
@@ -1172,6 +1208,19 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     for f in files or []:
         if text_file(f):
             out.append(f"a text file attached ({os.path.basename(str(f))})")
+    nameless = next((ln.strip() for ln in lines if _NO_NAME_RE.match(ln.strip())), None)
+    if nameless is not None:
+        out.append(task_rule("unnamed file", line=nameless))
+    for at, _stop in permission_blocks(lines)[:1]:
+        out.append(task_rule("permissions", line=" ".join(" ".join(lines[at:_stop]).split())[:60]))
+    if task is not None and str(kind or "") == HELD:
+        if task.get("to_himself"):
+            out.append(task_rule("to himself"))
+        if task.get("unasked_reaction"):
+            out.append(task_rule("reaction"))
+        shown = sum(1 for ln in lines if ln.strip().startswith(f"{FILE}: "))
+        if len(task.get("files") or []) > shown:
+            out.append(task_rule("missing file", n=shown, of=len(task["files"])))
     if cardids.find(vis):
         out.append("an identifier")
     if _size(raw) > _tg().CARD_FIT:
@@ -1543,6 +1592,11 @@ def _email_buttons(labels: List[str], vis: str, found: Optional[Dict[str, Any]] 
 
 # What the check says of a suggested task's card (tests/test_suggested_task_format.py breaks each).
 TASK_RULES: Dict[str, str] = {
+    "unnamed file": "a file with no name ({line!r})",
+    "missing file": "{n} of the {of} files its call carries are named on the card",
+    "permissions": "a list of what the run may use shown as its work ({line!r})",
+    "to himself": "it asks him whether to send something to himself",
+    "reaction": "a reaction nobody asked for, put to him to approve",
     "header": "the header is not 'Suggested task: ' and the action",
     "header rule": "the header breaks the header rule ({why})",
     "approval header": "the header is not 'Approval needed: ' and the action",
@@ -1923,6 +1977,10 @@ def _plain_parts(text: str) -> str:
     for c in (t.QUOTE_START, t.QUOTE_END, t.BLOCK[0], t.BLOCK[1]):
         s = s.replace(c, "")
     s = re.sub(r"<\s*/?\s*blockquote[^>]*>", "", s, flags=re.I)
+    rows = s.split("\n")
+    for at, stop in reversed(permission_blocks([t.visible(ln) for ln in rows])):
+        del rows[at:stop + 1]
+    s = "\n".join(rows)
     return "\n".join(ln for ln in s.split("\n") if not t.visible(ln).lstrip().startswith(CLIP))
 
 
@@ -2079,6 +2137,11 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     problems = [p for p in problems if p != TOO_LONG]       # it goes on over several messages (continued)
     if not problems:
         return text, buttons, kept_files
+    never = [p for p in problems if p in (TASK_RULES["to himself"], TASK_RULES["reaction"])]
+    if never:
+        # No layout makes this a card he should see: it is not sent at all (gate/ownchat.py).
+        logger.warning("[cards] #%s card refused: %s", rid, "; ".join(never))
+        raise CardRefused(rid, never)
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
     again = _rebuild(manager, req, kind, where) if req is not None else None
     if again is None and not is_email_kind(kind) and reply is None:
@@ -2155,6 +2218,13 @@ REFUSED = "reply_refused"        # request status: the rules the last refused re
 GENERIC_SENDERS = ("an update", "someone", "the sender", "sender", "unknown", "a person", "the organizer", "nobody",
                    "message", "email", "contact form")
 COULD_NOT_PREPARE = "Tried to prepare this first"     # readycard.COULD_NOT_PREPARE's opening
+
+
+class CardRefused(ValueError):
+    """A card that is never shown, whatever its layout: what it asks is not his to be asked."""
+    def __init__(self, rid: int, problems: Sequence[str]) -> None:
+        super().__init__(f"card refused for request {rid}: {'; '.join(problems)}")
+        self.rid, self.problems = rid, list(problems)
 
 
 class ReplyRefused(ValueError):

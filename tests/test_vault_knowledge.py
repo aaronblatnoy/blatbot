@@ -432,8 +432,9 @@ def test_approval_text_names_the_knowledge_scope(tmp_path, monkeypatch):
         scopes=["vault:areas/garden-shed"], prompt="look it up", state="pending", task_id=task["id"],
         inbound_id=None,
     )
-    text = m.format_request(req)
-    assert schedprop.label("vault:areas/garden-shed") in text
+    from inkbox_claude.gate import askcard
+    assert schedprop.label("vault:areas/garden-shed") in askcard.access_used(req)      # on the opened card
+    assert schedprop.label("vault:areas/garden-shed") not in m.format_request(req)     # never said as the work itself
 
 
 # --------------------------------------------------------------------------- attachment

@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 QUESTION = "Changes?"
 QUESTION_META = "card_edit_question"     # outbox meta of the question: the request whose card it hangs off
 CARD_KEY = "card_edit_card"              # request status: the card he tapped Edit on ("tg:<chat>:<message>")
+ASKED_KEY = "card_edit_asked"             # request status: when the question was asked (once a request)
 KEY = "edit_answer"                      # request status: his answer, until its outcome is told
 NO_REPLY = "no_reply_at_his_word"        # prepare status: the run wrote no reply because his words said not to
 
@@ -64,15 +65,32 @@ def card_ref(chat_id: Any, message_id: Any) -> str:
     return f"tg:{chat_id}:{message_id}"
 
 
+def asked_before(req: Any) -> bool:
+    """The question was already asked about this request's card: a second tap needs no second question."""
+    return bool((getattr(req, "status", None) or {}).get(ASKED_KEY))
+
+
+def words_on_the_way(manager: Any, t: Dict[str, Any]) -> bool:
+    """A message of his in this chat is being read right now: he said what to change before he tapped."""
+    session = (getattr(manager, "sessions", None) or {}).get(f"tg:{t.get('chat_id')}")
+    return getattr(session, "_fold_meta", None) is not None
+
+
 async def ask(manager: Any, req: Any, t: Dict[str, Any]) -> bool:
     """Edit was tapped on this card: the card is left exactly as it is, the card is kept on the request, and the
-    question goes out as a reply on it. True when the question went. Never raises."""
+    question goes out as a reply on it: once for a request, and not when his words are already here. True when the
+    question went. Never raises."""
     rid = int(req.id)
+    first = not asked_before(req) and not words_on_the_way(manager, t)
     try:
         manager.store.put_status(rid, CARD_KEY, card_ref(t["chat_id"], t["message_id"]))
     except Exception:  # noqa: BLE001 - the tap's mark is what ties his words to the card
         logger.debug("[edit] #%s the card he tapped was not kept", rid, exc_info=True)
+    if not first:
+        logger.info("[edit] #%s Edit tapped: his words are already here or were asked for once; not asked again", rid)
+        return False
     try:
+        manager.store.put_status(rid, ASKED_KEY, time.time())
         # Through the one routing function to his chats (ownerroute.pick): the card's own chat, as a reply on it.
         await manager.send_to_approver(QUESTION, kind="reply", channel="telegram", exact=True, about=req,
                                        extra_meta={"telegram_reply_to": str(t.get("message_id") or ""),

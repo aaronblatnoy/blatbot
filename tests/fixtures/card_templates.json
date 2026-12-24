@@ -191,10 +191,11 @@
   ]
  },
  "someone else's request": {
-  "telegram": "Answer Sam Rivera — Add the hike photos\n\nI would drive.\n\n↩ Sam Rivera: can you add the hike photos to the shared folder? · Fri 12/12 5:40 PM",
+  "telegram": "Answer Sam Rivera — Add the hike photos\n\nI would do what they ask and answer them.\n\n↩ Sam Rivera: can you add the hike photos to the shared folder? · Fri 12/12 5:40 PM",
   "buttons": [
    "Run",
-   "Skip"
+   "Skip",
+   "More"
   ]
  },
  "start": {
@@ -204,14 +205,14 @@
   ]
  },
  "request from someone in a group": {
-  "telegram": "Answer Sam Rivera — Share the trail map\n\nI would read public web pages.\n\n↩ Sam Rivera in Weekend Hikers: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+  "telegram": "Answer Sam Rivera — Share the trail map\n\nI would do what they ask and answer them.\n\n↩ Sam Rivera in Weekend Hikers: can you share the trail map with the group? · Fri 12/12 5:40 PM",
   "buttons": [
    "Answer",
    "Skip"
   ]
  },
  "request from someone in a group, a fragment": {
-  "telegram": "Answer Sam Rivera in Weekend Hikers\n\nI would read public web pages.\n\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+  "telegram": "Answer Sam Rivera in Weekend Hikers\n\nI would do what they ask and answer them.\n\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
   "buttons": [
    "Answer",
    "Skip"

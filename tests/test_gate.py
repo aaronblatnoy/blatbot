@@ -1166,7 +1166,7 @@ def test_message_during_a_running_request_does_not_start_a_second_one(tmp_path):
     outbound = [t for _, t, *_ in sent]
     # The message went into the running request as a steer; nothing says "when this finishes".
     # It is not a short burst follow-up, so the sender is told it was taken.
-    assert "Got it, adding that." in outbound
+    assert "Got it, adding that." not in outbound        # he already heard "On it." about this work
     assert not any(t.startswith(("Noted", "Stopped")) for t in outbound)
     assert len(m.executor.steers) == 1 and m.executor.steers[0][0] == 1
     assert "it's in the Fall 2026 responses sheet" in m.executor.steers[0][1]
@@ -2640,8 +2640,8 @@ def test_approval_text_plain_single_and_numbered_multiple(tmp_path):
     req = _pretty_request(m)
     text = m.format_request(req)
     # Since 2026-12-04: who, their words, what would happen; since 2026-12-07 the "#N" line too.
-    assert text == ("Sarah Kim\n\nI would " + gm.schedprop.short_labels(["marlow_calendar"])
-                    + ".\n\n" + ownertext.DETAIL + "\u201chey can we push the meeting to 4\u201d")
+    assert text == ("Sarah Kim\n\nI would do what they ask and answer them."
+                    + "\n\n" + ownertext.DETAIL + "\u201chey can we push the meeting to 4\u201d")
     assert not any(token in text for token in ("---", "Tools:", "[", "marlow_calendar", req.sender, "Where"))
     _pretty_request(m)
     assert m.format_request(req) == text

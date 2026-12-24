@@ -5468,6 +5468,32 @@ class InkboxGateway:
             raise RuntimeError("telegram: no picture of the album went out")
         return {"id": next(w for w in went if w), "ids": went, "failed": {str(k): v for k, v in failed.items()}}
 
+    async def _send_together(self, tg_chat: str, caption: str, meta: Dict[str, Any], *, begun: str = ""
+                             ) -> Optional[Dict[str, Any]]:
+        """Several photos and clips of one message as one album, its words on the first (gate/sentmedia.py). More than
+        one album holds goes as the next album, with nothing asked in between. A part that cannot go once something has
+        gone (`begun`: the id of the words sent before it) is reported, never retried as a whole: nobody gets the same
+        clip twice."""
+        items = [{"path": str(p), "kind": kind, "caption": ""} for key, kind in (
+            ("generated_images", "photo"), ("generated_videos", "clip")) for p in meta.get(key) or []]
+        items[0]["caption"] = caption
+        first: Dict[str, Any] = {"id": begun} if begun else {}
+        failed: Dict[str, Any] = {}
+        for at in range(0, len(items), telegram.ALBUM_MAX):
+            part = items[at:at + telegram.ALBUM_MAX]
+            try:
+                got = await self._send_album(tg_chat, part) or {}
+            except Exception as exc:  # noqa: BLE001
+                if not first:
+                    raise           # nothing went: the send failed and is tried again as any other
+                failed.update({str(at + n): str(exc) for n in range(len(part))})
+                continue
+            first = first or got
+            failed.update({str(at + int(k)): v for k, v in (got.get("failed") or {}).items()})
+        if failed:
+            logger.warning("[bridge] %d of %d files of one message did not go", len(failed), len(items))
+        return {**first, "failed": failed} if first else None
+
     async def send_to_contact(
         self, chat_id: str, content: str, mode: str, meta: Dict[str, Any]
     ) -> None:
@@ -5531,6 +5557,15 @@ class InkboxGateway:
             if meta.get("proof_album"):
                 # Several pictures of one deliverable, as one album (gate/localproof.py send_many).
                 return await self._send_album(tg_chat, list(meta["proof_album"]))
+            together = bool(meta.get("as_album") and not meta.get("telegram_buttons"))
+            if together and len(content) <= telegram.CAPTION_MAX:
+                # Several photos and clips of one message: one album, its words on the first, then any other file.
+                got = await self._send_together(tg_chat, content, meta)
+                for path in meta.get("generated_files") or []:
+                    await telegram.send_document(tg_chat, str(path))
+                if self._tg_turn.get(tg_chat):
+                    self._tg_answered[tg_chat] = (time.time(), *self._tg_turn[tg_chat][:2])
+                return got
             photos = list(meta.get("generated_images") or [])
             # Buttons that belong on the photo or clip itself (Approve / Disapprove on a proof,
             # gate/proofreview.py); any other buttons go on a text message as before.
@@ -5559,9 +5594,11 @@ class InkboxGateway:
                 buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")),
                 html=bool(meta.get("_reply_shaped")), markdown=not meta.get("_prepared_exact"),
                 reply_to=str(meta.get("telegram_reply_to") or "") or None)
-            for img in meta.get("generated_images") or []:
+            if together:            # its words were too long for a caption: they went first
+                await self._send_together(tg_chat, "", meta, begun=f"tg:{tg_chat}:{message_id}")
+            for img in [] if together else meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
-            for video in meta.get("generated_videos") or []:
+            for video in [] if together else meta.get("generated_videos") or []:
                 await telegram.send_video(tg_chat, str(video))
             for path in meta.get("generated_files") or []:
                 await telegram.send_document(tg_chat, str(path))
