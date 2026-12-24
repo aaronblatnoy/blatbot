@@ -438,17 +438,17 @@ def test_a_suggestion_that_rests_on_nothing_has_no_original_and_says_what_set_it
     assert [b["text"] for row in buttons for b in row][:2] == ["Take on", "Skip"]
 
 
-def test_a_too_long_original_shows_its_opening_and_its_link_never_a_cut_sentence():
+def test_a_long_original_is_whole_and_gives_its_link():
     paragraphs = [f"Paragraph {i}. The vendor list for region {i} has forty rows and three owners." for i in range(120)]
     data = _data("code change")
     data["original"] = dict(data["original"], body="\n\n".join(paragraphs), link="https://example.org/pr/7")
     text, markup, _ = cardspec.task_card(data)
     shown = visible(text)
-    assert len(telegram.visible(text)) <= telegram.CARD_FIT
-    assert "Open the pull request" in shown and "…" in shown
-    words = shown.split("Description:\n", 1)[1].split("\n…", 1)[0].split("\n\n")
-    assert words and all(w in paragraphs for w in words) and len(words) < len(paragraphs)
-    assert cardspec.validate("ready", text, markup, [], task=data) == []
+    # Every paragraph, none cut; it goes on over several messages (cardspec.continued), each one Telegram takes.
+    assert "Open the pull request" in shown and "…" not in shown and all(p in shown for p in paragraphs)
+    assert cardspec.validate("ready", text, markup, [], task=data) == [cardspec.TOO_LONG]
+    parts = cardspec.continued(text)
+    assert len(parts) > 1 and all(len(telegram.visible(p)) <= telegram.CARD_FIT for p in parts)
 
 
 def test_several_offers_on_one_card_are_refused():

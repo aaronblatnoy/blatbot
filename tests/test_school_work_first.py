@@ -573,19 +573,19 @@ def test_an_email_reply_card_shows_its_words_and_attaches_its_file(held_reply, r
     assert RC.BODY in shown and rows == [['Send', 'Draft'], ['Edit', 'Skip']]
 
 
-def test_a_long_email_reply_goes_on_under_the_card_and_never_as_a_text_file(held_reply, reply_files):
+def test_a_long_email_reply_is_whole_on_its_card_and_never_a_text_file(held_reply, reply_files):
     m = held_reply
     long_body = 'Hi Dana,\n\n' + '\n\n'.join(' '.join(['The tracker keeps each vendor as one row with a status column.'] * 6)
                                              for _ in range(12)) + '\n\nBest,\nSam'
     req, _ = RC.ready_request(m, args={**RC.HELD, 'body': long_body})
     files = m.send_to_approver.call_args.kwargs['files']
     assert files == [reply_files]
-    # The card shows the reply up to a paragraph end; the rest goes word for word in the messages right under it.
+    # The reply is whole, word for word; the card goes on over several messages (cardspec.continued).
     text, markup, _full, follow = askcard.render_card('', req.id, 'telegram', req=m.store.get_request(req.id),
                                                       manager=m)
     shown = telegram.visible(text)
-    body = shown.split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1].split('\n…', 1)[0]
-    assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
+    body = shown.split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1]
+    assert not follow and '…' not in body and ' '.join(body.split()).startswith(' '.join(long_body.split()))
     assert [b['text'] for row in markup for b in row] == ['Send', 'Draft', 'Edit', 'Skip']
 
 

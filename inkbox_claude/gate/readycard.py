@@ -565,11 +565,11 @@ def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: s
         names = list(dict.fromkeys([named(f) for f in sub] + [f for f in files if f not in
                                                                {os.path.basename(x) for x in sub}]))
         return {"heading": would["submit"],
-                "lines": [("Course", ownertext.one_line(str(item.get("course_name") or item.get("detail") or ""), 80)),
-                          ("Assignment", ownertext.one_line(str(item.get("title") or item.get("name") or ""), 90)),
+                "lines": [("Course", ownertext.one_line(str(item.get("course_name") or item.get("detail") or ""))),
+                          ("Assignment", ownertext.one_line(str(item.get("title") or item.get("name") or ""))),
                           ("Due", askcard.when_text(schoolwork.due_at(item) or "")),
                           ("On", system_label(str(_status(req).get("feed_source") or "")) or "the course site")],
-                "items": [f"File: {n}" for n in names] or [f"Answers: {ownertext.one_line(content, 300)}"]
+                "items": [f"File: {n}" for n in names] or [f"Answers: {ownertext.one_line(content)}"]
                 if (names or content) else []}
     if kind == "email":
         msg = draft_email(req, c, d, askcard.email_body(d.get("content"))) or emailcard.from_call(args)
@@ -595,7 +595,7 @@ def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: s
                           ("Guests", askcard._names(args.get("attendees")))], "body": content}
     if option == "save" or files:
         return {"heading": would["save"], "lines": [("To", who)],
-                "items": [f"File: {n}" for n in files] + ([f"Text: {ownertext.one_line(content, 300)}"]
+                "items": [f"File: {n}" for n in files] + ([f"Text: {ownertext.one_line(content)}"]
                                                           if content and not files else [])}
     from . import cardspec
     long_key = next((k for k in _WORDS_ARGS if isinstance(args.get(k), str) and args[k].strip()), "")
@@ -605,7 +605,7 @@ def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: s
         content = askcard._unmark(str(args.get(long_key) or "")).strip()
     items = cardspec.write_lines(said)
     if content:
-        items.append(f"Text: {ownertext.one_line(content, 300)}")
+        items.append(f"Text: {ownertext.one_line(content)}")
     found = [f"Found: {fix_found(ready_fields(req, c))}"] if is_fix(req) else []
     return {"heading": would["change"], "lines": [("Record", who)] if who and d else [],
             "items": found + (items or [f"What: {ownertext.one_line(str((d or {}).get('kind') or 'the change'))}"])}
@@ -906,21 +906,17 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
             data.update(kind="email settled", settled="saved", writes=[])
             shown, _ = cardspec.email_card(data, where, req=req)
             return shown + "\n\n" + DRAFTED_LINE, None, "", []
-        data["follow"] = []
         shown, markup = cardspec.email_card(data, where, req=req)
-        follow = [x for rest in data["follow"] for x in pieces(rest)] if where == "telegram" else []
-        return shown, (markup if where == "telegram" else None), "", follow
+        return shown, (markup if where == "telegram" else None), "", []
     # Any other work done first is a suggested task: text, buttons and More from the one builder (gate/cardspec.py).
     from . import cardids, cardspec
     data = task_data(req, c, manager, where=where)
-    data["follow"] = []
     shown, markup, full = cardspec.task_card(data, where, req=req)
     shown = cardids.guard(shown, req, where="ready card")
     if getattr(req, "state", "") == "drafted":
         from .referent import DRAFTED_LINE
         return shown + "\n\n" + DRAFTED_LINE, None, "", []
-    follow = [x for rest in data["follow"] for x in pieces(rest)] if where == "telegram" else []
-    return shown, (markup if where == "telegram" else None), (full if where == "telegram" else ""), follow
+    return shown, (markup if where == "telegram" else None), (full if where == "telegram" else ""), []
 
 
 # -- a card about an email: its data, for the one builder (gate/cardspec.py) --------------------------------------
@@ -1250,10 +1246,9 @@ def _surface_word(mode: str) -> str:
     return outcomes.SURFACE_WORDS.get(str(mode or ""), str(mode or "") or "a message")
 
 
-def _gist(text: str, limit: int = 140) -> str:
-    from . import askcard
-    one = ownertext.one_line(str(text or ""))
-    return askcard.first_sentence(one)[:limit].rstrip() if one else ""
+def _gist(text: str) -> str:
+    """What a message says, whole, on one line (what he approves is never shown in part)."""
+    return ownertext.one_line(str(text or ""))
 
 
 def done_lines(entry: Dict[str, Any]) -> List[str]:
@@ -1269,7 +1264,7 @@ def will_lines(req: Any, write: Dict[str, Any], manager: Any = None) -> List[str
     tool, args = str(write.get("tool") or ""), dict(write.get("args") or {})
     if tool == outcomes.SEND_TOOL:
         dest = send_dest(req, args, manager)
-        who = ownertext.one_line(str(dest.get("who") or args.get("to") or "them"), 60)
+        who = ownertext.one_line(str(dest.get("who") or args.get("to") or "them"))
         if dest.get("owner"):
             who = "you"
         where = _surface_word(dest.get("mode") or args.get("surface") or "")
@@ -1289,21 +1284,21 @@ def will_lines(req: Any, write: Dict[str, Any], manager: Any = None) -> List[str
         # A change to this item's own email (Trash, archive, a label, read): which email, in words.
         return [writekinds.mailbox_sentence(change, item_email_words(req))]
     try:
-        d = heldcall.describe(tool, args, getattr(manager, "store", None), req)
+        d = heldcall.describe(tool, args, getattr(manager, "store", None), req, whole=True)
     except Exception:  # noqa: BLE001 - its button already names it
         d = {"lines": [str(write.get("label") or "")]}
     said = [str(x) for x in d.get("lines") or [] if str(x).strip()]
     changes = [cardspec.change_line(c.get("what"), c.get("from"), c.get("to"))
                for c in ((write.get(READY) or {}).get("changes") or []) if isinstance(c, dict) and _sets(args, c.get("to"))]
     changes = [x for x in changes if x]
-    return (said[:1] + changes) if changes else said[:4]
+    return (said[:1] + changes) if changes else said
 
 
 def item_email_words(req: Any) -> str:
     """The item's own email in words: "the email from Dana Lee about Budget" (whose, and its subject)."""
     item = prepared(req).get("item") or {}
-    subject = ownertext.one_line(str(item.get("title") or item.get("subject") or ""), 80)
-    who = "" if own_email(req) else ownertext.one_line(_who(req), 60)
+    subject = ownertext.one_line(str(item.get("title") or item.get("subject") or ""))
+    who = "" if own_email(req) else ownertext.one_line(_who(req))
     return "the email" + (f" from {who}" if who else "") + (f" about {subject}" if subject else "")
 
 
@@ -1427,43 +1422,21 @@ def result_words(result: Dict[str, Any]) -> str:
     return _RESULT_TAG_RE.sub("", body).strip()
 
 
-def pieces(text: str, room: int = 0) -> List[str]:
-    """Words too long for one message as the messages that carry them, each cut at a paragraph end."""
-    from . import askcard, emailcard
-    room = room or askcard.CARD_ROOM
-    out: List[str] = []
-    rest = str(text or "").strip()
-    while rest:
-        part = emailcard._cut_at_paragraph(rest, room)
-        if not part.strip():
-            part = rest[:room]
-        out.append(part.strip())
-        rest = rest[len(part):].strip()
-    return out
-
-
-def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] = None) -> str:
+def result_text(req: Any, result: Dict[str, Any]) -> str:
     """A result for him alone (a write-up, a lookup, a study plan): its header, source and what was done, then the
     result and the files that go with it. No button: there is nothing to approve.
 
-    The result's words go on the card whole when the card then fits one message. A result too long for that (a
-    two-part write-up ran to 6,500 characters and the channel refused the card whole) is shown up to the end of
-    the last paragraph that fits, and the rest goes in the messages right under it, cut at paragraph ends: `whole`
-    gets those messages. Never a text file. A result about an email is a card about an email (gate/cardspec.py)
+    The result's words are whole. A card too long for one message (a two-part write-up ran to 6,500 characters) goes on
+    over several (cardspec.continued, manager.send_to_approver). Never a text file. A result about an email is a card about an email (gate/cardspec.py)
     with the result's words under it."""
-    from .. import telegram
-    from . import askcard, cardids, cardrules, cardtemplates, emailcard, originals
+    from . import askcard, cardids, cardrules, cardtemplates, originals
     f = fields(req, {READY: result}, task=False)
     body = cardids.guard(result_words(result), req, where="result card")
     if own_email(req):
         # A result for his own email: no reply to himself; what was done and the result, through the one builder.
         from . import cardspec
-        data = {**own_result_data(req, result), "result": body, "follow": []}
-        text_, _ = cardspec.email_card(data, "telegram", req=req)
-        if whole is not None:
-            for rest in data["follow"]:
-                whole.extend(pieces(rest))
-        return text_
+        data = {**own_result_data(req, result), "result": body}
+        return cardspec.email_card(data, "telegram", req=req)[0]
     if email_item(req):
         # A result about an email carries its response too, through the one builder of email cards.
         from . import cardspec, replydraft
@@ -1473,12 +1446,8 @@ def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] 
                 "source": f["source"], "original": orig, "missing": missing,
                 "link": email_link_of(prepared(req).get("item") or {}),
                 "response": replydraft.as_message(resp, frm=_account(req)), "steps": f["plan"], "notes": [],
-                "writes": [], "result": body, "follow": []}
-        text_, _ = cardspec.email_card(data, "telegram", req=req)
-        if whole is not None:
-            for rest in data["follow"]:
-                whole.extend(pieces(rest))
-        return text_
+                "writes": [], "result": body}
+        return cardspec.email_card(data, "telegram", req=req)[0]
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
     head = askcard._b(askcard.no_ids(f["header"]))
@@ -1488,18 +1457,7 @@ def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] 
     def laid(words: str) -> str:
         return "\n\n".join(x for x in (head, askcard._i(trig) if trig else "", quote, words, steps, clips) if x)
 
-    def size(text: str) -> int:
-        return telegram._u16(telegram.visible(text))
-
-    text = laid(body)
-    if size(text) <= askcard.CARD_ROOM:
-        return cardids.guard(text, req, where="result card")
-    room = askcard.CARD_ROOM - size(laid("")) - 8
-    shown = emailcard._cut_at_paragraph(body, max(200, room))
-    rest = body[len(shown):].strip() if body.startswith(shown) else ""
-    if whole is not None and rest:
-        whole.extend(pieces(rest))
-    return cardids.guard(laid(shown), req, where="result card")
+    return cardids.guard(laid(body), req, where="result card")
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
@@ -1529,14 +1487,10 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
         await fallback_offer(manager, shown, "its file was missing, empty or unreadable")
         return True
     try:
-        whole: List[str] = []
-        card_text = result_text(shown, result, whole=whole)
+        card_text = result_text(shown, result)
         sent_files = [f for f in result_files(shown) if _readable(f)]
         meta = {"origin": dict((p.get(MARK) or {}).get("origin") or {}), "ready_result": int(req.id)}
         await send_files(manager, card_text, sent_files, kind="proactive", exact=True, extra_meta=meta)
-        for piece in whole:
-            # The rest of a long result, in the messages right under its card (never a text file).
-            await manager.send_to_approver(piece, kind="proactive", exact=True, extra_meta=meta)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its result could not be sent (%s)", req.id, type(exc).__name__)
         return False

@@ -631,13 +631,32 @@ def progress_status_line(started_at: float, latest_step: Optional[str], summary:
 
 
 def latest_step_from_tool_calls(tool_calls: Optional[List[str]]) -> Optional[str]:
-    """A plain phrase for the last tool call a running request made, if the run has
-    recorded any yet (today, nothing streams tool calls into a running request's row,
-    so this is normally None; the caller falls back to 'still working on <summary>')."""
-    if not tool_calls:
-        return None
-    short = str(tool_calls[-1]).split("__")[-1].replace("_", " ").strip()
-    return f"now working on {short}" if short else None
+    """What a running request is doing, in plain words, from its last tool calls (STEPS); None when none of them is one
+    that can be said plainly, and the caller then says only that it is still on it. Never a tool's name (the owner got
+    "now working on memory episodes", 2026-12-23)."""
+    for call in reversed([str(c) for c in tool_calls or []][-4:]):
+        for pattern, said in _STEPS:
+            if pattern.search(call):
+                return said
+    return None
+
+
+# What a tool call is, said as what is being done; the first that matches. A call that matches none is not said.
+_STEPS = tuple((re.compile(p, re.I), said) for p, said in (
+    (r"(?:draft|send|reply)_?\w*(?:gmail|mail|message)|(?:gmail|mail)_?\w*(?:draft|send|reply)", "writing an email"),
+    (r"gmail|_mail_|mail_messages|inbox", "reading your email"),
+    (r"calendar|get_events|manage_event|freebusy", "looking at your calendar"),
+    (r"change_code|start_agent", "having the code changed"),
+    (r"code_(?:read|search|log)|__github|pull_request|repo", "reading the code"),
+    (r"memory|episode|remember|knowledge", "looking through what we have said before"),
+    (r"sheet|spreadsheet", "working in a spreadsheet"),
+    (r"(?:^|_)(?:doc|docs|document)(?:_|$)|slides|deck", "working on a document"),
+    (r"drive|dropbox|stored_file|(?:^|_)files?(?:_|$)", "looking through your files"),
+    (r"telegram|imessage|whatsapp|(?:^|_)sms(?:_|$)", "reading your messages"),
+    (r"websearch|webfetch|web_|browser|playwright", "looking on the web"),
+    (r"granola|meeting|transcript", "reading your meeting notes"),
+    (r"legal|policy_manual|uscis", "reading the law"),
+))
 
 
 

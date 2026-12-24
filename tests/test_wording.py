@@ -227,8 +227,9 @@ def test_progress_status_line_falls_back_to_summary():
 
 
 def test_latest_step_from_tool_calls():
+    # What is being done, in plain words: never the tool's name (2026-12-23).
     assert wording.latest_step_from_tool_calls(["mcp__lakeside-drive__read_sheet_values"]) == \
-        "now working on read sheet values"
+        "working in a spreadsheet"
     assert wording.latest_step_from_tool_calls([]) is None
     assert wording.latest_step_from_tool_calls(None) is None
 

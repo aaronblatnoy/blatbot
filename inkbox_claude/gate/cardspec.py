@@ -23,7 +23,7 @@ nothing said what the card is. So:
                                                  From and To always: To is who or where it was sent)
 
       Message:
-      <the body as written; cut at a paragraph end when it does not fit, then a link "Open the email">
+      <the body as written, whole; a long one then has a link "Open the email">
       <an earlier email on the same matter, when this card replaces the card about it: laid out the same way>
 
       (no steps on a suggested task's card: "you can honestly cut that section", the owner, 2026-12-19; they stay
@@ -56,7 +56,7 @@ nothing said what the card is. So:
   work would do is the write table's (gate/writekinds.py WOULD). Every other suggested task is laid out the same way
   by task_card below.
   No quoted block and no collapsible block anywhere on any card, no "📎" line and no text file, no identifier, and
-  every card fits one message. The other kinds of card are registered with the rules every card keeps (a header, no
+  nothing on a card is cut: one too long for one message goes on over several, its buttons on the last (continued). The other kinds of card are registered with the rules every card keeps (a header, no
   quoted block, no text file, no identifier, one message, at least one button when it asks him something).
 * `email_card` is the ONE builder of a card about an email: from structured data (who and when, the original email's
   fields, the response's fields, the steps, the notes, the writes) to the card's text and buttons. Nothing else lays
@@ -350,11 +350,6 @@ def _header_block(msg: Dict[str, Any], names: Sequence[str], where: str, guard: 
     return out
 
 
-def _cut(body: str, room: int) -> str:
-    from . import emailcard
-    return emailcard._cut_at_paragraph(body, max(200, room))
-
-
 def _body_of(msg: Dict[str, Any], *, draft: bool) -> str:
     from . import emailcard
     body, _folded = emailcard.body_text(msg.get("body"), newest_only=not draft)
@@ -379,11 +374,10 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     * notes: at most two one-line notes
     * writes: [{"label", "data"}] the card's one write as its buttons (a reply's Send and Draft, else the write's own)
     * settled: "" or "sent" / "saved" (the card after its write went out: the response's label says so)
-    * result: a result about an email, its words under the reply; follow: a list that gets the words a card could
-      not hold (the rest of a long reply or result), sent right under it
+    * result: a result about an email, its words under the reply
 
-    Every value goes through the identifier guard (cardids.guard) before it is placed; the original is cut first,
-    at a paragraph end, when the card would not fit one message.
+    Every value goes through the identifier guard (cardids.guard) before it is placed. Nothing is cut: a card too
+    long for one message goes on over several (continued).
 
     `data` may be the suggestion record itself (gate/suggestionrecord.py): the card is then laid out from the record
     alone (suggestionrecord.card_data)."""
@@ -454,68 +448,37 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     middle = [x for x in (steps_part, done_part) if x] + work_parts
     tail = ["\n".join(_italic(note_line(n), where) for n in notes)] if notes else []
 
-    def response_part(room: int) -> str:
+    # Every part whole: a card too long for one message goes on over several (continued), nothing on it is cut.
+    def response_part() -> str:
         if resp is None:
             return ""
         heads = _header_block(resp, DRAFT_HEADERS, where, guard)
         body = guard(_body_of(resp, draft=True))
-        if room and _size(body) > room:
-            # A reply too long for one card even beside a cut original: its opening here, cut at a paragraph end, and
-            # the rest in the messages right under the card (`follow`), word for word. Never a file.
-            whole = body
-            body = _cut(body, room).rstrip()
-            rest = whole[len(body):].strip() if whole.startswith(body) else ""
-            if rest and isinstance(data.get("follow"), list):
-                data["follow"].append(rest)
-            body += "\n…"
         return "\n".join([_bold(label, where)] + heads) + "\n\n" + labelled(MESSAGE, body or "(no text)", where)
 
-    def one_email(msg: Dict[str, Any], room: int, more_link: bool) -> str:
+    def one_email(msg: Dict[str, Any]) -> str:
         heads = _header_block(msg, HEADERS, where, guard)
         body = guard(_body_of(msg, draft=False))
-        more = ""
-        if room and _size(body) > room:
-            body = _cut(body, room).rstrip()
-            more = link(url, OPEN_EMAIL, where) if (url and more_link) else "…"
-        return "\n".join(heads) + "\n\n" + labelled(MESSAGE, body or "(no text)", where) + (
-            "\n\n" + more if more else "")
+        return "\n".join(heads) + "\n\n" + labelled(MESSAGE, body or "(no text)", where)
 
     original_label = ORIGINAL_MESSAGE if data.get("original_label") == ORIGINAL_MESSAGE else ORIGINAL
 
-    def original_part(room: int) -> str:
+    def original_part() -> str:
         if orig is None:
             return ""
-        share = max(1, room // (1 + len(earlier))) if room else 0
-        parts = [one_email(orig, share, True)] + [one_email(e, share, False) for e in earlier]
-        return _bold(original_label, where) + "\n" + "\n\n".join(parts)
+        whole = _bold(original_label, where) + "\n" + "\n\n".join(one_email(m) for m in [orig] + earlier)
+        return whole + ("\n\n" + _bold("Link:", where) + " " + link(url, OPEN_EMAIL, where)
+                        if url and _size(whole) > LONG_ORIGINAL else "")
 
     result = guard(str(data.get("result") or "").strip())
-    result_part = ""
-    if result:
-        words = result
-        room_result = max(600, askcard.CARD_ROOM // 3)
-        if _size(words) > room_result:
-            words = _cut(words, room_result).rstrip()
-            rest = result[len(words):].strip() if result.startswith(words) else ""
-            if isinstance(data.get("follow"), list) and rest:
-                data["follow"].append(rest)
-            words += "\n…"
-        result_part = _bold(RESULT, where) + "\n" + words
-    room = askcard.CARD_ROOM
-    fixed = sum(_size(p) + 2 for p in top + middle + tail) + (_size(result_part) + 2 if result_part else 0)
-    reply = response_part(0)
-    if _size(reply) + fixed + 600 > room:
-        reply = response_part(max(400, room - fixed - 900))
-    left = room - fixed - _size(reply) - 4
-    quote = original_part(0)
-    if _size(quote) > left:
-        heads = _size(original_part(1)) - 1
-        quote = original_part(max(200, left - heads - 40))
+    result_part = _bold(RESULT, where) + "\n" + result if result else ""
+    reply = response_part()
+    quote = original_part()
     missing = []
     if orig is not None and str(data.get("partial") or "").strip():
-        missing.append(ownertext.one_line(str(data["partial"]), 120))
+        missing.append(ownertext.one_line(str(data["partial"])))
     if orig is None:
-        missing.append("the " + original_label.lower() + (f" ({ownertext.one_line(str(data['missing']), 80)})"
+        missing.append("the " + original_label.lower() + (f" ({ownertext.one_line(str(data['missing']))})"
                                                           if data.get("missing") else ""))
     if resp is None and not own:
         missing.append("the draft reply")
@@ -552,7 +515,7 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
 #     <bold>Original <thing></bold>                  (ORIGINALS: the thing's own header lines, by what it is)
 #     <its header lines>
 #
-#     <its own words, whole when they fit; else its opening, cut at a paragraph end, and its link or "…">
+#     <its own words, whole; a long one then has its link>
 #
 #     <bold><what the work produced></bold>          (PRODUCTS: Draft message, Change, Event, Finished work, Draft <it>)
 #     <its own header lines>
@@ -774,30 +737,6 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
     return {"kind": kind, "lines": lines, "body": str(body or "").strip(), "link": str(link_ or "")}
 
 
-def _cut_whole(body: str, room: int) -> str:
-    """The body up to `room` characters, cut at a paragraph end, else a line end, else after whole sentences: never in
-    the middle of a sentence."""
-    from . import askcard
-    if _size(body) <= room:
-        return body
-    paragraphs = body.split("\n\n")
-    kept: List[str] = []
-    for p in paragraphs:
-        if _size("\n\n".join(kept + [p])) > room:
-            break
-        kept.append(p)
-    if kept:
-        return "\n\n".join(kept)
-    lines: List[str] = []
-    for line in paragraphs[0].split("\n"):
-        if _size("\n".join(lines + [line])) > room:
-            break
-        lines.append(line)
-    if lines:
-        return "\n".join(lines)
-    return askcard.whole_sentences(paragraphs[0], max(80, room))
-
-
 def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
               ) -> Tuple[str, Optional[list], str]:
     """THE card of a suggested task, from its record, as task_sections says: (its text on `where`, its buttons on
@@ -815,7 +754,6 @@ def task_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     * notes: at most two plain lines
     * writes: [{"label", "data", "own"}] every write, in order
     * edit: Edit is offered (default True); more: what the action runs (More unfolds it under the steps)
-    * follow: a list that gets the rest of a work product too long for the card, word for word, sent under it
 
     Every value goes through the identifier guard (cardids.guard) before it is placed."""
     from . import askcard, cardids, cardtemplates
@@ -852,7 +790,7 @@ def task_header(data: Dict[str, Any], req: Any = None) -> str:
     return made + replaced.group(0) if replaced and not cardrules._REPLACES_RE.search(made) else made
 
 
-def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int = 0) -> Tuple[str, str]:
+def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[str, str]:
     """(the text of one suggested task at rest, the same opened by More (the steps and what the action runs) or "")."""
     from . import askcard, cardids, cardrules, ownertext
     call = data.get("call") if isinstance(data.get("call"), dict) else {}
@@ -888,22 +826,19 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int =
     notes = [n for n in notes if n != SENDER_UNKNOWN][:NOTES_MAX] + sender
     orig = data.get("original") if isinstance(data.get("original"), dict) else None
     if data.get("rests_on") and orig is None and not any(n.startswith("Could not be shown:") for n in notes):
-        why = ownertext.one_line(str(data.get("missing") or "it could not be read"), 80)
+        why = ownertext.one_line(str(data.get("missing") or "it could not be read"))
         notes.append(COULD_NOT_SHOW.format(what=f"the original ({why})"))
 
     def lines_of(pairs: Sequence[Sequence[str]]) -> List[str]:
         return [_bold(f"{n}:", where) + " " + one(v) for n, v in pairs if str(v or "").strip()]
 
-    def original_part(limit: int) -> str:
+    def original_part() -> str:
         if orig is None:
             return ""
         spec = ORIGINALS.get(str(orig.get("kind") or "item")) or ORIGINALS["item"]
         body = guard(str(orig.get("body") or "").strip())
-        more = ""
-        if limit and _size(body) > limit:
-            body = _cut_whole(body, limit).rstrip() + "\n…"
-            url = str(orig.get("link") or "")
-            more = link(url, f"Open the {spec['thing']}", where) if url else ""
+        url = str(orig.get("link") or "")
+        more = link(url, f"Open the {spec['thing']}", where) if url and _size(body) > LONG_ORIGINAL else ""
         head_lines = lines_of(orig.get("lines") or [])
         words = labelled(spec["words"], body, where)
         return "\n".join([_bold(ORIGINAL_OPENING + spec["thing"], where)] + head_lines) + (
@@ -911,19 +846,12 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int =
 
     prod = data.get("product") if isinstance(data.get("product"), dict) else None
 
-    def product_part(limit: int) -> str:
+    def product_part() -> str:
         if prod is None:
             return ""
         heading = ownertext.one_line(str(prod.get("heading") or WOULD["change"]), 40)
         spec = PRODUCTS.get(heading) or PRODUCTS[WOULD["change"]]
         body = guard(str(prod.get("body") or "").strip())
-        if limit and _size(body) > limit:
-            whole = body
-            body = _cut_whole(body, limit).rstrip()
-            rest = whole[len(body):].strip() if whole.startswith(body) else ""
-            if rest and isinstance(data.get("follow"), list):
-                data["follow"].append(rest)
-            body += "\n…"
         items = [one(x) for x in prod.get("items") or [] if str(x or "").strip()]
         content = "\n".join(([labelled(spec["words"], body, where)] if spec["words"] and body else []) + items)
         heads = lines_of(prod.get("lines") or [])
@@ -933,16 +861,7 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int =
     files = [one(f) for f in data.get("files") or [] if str(f or "").strip()]
     tail = (["\n".join(_bold(f"{FILE}:", where) + " " + f for f in files)] if files else []) + (
         ["\n".join(_italic(note_line(n), where) for n in notes)] if notes else [])
-    room = room or askcard.CARD_ROOM
-    fixed = sum(_size(p) + 2 for p in top + [will_part] + tail if p)
-    product = product_part(0)
-    if _size(product) + fixed + 400 > room:
-        product = product_part(max(400, room - fixed - 700))
-    left = room - fixed - _size(product) - 4
-    quote = original_part(0)
-    if _size(quote) > left:
-        heads = _size(original_part(1))
-        quote = original_part(max(160, left - heads - 40))
+    quote, product = original_part(), product_part()
     text = "\n\n".join(p for p in top + [quote, product, will_part] + tail if p)
     # Behind More, where More unfolds what the action runs (an offer): its steps (kept in the record, never at rest)
     # and what the action runs. A card with no More keeps its steps in its record alone.
@@ -953,8 +872,6 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int =
         "\n".join([_bold(label, where)] + [f"{i}. {s}" for i, s in enumerate(steps, 1)]) if steps else "",
         labelled(RUNS, one(data["more"]), where) if str(data.get("more") or "").strip() else "") if p]
     full = (text + "\n\n" + "\n\n".join(more)) if more else ""
-    if full and _size(full) > askcard.CARD_ROOM:
-        full = "\n\n".join(top + more)
     return text, full
 
 
@@ -965,8 +882,7 @@ def offers_card(datas: Sequence[Dict[str, Any]], rid: int, where: str = "telegra
     steps)."""
     from . import askcard, cardtemplates
     datas = [d for d in datas if isinstance(d, dict)]
-    share = askcard.CARD_ROOM // max(1, len(datas))
-    laid = [_task_text(d, where, req=req, room=share) for d in datas]
+    laid = [_task_text(d, where, req=req) for d in datas]
     text = "\n\n".join(t for t, _f in laid if t)
     if where != "telegram":
         return text, None, ""
@@ -1024,7 +940,7 @@ def change_line(what: str, before: str, after: str) -> str:
     """What a change changes, from and to, in one line ("Your position on the club site: Co-President → Grand
     Admiral")."""
     from . import ownertext
-    what, before, after = (ownertext.one_line(str(x or ""), 80) for x in (what, before, after))
+    what, before, after = (ownertext.one_line(str(x or "")) for x in (what, before, after))
     if not after:
         return ""
     return f"{what}: {before} {ARROW} {after}" if before else f"{what}: {ARROW} {after}"
@@ -1244,8 +1160,6 @@ def _against_record(kind: str, buttons: Any, found: Dict[str, Any], record: Any,
                 _HEADER_LINE_RE.match(lines[heads]).group(1) in DRAFT_HEADERS + ("Sent",):
             heads += 1
         got = _unlabel_message(lines[heads:])
-        if got and got[-1] == "…":
-            got = got[:-1]                       # a reply too long for the card goes on under it, word for word
         if not cardids.find("\n".join(want)) and (not got or got != want[:len(got)]):
             out.append(RECORD_RULES["response not record"].format(what="its words"))
     return out
@@ -1686,7 +1600,7 @@ def _content_problems(stripped: List[str], at: int, stop: int, label: str, block
         if rows[0] != f"{label}:" and not rows[0].startswith(f"{label}: "):
             return [task_rule("no label", block=block, want=f"{label}:")]
         return []
-    bad = [ln for ln in rows if not _LABELLED_RE.match(ln) and ln != "…"]
+    bad = [ln for ln in rows if not _LABELLED_RE.match(ln)]
     return [task_rule("unlabelled line", block=block, line=bad[0][:60])] if bad else []
 
 
@@ -1965,12 +1879,6 @@ def continued(text: str, room: int = 0) -> List[str]:
     return [x for x in (plainout._balanced(p).strip("\n") for p in out) if _visible(x).strip()]
 
 
-def _one_message(kind: str, where: str) -> bool:
-    """Whether a card must fit one message: only a card about an email on Telegram, whose builder puts the rest of a
-    long part under it. Any other card goes on in further messages (continued); no other channel has the limit."""
-    return where == "telegram" and is_email_kind(kind)
-
-
 def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optional[List[str]] = None, *,
             where: str = "telegram", kind: str = "") -> Tuple[str, Any, List[str]]:
     """THE check every card passes before it is sent: (the card to send, its buttons, its files). A card that keeps
@@ -1995,8 +1903,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     task = task_data(manager, req, kind, where) if is_task_kind(kind) and kind != OFFERS else None
     problems = validate(kind, text, marks, files, done=done, record=record, held=held, unconfirmed=unsure,
                         reply=reply, task=task)
-    if not _one_message(kind, where):
-        problems = [p for p in problems if p != TOO_LONG]
+    problems = [p for p in problems if p != TOO_LONG]       # it goes on over several messages (continued)
     if not problems:
         return text, buttons, kept_files
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
@@ -2007,8 +1914,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     if again is not None:
         second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done,
                           record=record, held=held, unconfirmed=unsure, reply=reply, task=task)
-        if not _one_message(kind, where):
-            second = [p for p in second if p != TOO_LONG]
+        second = [p for p in second if p != TOO_LONG]
         if not second:
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second

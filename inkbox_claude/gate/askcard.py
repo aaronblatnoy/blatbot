@@ -2605,7 +2605,7 @@ def _product_of_draft(att: Optional[Dict[str, Any]], fact: Dict[str, Any], surfa
         lines = [("To", who)] + ([("On", surface)] if surface else [])
         return {"heading": writekinds.WOULD["message"], "lines": lines, "body": words}
     return {"heading": writekinds.WOULD["save"], "lines": [("On", surface)] if surface else [],
-            "items": [f"Draft: {ownertext.one_line(words, 300)}"]}
+            "items": [f"Draft: {ownertext.one_line(words)}"]}
 
 
 def your_change(offer: Dict[str, Any]) -> List[str]:

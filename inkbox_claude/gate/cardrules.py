@@ -56,10 +56,53 @@ take bring hold drop skip join meet track watch note remind reach contact help e
 
 
 def _is_lead(word: str) -> bool:
-    if word in _LEAD_VERBS:
+    if word in _LEAD_VERBS or word in _MORE_LEADS:
         return True
     from . import cardtemplates
     return word in cardtemplates.VERBS
+
+
+# Verbs a task opens with that no tool is named by. A closed list never holds them all: a header is also a task by its
+# shape (`reads_as_task`).
+_MORE_LEADS = frozenset("""
+settle package brief weigh prep negotiate arrange organize organise design print pack renew order buy sell return
+translate transcribe proofread polish tidy sort count measure price quote invoice bill collect chase nudge congratulate
+welcome introduce onboard hire interview train teach study practice rehearse present host attend join accept decline
+reschedule postpone extend shorten split combine merge replace swap restore back investigate diagnose debug research
+analyze analyse estimate forecast budget reconcile audit verify validate define document record publish launch promote
+announce circulate distribute deliver return refund claim apply register enroll enrol withdraw resolve
+""".split())
+# "I'll retry the design check": what will be done, said as a sentence of the assistant's.
+_WILL_RE = re.compile(r"^(?:i['’]ll|i will|we['’]ll|we will|let me|let['’]s)\s+(?=[a-z])", re.I)
+# What opens a noun phrase, never an instruction.
+_NOT_A_LEAD_RE = re.compile(r"^(?:a|an|the|this|that|these|those|your|my|our|his|her|their|its|some|any|no|each|every|new|"
+                            r"next|last|first|one|two|three|\w+['’]s|\w+ing|\w+s)$", re.I)
+
+
+def reads_as_task(header: Any) -> bool:
+    """The header already says what would be done: it opens with a verb the rules know, says "I'll <do it>", or has an
+    instruction's shape (one plain capitalised word, then what it acts on: "Settle December dues with Dana", "Package
+    your regatta notes for Sam"). One like that is his to read as it is: never rewritten, no word taken out."""
+    head = _WILL_RE.sub("", task_action(header) or _plain(header)).strip()
+    words = head.split()
+    if len(words) < 2:
+        return False
+    first = words[0].casefold().strip(".-'’,:")
+    if _is_lead(first):
+        return True
+    if _WILL_RE.match(_plain(header)):
+        return True
+    return bool(re.fullmatch(r"[A-Z][a-z]{2,}", words[0])) and not _NOT_A_LEAD_RE.match(words[0]) and bool(
+        re.match(r"^(?:the|a|an|your|my|our|his|her|their|this|that|all|[a-z]+|January|February|March|April|May|June|July|"
+                 r"August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$",
+                 words[1])) and has_object(words)
+
+
+def has_object(words: Sequence[str]) -> bool:
+    """An instruction's shape after its verb: a preposition or a possessive later on says who or what for ("with Dana",
+    "your notes"), which a bare name ("Vendor call") does not have."""
+    return any(w.casefold() in ("your", "my", "our", "the", "a", "an", "with", "for", "to", "from", "about", "on", "in",
+                                "at", "into", "by") for w in words[1:])
 _SUFFIX_VERB_RE = re.compile(r"^[a-z][a-z'-]{2,}(?:ed|ies)$")
 # An internal label: one or two words, a colon, a word or three ("Feed: mail").
 _LABEL_RE = re.compile(r"^[^\s:]+(?:\s[^\s:]+)?:\s*\S+(?:\s\S+){0,2}$")
@@ -105,6 +148,11 @@ def header_problem(header: Any, *, short_ok: bool = False) -> str:
     words = _words(head)
     if len(words) == 1:
         return "only one word" if not _SYSTEM_RE.match(words[0]) else "only a system name"
+    said = _LEAD_IN_RE.match(head)
+    if said:
+        return _shape_problem(head[said.end():].strip())      # one this module opened: its own words, whole
+    if len(words) >= HEADER_MIN_WORDS and reads_as_task(head):
+        return _shape_problem(head)
     if _LABEL_RE.match(head) and not has_verb(head.split(":", 1)[1]):
         return "an internal label"
     lead = words[0].casefold()
@@ -398,6 +446,31 @@ _OUTCOME = {"done": "{t} is now done", "failed": "{t} did not work", "timer": "{
             "reply": "Here is the answer on {t}", "proof": "Here is the proof for {t}"}
 
 
+# What a header that says no more than a name is about, by the kind of text it heads.
+_LEAD_IN = {"done": "Done", "failed": "Did not work", "timer": "Ran on schedule", "ask": "Needs your yes",
+            "held": "Waits for your yes", "working": "Under way", "people": "News", "card": "For you",
+            "reply": "Your answer", "proof": "Proof"}
+_LEAD_IN_RE = re.compile(r"^(?:" + "|".join(sorted(map(re.escape, set(_LEAD_IN.values())))) + r"):\s+(?=\S)")
+
+
+def _repaired(header: Any) -> str:
+    """A task's header with only what breaks its shape changed: the function words it ends on dropped (a phrase cut
+    off before its object), and a subject line where a person belongs said as what it is. "" when that is not enough."""
+    head = _plain(header)
+    opening = SUGGESTED_TASK if head.startswith(SUGGESTED_TASK.rstrip()) else ""
+    head = head[len(SUGGESTED_TASK.rstrip()):].strip() if opening else head
+    words = head.rstrip(".:!").split()
+    while len(words) > 2 and words[-1].casefold().strip(".,;:'’") in HEADER_FUNCTION_WORDS:
+        words.pop()
+    head = " ".join(words)
+    m = _PERSON_VERB_RE.match(head)
+    if m and _SUBJECT_TOKEN_RE.match(head[m.end():]):
+        verb = re.sub(r"\s+to$", "", m.group(0).strip(), flags=re.I)
+        topic = bare_subject(head[m.end():])
+        head = f"{verb} to the email about {topic}" if verb.casefold().endswith("reply") else f"{verb} the email about {topic}"
+    return opening + head if head and not _shape_problem(head) else ""
+
+
 def _topic(text: str, room: int) -> str:
     words = [w for w in _plain(text).replace(":", " ").split() if w]
     words = words[:room]
@@ -437,6 +510,11 @@ def rebuild_header(header: Any, body: Any = "", *, summary: Any = "", outcome: A
             return cand
     pattern = _OUTCOME.get(kind, "There is an update on {t}")
     room = HEADER_MAX_WORDS - (len(pattern.split()) - 1)
+    whole = _plain(header or summary)
+    if whole and not _shape_problem(whole):
+        # Its own words, all of them, with what this is said before them: no word of it is ever taken out.
+        lead = _LEAD_IN.get(kind, "News")
+        return f"{lead}: {whole}"
     topic = _topic(str(header or "") or str(summary or ""), min(room, 6))
     if not topic:
         return "There is an update for you"
@@ -454,6 +532,14 @@ def fixed_header(header: Any, body: Any = "", *, summary: Any = "", outcome: Any
     why = header_problem(header, short_ok=short_ok)
     if not why:
         return str(header)
+    if reads_as_task(header):
+        # Already a task, only badly ended or with a subject line where a person belongs: the smallest repair, with
+        # every other word kept ("Answer Fw: Acquisition of Northwind about their" -> "Answer the email about
+        # Acquisition of Northwind").
+        made = _repaired(header)
+        if made and made != _plain(header):       # a bare "Build proof" has nothing to repair: it says too little
+            logger.info("[headers] %s header %r is %s; repaired as %r", where or kind or "a", _plain(header), why, made)
+            return made
     made = rebuild_header(header, body, summary=summary, outcome=outcome, kind=kind, short_ok=short_ok)
     logger.warning("[headers] %s header %r is %s; sent as %r", where or kind or "a", _plain(header), why, made)
     return made
