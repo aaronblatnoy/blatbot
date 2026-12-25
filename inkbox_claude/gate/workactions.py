@@ -10,7 +10,7 @@ import shutil
 from typing import Any
 import logging
 
-from . import devwork, outline, runguard
+from . import devwork, outline, runguard, workfail, workfiles
 
 logger = logging.getLogger(__name__)
 
@@ -31,18 +31,20 @@ START_AGENT_DESCRIPTION = (
     "owner named one for this agent (fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2); "
     "otherwise leave it out and the agent runs on the main model. Give effort only when he named one. Both are settings "
     "the agent is started with: never write them into the brief. outline is the same work as the owner reads it on the "
-    "card: 3 to 5 plain lines of at most 10 words, each starting with a verb; the whole brief is behind More.")
+    "card: 3 to 5 plain lines of at most 10 words, each starting with a verb; the whole brief is behind More. "
+    "An agent that makes files opens only what inputs lists: name every file its work needs there. " + workfiles.NO_CARD)
 # The same tool in the owner's own ask (own_launch): it starts at once.
 START_OWN_AGENT_DESCRIPTION = (
     "Start an agent for a concrete task he asked for. It starts at once: his own message is the go-ahead, so there is "
     "no card and nothing waits for his yes. With repo a coding agent makes the change and opens a PR (only the merge is "
     "held for him); without repo it makes files (a deck, a document), which are sent to him when they are ready. Give "
-    "the complete brief, with everything already read that it needs. Give model only when he named one for this agent "
+    "the complete brief, with everything already read that it needs, and in inputs every file it opens (it can open no "
+    "other). Give model only when he named one for this agent "
     "(fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2), and effort only when he named one; both are "
     "settings the agent is started with, never lines of the brief. After calling, end with one short line that "
     "you are on it.")
 START_OWN_AGENT_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
-    "brief": {"type": "string"}, "repo": {"type": "string"}, "model": {"type": "string"},
+    "brief": {"type": "string"}, "repo": {"type": "string"}, workfiles.FIELD: workfiles.SCHEMA, "model": {"type": "string"},
     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]}},
     "additionalProperties": False}
 # A launch that waits for his yes also says what the agent will do, as its card shows it (gate/outline.py).
@@ -114,7 +116,7 @@ def _brief_problem(args: dict) -> str:
     """Why a launch with no brief is refused (the run makes the call again with it), or ""."""
     if str(args.get("brief") or "").strip():
         return ""
-    wrong = sorted(k for k in args if k not in ("brief", "repo", "model", "effort", outline.FIELD))
+    wrong = sorted(k for k in args if k not in ("brief", "repo", "model", "effort", outline.FIELD, workfiles.FIELD))
     return ("start_agent takes the whole brief as brief" + (f", not {', '.join(wrong)}" if wrong else "") +
             ". Make the call again with brief.")
 
@@ -175,7 +177,8 @@ async def start_agent(args: dict, manager: Any, req: Any, *, from_owner: bool = 
     from . import agentmodel
     effort = agentmodel.effort_for(manager, fresh, args.get("effort"))
     call = {"brief": brief, "model": agentmodel.decide(manager, fresh, args.get("model")),
-            **({"effort": effort} if effort else {})}
+            **({"effort": effort} if effort else {}),
+            **({workfiles.FIELD: workfiles.given(args)} if workfiles.given(args) else {})}
     # The launch is a request of its own on the same task: this run ends and answers as usual, a restart starts an
     # approved launch once (manager.recover_interrupted), and its files reach him through the approved-launch path.
     child, _ = store.create_request_once(
@@ -184,6 +187,7 @@ async def start_agent(args: dict, manager: Any, req: Any, *, from_owner: bool = 
         scopes=[], prompt=brief, state="approved", task_id=task_id, bypass_dedupe=True, born_of=int(req.id))
     store.set_state(child.id, "approved", status={
         "action_parent_id": int(req.id), "silent_action": True,
+        **({workfiles.GRANTED: fresh.status[workfiles.GRANTED]} if (fresh.status or {}).get(workfiles.GRANTED) else {}),
         "confirm": {"tool": START_AGENT, "args": call, "kind": "agent", "about": []}})
     task = asyncio.create_task(manager.perform_confirmed(store.get_request(child.id)), name=f"own-agent-{child.id}")
     _launches.add(task)
@@ -416,10 +420,14 @@ async def start_work(args: dict, manager: Any, request: Any, read_dirs: Any = ()
     return "The work is running. End now with nothing_to_send."
 
 
-async def failed(manager: Any, req: Any, reason: str) -> None:
+async def failed(manager: Any, req: Any, why: Any) -> None:
+    """Prepared file work did not finish. `why` is the failure itself (a worker's result, an exception): its text goes on
+    the record only, and what he reads is made from its reason code (gate/workfail.py)."""
     from . import prepare
     status = dict(req.status or {})
-    status.update(ok=False, error=reason)
+    status.update(ok=False, error=str(getattr(why, "error", "") or why))
+    if workfail.reason_of(why) == "question" and await ask_him(manager, req, why):
+        return
     manager.store.set_state(req.id, "failed", status=status)
     manager.store.set_thread(req.chat_id, "idle")
     prepare.record(manager.store, req.id, "failed")
@@ -429,9 +437,48 @@ async def failed(manager: Any, req: Any, reason: str) -> None:
         # prepared (no error text), so the item is never lost (gate/readycard.py).
         await readycard.fallback_offer(manager, req, "its file work failed")
         return
-    from . import ownertext
-    task = ownertext.one_line(status["prepare"]["task"], 150)
-    await manager.send_to_approver(f"Could not finish {task}: {ownertext.fit_sentences(reason, 300)}")
+    await manager.send_to_approver(workfail.line(req, why))
+
+
+WORK_ASK = "work_ask"           # request status: the question a worker ended with waits on his answer
+WORK_ANSWERS = "work_answers"   # request status: what he answered, each {"question", "answer"}: the next worker reads it
+ASKS_MAX = 2
+
+
+async def ask_him(manager: Any, req: Any, failure: Any) -> bool:
+    """A worker ended with a question only he can answer: put to him as any run's question is (manager.handle_ask), and
+    his answer starts the work again with it (answered). False when it asked nothing that can be shown, or too often."""
+    fresh = manager.store.get_request(req.id) or req
+    question = workfail.question(failure)
+    if not question or len((fresh.status or {}).get(WORK_ANSWERS) or []) >= ASKS_MAX:
+        return False
+    from . import carryon
+    await manager.handle_ask(fresh, {
+        carryon.CARRYING: None, WORK_ASK: True,
+        "deferred": {"kind": "ask", "id": f"work-{int(req.id)}", "session_id": "", "input": {"question": question}},
+        "ask": {"question": question, "kind": "input", "options": []}}, notify_sender=False)
+    return True
+
+
+async def answered(manager: Any, req: Any, answer: str) -> None:
+    """His answer to a worker's question: the same work starts again, told what he said."""
+    status = {k: v for k, v in (req.status or {}).items() if k not in (WORK_ASK, "deferred", "deferred_decision")}
+    question = str((status.pop("ask", None) or {}).get("question") or "")
+    status[WORK_ANSWERS] = [*(status.get(WORK_ANSWERS) or []), {"question": question, "answer": answer}]
+    if (status.get("confirm") or {}).get("tool") == START_AGENT:
+        manager.store.set_state(req.id, "approved", status=status)
+        task = asyncio.create_task(manager.perform_confirmed(manager.store.get_request(req.id)), name=f"work-{req.id}")
+        _launches.add(task)
+        task.add_done_callback(_launches.discard)
+        return
+    manager.store.set_state(req.id, "running", status=status)
+    await start_again(manager, manager.store.get_request(req.id))
+
+
+def answers_text(req: Any) -> str:
+    """What he answered to this work's questions, for the worker's brief; "" when he was asked nothing."""
+    given = (getattr(req, "status", None) or {}).get(WORK_ANSWERS) or []
+    return "\n".join(f"Asked: {a.get('question')}\nThe owner answered: {a.get('answer')}" for a in given)
 
 
 def launch_prepared(manager: Any, req: Any) -> None:
@@ -460,7 +507,8 @@ async def run_prepared(manager: Any, req: Any) -> None:
         manager.store.set_state(req.id, "running", status=saved)
         fresh = manager.store.get_request(req.id)
         if not result.ok or not result.files:
-            await failed(manager, fresh, result.error or "no deliverables were produced")
+            await failed(manager, fresh, result if result.reason else workers.WorkerFailed(
+                "no_files", result.error or "no deliverables were produced"))
             return
         p["work"]["continued"] = True
         manager.store.set_state(req.id, "approved", status=saved)
@@ -481,7 +529,8 @@ async def run_prepared(manager: Any, req: Any) -> None:
     except Exception as exc:
         fresh = manager.store.get_request(req.id)
         if fresh and fresh.state in ("running", "approved") and not runguard.is_cancelled(req.id):
-            await failed(manager, fresh, f"file worker failed ({type(exc).__name__})")
+            await failed(manager, fresh, workers.WorkerFailed(
+                getattr(exc, "reason", "") or "stopped", f"file worker failed ({type(exc).__name__})"))
 
 
 async def start_again(manager: Any, req: Any) -> None:
@@ -492,9 +541,9 @@ async def start_again(manager: Any, req: Any) -> None:
     p = dict(status["prepare"])
     old = p["work"]
     try:
-        work = workers.again(old["id"])
+        work = workers.again(old["id"], more=answers_text(req)) if answers_text(req) else workers.again(old["id"])
     except (ValueError, OSError, RuntimeError) as exc:
-        await failed(manager, req, str(exc))
+        await failed(manager, req, exc)
         return
     p["work"] = {**work.as_dict(), "brief": old.get("brief") or p["task"]}
     status["prepare"] = p
@@ -511,7 +560,7 @@ async def revise_work(manager: Any, req: Any, note: str) -> None:
                  f"Revise the previous deliverables using this owner note:\n{note}")
         work = workers.prepare(brief, old.get("files") or [], allowed_roots=old.get("files") or [])
     except (ValueError, RuntimeError, OSError) as exc:
-        await failed(manager, req, str(exc))
+        await failed(manager, req, exc)
         return
     status = dict(req.status)
     p["work"] = {**work.as_dict(), "brief": brief}
@@ -587,7 +636,14 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
                     "limit": {**result.limit, "via": "agent"}}
         line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
         return {"ok": result.ok, "summary": line, "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}
-    work = workers.prepare(brief, model=model, **({"effort": effort} if effort else {}))
+    # Every file it opens is fetched and put in its folder first: it starts with them or not at all (gate/workfiles.py).
+    paths, missing = await workfiles.gather(args, manager, req, read_dirs(req))
+    if missing:
+        return {"ok": False, "error": "an input could not be opened", "summary": "", "files": [], "reason": "missing",
+                "asks": ", ".join(dict.fromkeys(workfiles.name_of(m) for m in missing))}
+    said = answers_text(req)
+    work = workers.prepare(brief + (f"\n\n{said}" if said else ""), model=model, **({"effort": effort} if effort else {}),
+                           **({"files": paths, "allowed_roots": paths} if paths else {}))
     saved = {**(req.status or {}), "agent_work": work.as_dict()}
     manager.store.set_state(req.id, "running", status=saved)
     result = await workers.start("", work_id=work.id)
@@ -597,4 +653,5 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
                 "limit": {**limit, "via": "agent"}}
     summary = " ".join((result.summary or "Finished the files.").split())[:350] if result.ok else ""
     return {"ok": result.ok, "summary": summary,
-            "error": result.error, "files": result.files, "agent_work": result.as_dict()}
+            "error": result.error, "files": result.files, "agent_work": result.as_dict(),
+            **({} if result.ok else {"reason": result.reason, "asks": result.asks})}

@@ -192,12 +192,16 @@ async def read_chat(chat: Any, since: Optional[str] = None, until: Optional[str]
     messages = []
     for m in shown:
         at = datetime.fromtimestamp(float(m["at"]), tz=timezone.utc).astimezone(zone).isoformat()
-        messages.append({
+        row = {
             "at": at,
             "sender_name": m.get("sender_name") or "?",
             "text": m.get("text") or "",
             "has_media": bool(m.get("has_media")),
-        })
+        }
+        if row["has_media"] and m.get("id"):
+            # What the file is called and the message it is on, so a run can hand it to an agent (gate/workfiles.py).
+            row.update(id=m["id"], file_name=str(m.get("file_name") or ""))
+        messages.append(row)
     return {
         "chat": raw.get("chat") or {},
         "messages": messages,
@@ -286,6 +290,7 @@ async def main():
     title, kind = str(chat), "person"
     async for d in c.iter_dialogs():
         if await c.get_input_entity(d.entity) == ent or str(d.id) == str(chat):
+            chat = d.id
             title, kind = d.name or title, _KIND.get(server._kind(d), "person")
             break
     offset_date = (datetime.datetime.fromtimestamp(float(until), tz=datetime.timezone.utc)
@@ -298,7 +303,8 @@ async def main():
         who = (getattr(m.sender, "first_name", None) or getattr(m.sender, "title", None)
                or getattr(m.sender, "username", None) or "?")
         msgs.append({"at": ts, "sender_name": who, "text": m.text or m.message or "",
-                     "has_media": bool(m.media)})
+                     "has_media": bool(m.media), "id": m.id,
+                     "file_name": (getattr(getattr(m, "file", None), "name", None) or "") if m.media else ""})
         if len(msgs) >= limit + 1:
             break
     print(json.dumps({"chat": {"id": chat, "title": title, "kind": kind}, "messages": msgs}))

@@ -1056,8 +1056,12 @@ async def telegram_read_chat(args: Dict[str, Any]) -> str:
         return f"ERROR: {res['error']}"
     lines = [f"chat: {res.get('chat')}"]
     messages = res.get("messages") or []
+    chat_id = str((res.get("chat") or {}).get("id") or "")
     for m in messages:
         media = " [has media]" if m.get("has_media") else ""
+        if media and m.get("id") and re.fullmatch(r"-?\d+", chat_id):
+            from .workfiles import telegram_ref
+            media = f" [file: {m.get('file_name') or 'a photo or file'}; as an agent's input: {telegram_ref(chat_id, m['id'])}]"
         lines.append(f"[{m['at']}] {m['sender_name']}: {m['text']}{media}")
     if res.get("truncated"):
         page_from = messages[-1]["at"] if messages else ""

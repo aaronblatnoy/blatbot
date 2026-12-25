@@ -1014,10 +1014,40 @@ async def requests_view(manager: Any, state: str = "") -> List[Dict[str, Any]]:
     return out
 
 
+CARD_KEPT_S = 600.0         # an unchanged card is laid out again after this, for what it takes from elsewhere
+_CARDS_KEPT_MAX = 200
+_cards_kept: Dict[Tuple[int, int], Tuple[str, float, Dict[str, Any]]] = {}
+
+
+def _card_mark(store: Store, rid: int) -> str:
+    """What a waiting card is laid out from: its request, the card he has on Telegram, the other writes on it, the day
+    ("7:46 PM" is "Dec 24" tomorrow). Equal marks: the same card."""
+    from ..gate import readycard
+    req = store.get_request(rid)
+    if req is None:
+        return ""
+    sent = store.newest_card(rid) or {}
+    carried = [getattr(store.get_request(int(e["id"])), "state", "") for e in readycard.prepared(req).get(readycard.CARRIES)
+               or [] if isinstance(e, dict) and e.get("id")]
+    return json.dumps([req.state, req.revision, req.summary, req.prompt, req.original_message, req.status, sent, carried,
+                       time.strftime("%Y-%m-%d")], default=str, sort_keys=True)
+
+
 async def _card(manager: Any, row: Request) -> Optional[Dict[str, Any]]:
+    """The card of one waiting ask, laid out once for each change of it: the console reads the list again on every
+    event, and laying every waiting card out each time cost over a second a read (2026-12-24)."""
     from ..gate import askcard
+    rid, key = int(row.id), (id(manager.store), int(row.id))
     try:
-        return await askcard.card_view(manager, row)
+        kept = _cards_kept.get(key)
+        if kept and time.time() - kept[1] < CARD_KEPT_S and kept[0] == _card_mark(manager.store, rid):
+            return dict(kept[2])
+        card = await askcard.card_view(manager, row)
+        if len(_cards_kept) >= _CARDS_KEPT_MAX:
+            _cards_kept.clear()
+        # Marked as it stands after: laying a card out may first complete its own suggestion record.
+        _cards_kept[key] = (_card_mark(manager.store, rid), time.time(), card)
+        return dict(card)
     except Exception:  # noqa: BLE001 - the page shows the ask its older way rather than failing
         import logging
         logging.getLogger(__name__).warning("[console] #%s card not built", row.id, exc_info=True)

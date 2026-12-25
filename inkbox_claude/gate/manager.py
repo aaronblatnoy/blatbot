@@ -6961,7 +6961,12 @@ class GateSessionManager:
     async def card_outcome(self, rid: int, line: str, *, text_if_no_card: str = "") -> bool:
         """Show an ask's outcome on its Telegram card (which loses its buttons). With no card (an
         iMessage ask), `text_if_no_card` goes as a text instead. True when the card shows it."""
-        from . import askcard
+        from . import askcard, workfail
+        waiting = self.store.get_request(int(rid)) if line.startswith(workfail.ENDINGS) else None
+        if waiting is not None and waiting.state == "pending":
+            # A card that still offers its work never says the work ended: only work that ran can fail to finish.
+            logger.warning("[gate] #%s still waits for him; not marked as ended", rid)
+            return False
         try:
             shown = await askcard.settle(self, int(rid), line)
         except Exception as exc:
@@ -7556,6 +7561,7 @@ class GateSessionManager:
                 try:
                     status = await perform_agent(self, req, c["args"])
                 except Exception as exc:
+                    logger.warning("[gate] #%s its agent failed", req.id, exc_info=True)
                     status = {"ok": False, "error": f"Agent failed ({type(exc).__name__})."}
                 finally:
                     if self._work_tasks.get(req.id) is task:
@@ -7611,6 +7617,12 @@ class GateSessionManager:
             selfrestart.release(str(status.get("restart_mark") or ""))
             return
         ok = bool(status.get("ok"))
+        if agent and not ok and not status.get("limit"):
+            # The one place a failed agent becomes words he reads: never the failure's own text (gate/workfail.py).
+            from . import workactions as _work, workfail
+            if status.get("reason") == "question" and await _work.ask_him(self, req, status):
+                return
+            status = workfail.told(req, status, repo=bool(str((c.get("args") or {}).get("repo") or "").strip()))
         if ok and c:
             # Sent: the copy saved in his drafts with the card goes to Trash (never changes the outcome).
             await draftcopy.after_send(self, req, c, status)
@@ -7684,9 +7696,8 @@ class GateSessionManager:
                 await self.get(req.chat_id).send_to_sender(body, role="notice", extra_meta=meta)
                 return
             from .workactions import send_files
-            await self.card_outcome(req.id, "Done." if ok else "Could not finish.")
-            await send_files(self, result if ok else (result or "The agent could not finish."),
-                             status.get("files") or [])
+            await self.card_outcome(req.id, "Done." if ok else status["card_line"])
+            await send_files(self, result if ok else status["error"], status.get("files") or [])
             return
         if merge:
             from . import goalbeat
@@ -7824,7 +7835,8 @@ class GateSessionManager:
         # His yes names the place its card shows, and words he adds name the places in them (gate/destination.py).
         destination.on_decision(self, req, decision, note, actor)
         self._cancel_auto_followups(req.id, ["remind"])
-        if "prepare" in (req.status or {}):
+        from . import workactions as _work
+        if "prepare" in (req.status or {}) and not req.status.get(_work.WORK_ASK):
             from . import prepare
             d = (decision or "").strip().lower()
             from . import schoolwork
@@ -7961,6 +7973,9 @@ class GateSessionManager:
             if (saved_at and time.time() - saved_at >
                     float(_settings.get("SESSION_MAX_AGE_HOURS")) * 3600):
                 saved_session = ""
+            if status.get(_work.WORK_ASK):       # a worker's question: the work itself goes on with his answer
+                await _work.answered(self, fresh, answer)
+                return {"ok": True, "state": "approved", "error": ""}
             asyncio.create_task(self.execute(fresh, continuation="continue", resume_session=saved_session))
             return {"ok": True, "state": "approved", "error": ""}
         if deferred and d != "edit":

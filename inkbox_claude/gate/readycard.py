@@ -143,6 +143,9 @@ def ready_fields(req: Any, confirm: Optional[Dict[str, Any]] = None) -> Dict[str
     return dict(got or prepared(req).get(READY) or {})
 
 
+_dropped_said: set = set()
+
+
 def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: bool = False) -> List[str]:
     """The options his card offers, in the vocabulary's order: the run's declared options that this held call can
     be carried out as (the call itself, or Draft when an exact draft of it can be saved). Code never adds one the
@@ -171,7 +174,11 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
     declared = [o for o in (ready_fields(req, c).get("options") or []) if o in OPTIONS]
     kept = [o for o in OPTIONS if o in declared and o in can]
     dropped = [o for o in declared if o not in can]
-    if dropped:
+    said = (getattr(req, "id", 0), tuple(dropped))
+    if dropped and said not in _dropped_said:
+        if len(_dropped_said) > 500:
+            _dropped_said.clear()
+        _dropped_said.add(said)         # once per card and change, not once per time the card is drawn
         logger.info("[ready] #%s options its connections cannot carry out were dropped: %s",
                     getattr(req, "id", 0), ", ".join(dropped))
     if not kept:
