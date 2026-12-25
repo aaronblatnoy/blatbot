@@ -28,7 +28,6 @@ from __future__ import annotations
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, SERVER_NAME as _SERVER_NAME, private  # noqa: F401
 import asyncio
-import contextvars
 import json
 import logging
 import re
@@ -90,32 +89,6 @@ _GUARDED_WORD = private("codework", "guarded_word", "")
 _REPO_CACHE_S = 600.0
 _cache: Dict[str, Tuple[float, Any]] = {}
 _tasks: Dict[int, "asyncio.Task[Any]"] = {}
-
-# The tmux line on the reply to the owner, added by code. change_code registers the session for its
-# request; the result delivery of that request (manager._execute) marks which request it is
-# delivering; the first text of that delivery that reaches the owner carries "tmux attach -t <name>",
-# once, whether or not the run's own words had it.
-_session_lines: Dict[int, str] = {}
-_DELIVERING: "contextvars.ContextVar[int]" = contextvars.ContextVar("code_reply_for", default=0)
-
-
-def delivering(req_id: int) -> None:
-    """The current task is now delivering request `req_id`'s result."""
-    _DELIVERING.set(int(req_id or 0))
-
-
-def add_session_line(text: str) -> str:
-    """`text` with the session's attach line, the first time a text of the request being
-    delivered reaches the owner; unchanged otherwise (and never twice)."""
-    rid = _DELIVERING.get()
-    session = _session_lines.pop(rid, "") if rid else ""
-    if not session:
-        return text
-    line = f"tmux attach -t {session}"
-    if line in (text or ""):
-        return text
-    return f"{(text or '').rstrip()}\n{line}"
-
 
 # ---------------------------------------------------------------------------
 # who may start one
@@ -328,7 +301,6 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
     from . import agentmux
     session = agentmux.reserve("code", request.id)
     launch(manager, request.id, slug, change, session=session)
-    _session_lines[int(request.id)] = session
     return (f"Started: a coding agent is making this change in {slug} now and will open a PR. When it is ready "
             f"{_OWNER_FIRST} gets one ask to merge it. Reply with one short line that you are on it in "
             f"{name} and {_OWNER_FIRST} will get the PR to merge; ask nobody anything. Then end.")
@@ -468,7 +440,6 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         except Exception as exc:   # devwork.run never raises; this is the last guard
             result = devwork.DevResult(ok=False, error=f"the coding agent failed ({type(exc).__name__})")
     _forget(req_id)
-    _session_lines.pop(int(req_id), None)     # never on a later message (the merge ask included)
     fresh = manager.store.get_request(req_id)
     if fresh is None:
         return
@@ -561,7 +532,8 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     deploy = result.deploy or str(before.get("deploy") or "")
     status = {**{k: v for k, v in (fresh.status or {}).items() if k != BEFORE_CARD_KEY},
               "code": {"repo": slug, "change": change, "pr": result.pr_url, "branch": result.branch or branch,
-                       "summary": summary, "state": "ready", "tmux": result.session or session},
+                       "summary": summary, "state": "ready", "tmux": result.session or session,
+                       "files": await changed_files(result.pr_url)},
               "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
                           "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
                                    **({"deploy": deploy} if deploy else {})}}}
@@ -624,6 +596,15 @@ def with_proof(old: Dict[str, Any], new: Dict[str, Any], change: str) -> Dict[st
     if new.get("nonvisual"):
         out["nonvisual"] = new["nonvisual"]
     return out
+
+
+async def changed_files(pr_url: str) -> List[str]:
+    """The files this pull request changes ([] when they cannot be read): what says whether it has a screen to show
+    (proof.shows_a_screen)."""
+    if not re.match(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$", str(pr_url or "")):
+        return []
+    code, out = await _gh(["pr", "view", str(pr_url), "--json", "files", "--jq", ".files[].path"])
+    return [ln.strip() for ln in (out or "").splitlines() if re.match(r"^[^\s{}\[\]\"]+$", ln.strip())][:500] if code == 0 else []
 
 
 async def conflicts(pr_url: str) -> bool:
@@ -755,10 +736,10 @@ async def update_and_merge(manager: Any, req: Any) -> bool:
     if on_card:
         # The card he pressed it on says so in place, and its buttons go: one message, not a second one.
         from . import askcard
-        await askcard.settle(manager, int(req.id), f"{line}\ntmux attach -t {session}")
+        await askcard.settle(manager, int(req.id), line)
         return True
     from . import ownerroute
-    await manager.send_to_approver(f"{line}\ntmux attach -t {session}", about=req,
+    await manager.send_to_approver(line, about=req,
                                    unprompted=ownerroute.unprompted(manager, req))
     return True
 
@@ -903,7 +884,9 @@ async def perform_merge(manager: Any, req: Any, args: Dict[str, Any]) -> Dict[st
             done = f"Merged and deployed {url}" + (RESTART_LINE if mark else "")
             return {"ok": True, "summary": done, "raw": tail, "tool_calls": [MERGE_TOOL],
                     **({"restart_mark": mark} if mark else {})}
+        from . import deployfail
         return {"ok": False, "error": f"Merged {url}, but the deploy failed: {tail}", "raw": tail,
+                "not_deployed": deployfail.record(tail),
                 "tool_calls": [MERGE_TOOL]}
     reason = " ".join((out or "").split())[:240] or f"the PR is {str(state).lower() or 'not merged'}"
     return {"ok": False, "error": f"Not merged: {reason} {url}", "raw": out, "tool_calls": [MERGE_TOOL]}
@@ -943,8 +926,7 @@ async def revise(manager: Any, req: Any, note: str) -> None:
     session = agentmux.reserve("code", req.id)
     launch(manager, req.id, slug, str(code.get("change") or args.get("summary") or ""), branch=branch, note=note,
            session=session)
-    await manager.send_to_approver(f"Revising the PR in {slug}. You will get it again to merge.\n"
-                                   f"tmux attach -t {session}")
+    await manager.send_to_approver(f"Revising the PR in {slug}. You will get it again to merge.")
 
 
 async def start_from_owner(manager: Any, repo: str, change: str) -> Dict[str, Any]:
@@ -969,6 +951,68 @@ async def start_from_owner(manager: Any, repo: str, change: str) -> Dict[str, An
     session = agentmux.reserve("code", req.id)
     launch(manager, req.id, slug, change, session=session)
     return {"ok": True, "request": req.id, "repo": slug, "tmux": session}
+
+
+NOT_DEPLOYED = "not_deployed"       # request status: its merge went through and its deploy did not, and why
+DEPLOY_ASK = "deploy_ask"           # request status: the question which part to deploy waits on his answer
+
+
+async def say_not_deployed(manager: Any, req: Any, call: Dict[str, Any], status: Dict[str, Any]) -> None:
+    """A merge that went through whose deploy did not: said once, as exactly that. When the deploy only wants to know
+    which part, that is asked (his answer deploys it, deploy_answered). Otherwise the card he pressed says it in place,
+    and a message goes only when he pressed no card of it (a yes in words), so he never reads it twice."""
+    from . import deployfail
+    kept = status.get(NOT_DEPLOYED) or {}
+    why = deployfail.Why(str(kept.get("why") or ""), str(kept.get("class") or deployfail.OTHER), tuple(kept.get("names") or ()))
+    question, options = deployfail.question(why)
+    if question and deployfail.with_answer(str((call.get("args") or {}).get("deploy") or ""), why.names, deployfail.ALL):
+        await manager.card_outcome(req.id, "Merged.")
+        await manager.handle_ask(manager.store.get_request(req.id) or req, {
+            "confirm": dict(call), DEPLOY_ASK: True,
+            "deferred": {"kind": "ask", "id": f"deploy-{int(req.id)}", "session_id": "", "input": {"question": question}},
+            "ask": {"question": question, "kind": "input", "options": options}}, notify_sender=False)
+        return
+    line = deployfail.line(why)
+    if (getattr(req, "status", None) or {}).get("card_taps"):
+        await manager.card_outcome(req.id, line, text_if_no_card=line)
+        return
+    await manager.card_outcome(req.id, "Merged, not deployed.")
+    await manager.send_to_approver(line, kind="reply", about=req)
+
+
+async def deploy_answered(manager: Any, req: Any, answer: str) -> None:
+    """His answer to which part to deploy: the deploy he approved with the merge runs with that part named, once."""
+    from . import deployfail
+    status = {k: v for k, v in (req.status or {}).items() if k not in (DEPLOY_ASK, "deferred", "deferred_decision", "ask")}
+    call = dict(status.get("confirm") or {})
+    args = dict(call.get("args") or {})
+    names = tuple((status.get(NOT_DEPLOYED) or {}).get("names") or ())
+    if " ".join(answer.casefold().split()).strip(" .") in (deployfail.LEAVE.casefold(), "no", "none", "skip", "nothing"):
+        manager.store.set_state(req.id, "done", status={**status, "ok": True, "error": "", "summary": f"Merged {args.get('pr') or ''}".strip()})
+        await manager.send_to_approver("Left as it is: merged, not deployed.", kind="reply", about=req)
+        return
+    command = deployfail.with_answer(str(args.get("deploy") or ""), names, answer)
+    if not command:
+        manager.store.set_state(req.id, "failed", status=status)
+        await say_not_deployed(manager, manager.store.get_request(req.id), call, status)
+        return
+    status["confirm"] = {**call, "args": {**args, "deploy": command}}
+    manager.store.set_state(req.id, "running", status=status)
+    fresh = manager.store.get_request(req.id)
+    ok, tail = await redeploy(manager, fresh)
+    if ok:
+        done = manager.store.get_request(req.id)
+        await manager.send_to_approver("Deployed." if not (done.status or {}).get("restart_mark") else
+                                       f"Deployed{RESTART_LINE}.", kind="reply", about=req)
+        from . import selfrestart
+        selfrestart.release(str((done.status or {}).get("restart_mark") or ""))
+        return
+    kept = deployfail.record(tail)
+    if kept["class"] == deployfail.WHICH:
+        kept["names"] = []          # asked once; a second refusal is said, never asked again
+    status.update({NOT_DEPLOYED: kept, "error": f"Merged {args.get('pr')}, but the deploy failed: {tail}"})
+    manager.store.set_state(req.id, "failed", status=status)
+    await manager.send_to_approver(deployfail.line(deployfail.Why(kept["why"], kept["class"])), kind="reply", about=req)
 
 
 def deploy_blocker(command: str) -> str:

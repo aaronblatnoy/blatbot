@@ -327,11 +327,31 @@ _ON_APPROVE_LINE_RE = re.compile(r"^[ \t]*on (?:approve|tick|draft|send|post|mer
                                  r"pay|start)(?: [a-z]+){0,2}:", re.I)
 
 
+# A coding session's terminal command and name are the machinery's (2026-12-24, "tmux attach -t ..." under a "Done."):
+# watching one is for the console. A line that is only the command goes whole.
+_TMUX_LINE_RE = re.compile(r"(?m)^[ \t]*(?:[\w -]{0,60}:[ \t]*)?`{0,3}tmux[ \t]+(?:attach|a|at|attach-session|new|kill|ls|send)\b[^\n]*(?:\n|\Z)", re.I)
+_TMUX_RE = re.compile(r"[ \t]*\(?`?\btmux\b(?:[ \t]+(?:attach(?:-session)?|a|at|session))?(?:[ \t]+-t)?[ \t]+[\w-]*-(?:code|dev)-[\w-]+`?\)?", re.I)
+
+
+def _session_name_re() -> "re.Pattern[str]":
+    from .agentmux import prefix
+    return re.compile(rf"(?<![\w/-]){re.escape(prefix())}-(?:code|dev|agent)-[\w-]*\d[\w-]*")
+
+
+def strip_sessions(text: str) -> str:
+    """No terminal command and no session name in anything he reads."""
+    if "tmux" not in text.lower() and "-code-" not in text and "-dev-" not in text and "-agent-" not in text:
+        return text
+    out = _TMUX_RE.sub("", _TMUX_LINE_RE.sub("", text))
+    out = _session_name_re().sub("the coding session", out)
+    return out.rstrip() if out != text else text
+
+
 def strip_ids(text: object) -> str:
     """Text for the owner with every internal identifier taken out (links kept whole). The last guard at the
     outbound layer: whatever a run, a prompt or a button handed on, no id reaches him. A proof card's
     "On Approve:" line is never changed."""
-    raw = str(text or "")
+    raw = strip_sessions(str(text or ""))
     if not raw:
         return raw
     lines = raw.split("\n")

@@ -59,10 +59,25 @@ def motion(req) -> bool:
     return bool(re.search(r"\b(animations?|animate|motion|flows?|interactive|interactions?|opening|transitions?|multi-step)\b", text, re.I))
 
 
+# A change shows on a screen when it touches a file a screen is made of: markup, styles, components, or anything in a
+# folder that holds an interface. Tests, documents and generated files show nothing.
+_SCREEN_FILE = re.compile(r"\.(?:tsx|jsx|vue|svelte|astro|html?|css|scss|sass|less|storyboard|xib|xaml|tscn)$", re.I)
+_SCREEN_FOLDER = re.compile(r"(?:^|/)(?:frontend|web|ui|components|pages|views|screens|styles|templates|public)/"
+                            r"[^\s]*\.(?:ts|js|mjs|swift|kt|dart|svg|png|jpe?g|webp|gif)$", re.I)
+_NO_SCREEN = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e|docs?|fixtures|node_modules|dist|build)/|\.(?:test|spec)\.\w+$", re.I)
+
+
+def shows_a_screen(files) -> bool:
+    return any((_SCREEN_FILE.search(f) or _SCREEN_FOLDER.search(f)) and not _NO_SCREEN.search(f) for f in files or [])
+
+
 def missing(req) -> str:
     evidence = (getattr(req, "status", None) or {}).get("proof") or {}
     if not required(req) or running(req):
         return ""
+    files = ((getattr(req, "status", None) or {}).get("code") or {}).get("files")
+    if files and not shows_a_screen(files):
+        return ""           # nothing of it has a screen: a missing picture is not worth a word
     if evidence.get("nonvisual") and not re.search(
             r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b",
             str(getattr(req, "original_message", "") or ""), re.I):

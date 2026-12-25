@@ -335,39 +335,12 @@ def _started(manager, monkeypatch):
     return req, f'tmux attach -t blatbot-code-{req.id}'
 
 
-def test_the_started_reply_carries_the_tmux_line_from_code_when_the_model_leaves_it_out(manager, monkeypatch):
+def test_the_started_reply_carries_no_terminal_line(manager, monkeypatch):
+    """Until 2026-12-24 code added the session's terminal command here; he never reads one now."""
+    from inkbox_claude.gate import ownertext
     req, line = _started(manager, monkeypatch)
-
-    async def deliver():
-        codework.delivering(req.id)
-        first = codework.add_session_line('On it in tail-api; you will get the PR to merge.')
-        later = codework.add_session_line('Still working on it.')
-        return first, later
-    first, later = asyncio.run(deliver())
-    assert first == f'On it in tail-api; you will get the PR to merge.\n{line}'
-    assert later == 'Still working on it.'                      # once, never on later messages
-
-
-def test_the_tmux_line_is_not_doubled_when_the_model_already_wrote_it(manager, monkeypatch):
-    req, line = _started(manager, monkeypatch)
-
-    async def deliver():
-        codework.delivering(req.id)
-        return codework.add_session_line(f'On it in tail-api.\n{line}')
-    out = asyncio.run(deliver())
-    assert out.count(line) == 1 and out == f'On it in tail-api.\n{line}'
-
-
-def test_the_tmux_line_goes_only_on_its_own_requests_reply(manager, monkeypatch):
-    req, line = _started(manager, monkeypatch)
-
-    async def other_then_own():
-        codework.delivering(req.id + 1000)
-        other = codework.add_session_line('Something else entirely.')
-        codework.delivering(req.id)
-        return other, codework.add_session_line('On it.')
-    other, own = asyncio.run(other_then_own())
-    assert other == 'Something else entirely.' and own.endswith(line)
+    assert ownertext.strip_ids(f'On it in tail-api.\n{line}') == 'On it in tail-api.'
+    assert not hasattr(codework, 'add_session_line')
 
 
 # -- a finished, ready pull request always reaches him as its merge card -----------------------------------------

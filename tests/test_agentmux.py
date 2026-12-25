@@ -256,8 +256,8 @@ def test_he_can_ask_in_chat_which_sessions_are_running(monkeypatch):
     monkeypatch.setattr(agentmux, "_pane", lambda name: {"dead": "0", "pid": "1"})
     monkeypatch.setattr(agentmux, "_clients", lambda name: 0)
     text = agentmux.list_text()
-    assert "blatbot-code-931: running" in text and "#931 club-org/tail-api" in text
-    assert "tmux attach -t" in text
+    assert "#931 club-org/tail-api Add Dana Lee to the member list.: running" in text
+    assert "tmux" not in text and "blatbot-code-931" not in text      # never in his chat (2026-12-24)
     assert agentmux.for_requests(max_age=0) == {931: "blatbot-code-931"}
 
 

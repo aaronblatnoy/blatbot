@@ -900,18 +900,12 @@ def _age(seconds: float) -> str:
     return f"{seconds // 86400}d"
 
 
-def attach_line(name: str) -> str:
-    from inkbox_claude.instance import SERVER_NAME
-    return f"tmux attach -t {name} (on {SERVER_NAME})"
-
-
 def list_text(now: Optional[float] = None) -> str:
-    """The chat answer to "what sessions are running": one line per session."""
+    """The chat answer to "what sessions are running": one line per session, by its work (its name is the console's)."""
     now = time.time() if now is None else now
     rows = sessions()
     if not rows:
         return "No agent sessions are open."
-    from inkbox_claude.instance import SERVER_NAME
     lines = []
     for r in rows:
         what = " ".join(str(r.get("title") or "").split())
@@ -921,7 +915,5 @@ def list_text(now: Optional[float] = None) -> str:
             when = f"running {_age(now - float(r.get('started_at') or now))}"
         else:
             when = f"finished {_age(now - float(r.get('finished_at') or now))} ago"
-        seen = ", attached" if r.get("attached") else ""
-        lines.append(f"{r['name']}: {when}{seen}, {where}{r.get('repo') or ''} {what}".rstrip())
-    lines.append(f"Attach on {SERVER_NAME}: tmux attach -t <name>")
+        lines.append(f"{where}{r.get('repo') or ''} {what}".strip() + f": {when}")
     return "\n".join(lines)
