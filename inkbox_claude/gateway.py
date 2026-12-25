@@ -2714,6 +2714,11 @@ class InkboxGateway:
                 from .gate import alwaysrules
                 out = await alwaysrules.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
+            if str(tap.get("data") or "").startswith("perm:"):
+                # Yes / No under the text about a permission prompt on the owner's machine (gate/permprompt.py).
+                from .gate import permprompt
+                out = await permprompt.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             if str(tap.get("data") or "").startswith("limit:"):
                 # Run them now / Drop them on the usage-limit notice (gate/limithold.py).
                 from .gate import limithold

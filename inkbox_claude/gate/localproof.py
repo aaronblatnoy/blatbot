@@ -47,6 +47,8 @@ is refused.
                            that sender's with a session), newest first, with their state, his comments, where
                            each of his reviews went and, for a session's proof, whether it reached the session
     request  POST /acted   {"id": "<review id>", "note": "..."}: the session did what his Approve asked
+    request  POST /permission {"op": "ask|poll|close", ...}: a permission prompt on the owner's machine, its text
+                           with Yes and No, and his answer (gate/permprompt.py)
     request  POST /sync    {"host": "<machine>", "claims": [{"message_id", "from": {"session_id", "session",
                            "host", "agent"}}], "deliveries": [{"id", "n", "state": "delivered|undelivered",
                            "to", "how", "reason", "at"}]}: a machine's review job (gate/proofinbox.py) names
@@ -1112,6 +1114,21 @@ def app(manager: Any, path: str):
                                                                 facts=payload.get("facts")))
 
     application.router.add_post(ACTED_ROUTE, handle_acted)
+
+    async def handle_permission(request: "web.Request") -> "web.Response":
+        if not arrived_on(request, path):
+            raise web.HTTPNotFound()
+        from . import permprompt
+        try:
+            return web.json_response(await permprompt.handle(manager, await request.json()))
+        except ValueError as exc:           # not JSON, or refused with its reason
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception("[permission] failed")
+            return web.json_response({"ok": False, "error": f"it failed ({type(exc).__name__})"}, status=500)
+
+    application.router.add_post("/permission", handle_permission)
     return application
 
 

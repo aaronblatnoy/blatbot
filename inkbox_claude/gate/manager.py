@@ -52,7 +52,7 @@ from . import closingline
 from . import channels, destination
 from . import ignoretask
 from . import workactions
-from . import yescheck
+from . import permprompt, yescheck
 
 # What a run paused on a mail draft call is told when the gateway made that draft at once
 # (GateSessionManager._hold_mail): done, so it never makes a second one.
@@ -4673,9 +4673,11 @@ class GateSessionManager:
             if corrected != text and isinstance(fallback, dict) and fallback.get("text") == text:
                 meta["_fallback"] = {**fallback, "text": corrected}
             text = corrected
-        if is_owner and not meta.get("ask_request_id") and not meta.get("card_for") and not meta.get("_status_answer"):
+        if is_owner and not meta.get("ask_request_id") and not meta.get("card_for") and not meta.get("_status_answer") \
+                and not permprompt.is_open_card(self.store, meta):
             # Nothing tells him something waits for his yes unless its card or question is open (gate/yescheck.py). A
-            # status answer is written from the requests themselves (runstatus.never_asked).
+            # status answer is written from the requests themselves (runstatus.never_asked), and the text about a
+            # session's permission prompt carries that prompt's own Yes and No (gate/permprompt.py).
             about = int(meta.get("_request_id") or runguard.current() or 0)
             fallback = meta.get("_fallback")
             if isinstance(fallback, dict) and fallback.get("text"):

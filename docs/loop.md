@@ -221,6 +221,7 @@ it is not a claim that a background maintenance task is a user-message decision.
 | `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.imsgbrief.tap` | 1 | Outside / review |
 | `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.limithold.tap` | 1 | Outside / review |
 | `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.ownerdelivery.tap` | 1 | Outside / review |
+| `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.permprompt.tap` | 1 | Outside / review |
 | `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.proofreview.tap` | 1 | Outside / review |
 | `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.replystyle.tap` | 1 | Outside / review |
 | `inkbox_claude/gateway.py::InkboxGateway._telegram_update` | `gate.settingcard.tap` | 1 | Outside / review |
