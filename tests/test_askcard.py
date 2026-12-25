@@ -115,7 +115,7 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
     rest = telegram.visible(askcard.card_parts(text)[0])
     assert rest.startswith('Approval needed: Send a Telegram message to Deck Club\n\n↩ Dana Whitfield · Deck Club · ')
     assert '…' not in rest                                   # every part whole, nothing cut
-    assert 'Message: can you send the deck tonight?' in rest and rest.endswith('Message: Sending it now.')
+    assert 'Original message\nDana Whitfield, Tue 12/8 9:10 PM: can you send the deck tonight?' in rest and rest.endswith('Message: Sending it now.')
     assert 'from your Telegram' not in text and 'Why' not in text
     assert '-100555' not in text
 

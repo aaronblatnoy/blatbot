@@ -13,6 +13,7 @@
 Invented people, roles and texts only; no model is called."""
 from __future__ import annotations
 
+import re
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,7 +155,8 @@ def test_the_card_names_the_role_the_title_and_who_holds_it_never_the_text(tmp_p
     lines = [ln for ln in card.split("\n") if ln.strip()]
     assert lines[0] == "Approval needed: " + head
     assert "What: Lee Second and Pat Member hold that role now." in lines
-    assert any(ln.startswith("↩ You") for ln in lines) and f"Message: {said}" in lines
+    assert any(ln.startswith("↩ You") for ln in lines) and \
+        any(re.fullmatch(rf"You, [^:]*\d:\d\d [AP]M: {re.escape(said)}", ln) for ln in lines)
     assert got["buttons"] == (["Stop sharing", "Skip"] if take_back else ["Share", "Skip"])
     for shown in (card, got["opened"], telegram.visible(got["imessage"])):
         assert PASSWORD not in shown and "shift-lead" not in shown

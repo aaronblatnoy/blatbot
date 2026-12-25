@@ -27,7 +27,10 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-HEADERS = ("From", "To", "Cc", "Date", "Subject")
+from . import channels
+
+HEADERS = channels.EMAIL.original     # from the one table of channels
+NO_SUBJECT = "(no subject)"           # what a card shows for an email draft that has none: the line is always there
 BODY_MAX = 20_000          # characters of the newest body kept in a card's status (the whole is in its file)
 CUT_LINE = "…"           # the last line of a body cut to fit (no file carries the rest: gate/cardspec.py)
 

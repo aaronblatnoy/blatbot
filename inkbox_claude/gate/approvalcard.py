@@ -166,7 +166,7 @@ def came_from(req: Any, c: Dict[str, Any], manager: Any = None) -> Dict[str, Any
     shows it (cardspec.ORIGINALS) or None, "rests_on": whether something came in, "missing", "notes", "talk": the
     conversation the ask leans on, opened}."""
     from .. import telegram
-    from . import askcard, cardspec, prepare, readycard
+    from . import askcard, cardspec, channels, prepare, readycard
     status = _status(req)
     p = status.get("prepare") or {}
     item = p.get("item") or {}
@@ -201,8 +201,7 @@ def came_from(req: Any, c: Dict[str, Any], manager: Any = None) -> Dict[str, Any
         place = where or cardspec._system_of(feed) or "a chat"
         pieces = [who, place, when]
         if words:
-            out["original"] = {"kind": "chat", "lines": [("From", who), ("In", place), ("Date", when)], "body": words,
-                               "link": ""}
+            out["original"] = cardspec.chat_original(channels.of(feed, item), [{"sender": who, "when": when, "text": words}])
     elif feed in prepare.MAIL_SOURCES and (item or p.get("email")):
         out["rests_on"] = True
         pieces = [who, "email", when]
@@ -226,10 +225,21 @@ def came_from(req: Any, c: Dict[str, Any], manager: Any = None) -> Dict[str, Any
         place = where or _surface(req)
         pieces = [who, place, when]
         if words:
-            lines = [("From", who), ("In", place or "a chat"), ("Date", when)]
-            out["original"] = {"kind": "chat", "lines": [(n, v) for n, v in lines if v], "body": words, "link": ""}
+            ch = channels.of(mode=getattr(req, "mode", ""))
+            out["original"] = _asked_by_email(req, who, when, words) if ch is channels.EMAIL else \
+                cardspec.chat_original(ch, [{"sender": who, "when": when, "text": words}])
     out["source"] = " · ".join(dict.fromkeys(_one(x) for x in pieces if _one(x)))
     return out
+
+
+def _asked_by_email(req: Any, who: str, when: str, words: str) -> Dict[str, Any]:
+    """An email sent to the assistant that asked for this, from what its request keeps of it."""
+    from inkbox_claude import instance
+    from . import channels
+    values = {"From": who, "To": f"{instance.ASSISTANT} <{instance.ASSISTANT_EMAIL}>", "Date": when,
+              "Subject": _one(getattr(req, "subject", ""))}
+    return {"kind": "email", "channel": channels.EMAIL.key, "body": words, "link": "",
+            "lines": [(h, values[h]) for h in channels.EMAIL.original if values.get(h)]}
 
 
 def _email(req: Any, p: Dict[str, Any], item: Dict[str, Any], feed: str, fact: Dict[str, Any]

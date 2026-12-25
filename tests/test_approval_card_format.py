@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -112,7 +113,8 @@ def test_each_approval_is_laid_out_as_a_suggested_task_under_its_own_header(m, n
     # The suggested card's order: the header, what set it off, the original, the work under the write's own phrase.
     o, w = lines.index("Original message"), lines.index(phrase)
     assert 2 < o < w
-    assert lines[o + 1:o + 3] == ["From: You", "In: Telegram"] and "Message: Let the crew know about Saturday" in lines[o:w]
+    # Said on Telegram, so it reads as a chat does: who, when and their words, never an email's From / To / Date block.
+    assert re.fullmatch(r"You, \d+:\d\d [AP]M: Let the crew know about Saturday", lines[o + 1]) and not lines[o + 2]
     assert labels(markup) == [button, "Edit", "Skip"]
     data = cardspec.task_data(m, req, "held")
     assert cardspec.kind_of(req) == "held" and cardspec.validate("held", text, markup, [], task=data) == []

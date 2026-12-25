@@ -55,7 +55,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from . import ownertext
+from . import channels, ownertext
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +120,9 @@ HEADLINE_MAX = 90
 # opened, never cut and never summarized (an email's included).
 _MESSAGE_KINDS = {"email", "text", "Telegram", "WhatsApp", "message", "post", "call", "iMessage"}
 _SUBJECT_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|sv)\s*(?:\[\d+\])?\s*:\s*)+", re.I)
-_SURFACE = {"email": "email", "sms": "text", "imessage": "text", "whatsapp": "WhatsApp",
-            "telegram": "Telegram", "voice": "call"}
+# What a held message on each surface is called, from the one table of channels (gate/channels.py).
+_SURFACE = {k: channels.CHANNELS[k].kind or channels.CHANNELS[k].word for k in (
+    "email", "sms", "imessage", "whatsapp", "telegram", "voice")}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2301,27 +2302,29 @@ def plain_offer_data(req: Any, rid: int, words: str = "") -> Dict[str, Any]:
             "more": words or title}
 
 
-_SURFACE_WORD = {"mail": "email", "calendar": "invite", "coursework": "coursework", "telegram": "Telegram"}
+_SURFACE_WORD = {"calendar": "invite", "coursework": "coursework"}      # what is not a message from someone
 
 
 def _surface_of(source: str) -> str:
-    from . import feedspecs, prepare
-    if source in prepare.MAIL_SOURCES:
-        return "email"
-    if source in prepare.CHAT_SOURCES:
-        return "message"
-    spec = feedspecs.by_name().get(str(source or ""))
-    if spec is not None and spec.name_f:
-        return "contact form"        # a source whose items are messages people wrote through a form
+    """The word of where an item came from: its channel's own (gate/channels.py), else what kind of thing it is."""
+    ch = channels.for_source(source)
+    if ch is not None and (ch is not channels.CHAT or source in _chat_sources()):
+        return ch.word
     return _SURFACE_WORD.get(source, "")
 
 
-def offer_trigger(sources: List[Dict[str, Any]], why: str = "") -> str:
-    """The ↩ line of a suggestion: what prompted it, with who and when (from the facts it rests on), else why now."""
+def _chat_sources() -> tuple:
+    from . import prepare
+    return prepare.CHAT_SOURCES
+
+
+def offer_trigger(sources: List[Dict[str, Any]], why: str = "", place: str = "") -> str:
+    """The ↩ line of a suggestion: what prompted it, with who and when (from the facts it rests on), else why now.
+    `place`: the group it was said in, named instead of the channel."""
     from . import cardtemplates
     lines: List[str] = []
     for f in sources:
-        surface = _surface_of(str(f.get("source") or ""))
+        surface = place or _surface_of(str(f.get("source") or ""))
         if f.get("mailbox") and f.get("to_owner") is None:
             # A deal-team thread whose recipients are not known: whose mailbox it is in, on the source line.
             surface = f"{surface or 'email'} in {ownertext.one_line(str(f['mailbox']), 60)}'s mailbox"
@@ -2505,6 +2508,16 @@ def _product_of_draft(att: Optional[Dict[str, Any]], fact: Dict[str, Any], surfa
             "items": [f"Draft: {ownertext.one_line(words)}"]}
 
 
+def _message_product(ch: Any, resp: Dict[str, Any], fact: Dict[str, Any]) -> Dict[str, Any]:
+    """The message a chat offer would send, under its channel's own header lines (gate/channels.py)."""
+    from . import writekinds
+    resp = channels.fit(ch, resp)
+    values = {"To": ", ".join(resp.get("to") or []) or ownertext.one_line(str(fact.get("from") or "")),
+              "On": ch.shown_on}
+    return {"heading": writekinds.WOULD[ch.answer], "channel": ch.key, "body": resp["body"],
+            "lines": [(f, values[f]) for f in ch.draft if values.get(f)]}
+
+
 def your_change(offer: Dict[str, Any]) -> List[str]:
     """His last change to an offer (Edit), as its card's note: the steps it changed are behind More or in the record,
     so what he changed is said on the card at rest."""
@@ -2525,11 +2538,11 @@ def offer_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req:
     if not plan and would:
         plan = [would]
     sources = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
-    trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or "")))
-    source = trig[len(cardtemplates.TRIGGER_MARK):].strip() if trig.startswith(cardtemplates.TRIGGER_MARK) else trig
     atts = [a for a in (offer.get("attachments") or []) if isinstance(a, dict)]
     orig = next((a for a in atts if a.get("kind") == "original"), None)
     draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
+    trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or ""), str((orig or {}).get("place") or "")))
+    source = trig[len(cardtemplates.TRIGGER_MARK):].strip() if trig.startswith(cardtemplates.TRIGGER_MARK) else trig
     fact = sources[0] if sources else {}
     first = next((f for f in offer.get("from_items") or [] if isinstance(f, dict)), {})
     item = first.get("item") if isinstance(first.get("item"), dict) else {}
@@ -2542,14 +2555,20 @@ def offer_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req:
     from . import writekinds
     writes = [{"label": b["text"], "data": b["callback_data"], "own": True}
               for b in writekinds.action_buttons(rid, actions)]
-    notes = ([] if writes else [NEEDS_WORDS]) + your_change(offer)
+    from . import replydraft
+    ch = channels.of_offer(offer)
+    resp = offer.get(replydraft.FIELD)
+    message_ = channels.is_chat(ch) and replydraft.suggests_reply(offer) and not replydraft.problems(resp, channel=ch)
+    blank = replydraft.notes_for(replydraft.clean(resp)) if message_ else []
+    notes = (blank or ([] if writes else [NEEDS_WORDS])) + your_change(offer)
     return {"kind": "suggestion", "rid": int(rid),
             "actions": [title, cardtemplates.checked(title, req=req, kind="suggestion", log=not _READ_ONLY.get(),
                                                      body=would), offer_title(req) if req is not None else ""],
             "source": source or ("Something I noticed for you" if not rests else ""), "rests_on": rests,
             "original": original, "missing": missing or ("it was not read" if rests and original is None else ""),
             "done": False, "steps": plan,
-            "product": _product_of_draft(draft_att, fact, _surface_of(src) if src else ""),
+            "product": _message_product(ch, replydraft.clean(resp), fact) if message_ else
+            _product_of_draft(draft_att, fact, _surface_of(src) if src else ""),
             "will_do": [], "notes": notes, "writes": writes, "edit": True,
             "more": no_ids(ownertext.one_line(str(offer.get("task") or ""))), "quiet": _READ_ONLY.get()}
 
@@ -2564,6 +2583,8 @@ def offer_is_email(offer: Dict[str, Any]) -> bool:
     email (a deal-team application's reply task), or it suggests a reply and carries it (replydraft.suggests_reply):
     every card that suggests a reply is laid out with its original and its draft reply (gate/cardspec.py)."""
     from . import replydraft
+    if channels.is_chat(channels.of_offer(offer)):
+        return False                 # answered by a chat message: a suggested task, its message under its own lines
     if replydraft.offer_rests_on_email(offer):
         return True
     if replydraft.suggests_reply(offer) and replydraft.valid(offer.get(replydraft.FIELD)):

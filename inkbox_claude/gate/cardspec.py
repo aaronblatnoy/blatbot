@@ -85,9 +85,17 @@ logger = logging.getLogger(__name__)
 
 # -- the labels ------------------------------------------------------------------------------------------------
 
-ORIGINAL = "Original email"
-ORIGINAL_MESSAGE = "Original message"  # a person's message from a source that is not a mailbox (a contact form)
-ORIGINAL_LABELS = (ORIGINAL, ORIGINAL_MESSAGE)
+from . import channels  # noqa: E402 - what differs by channel, defined once
+
+
+def original_label(ch: Optional[channels.Channel]) -> str:
+    """The heading of an original from this channel: "Original email", "Original message", "Original text"."""
+    return "Original " + (ch or channels.CHAT).thing
+
+
+ORIGINAL = original_label(channels.EMAIL)
+ORIGINAL_MESSAGE = original_label(channels.FORM)  # a person's message from a source that is not a mailbox
+ORIGINAL_LABELS = tuple(dict.fromkeys(original_label(c) for c in channels.CHANNELS.values()))
 DRAFT = "Draft reply"                 # the name of a draft kept as an attachment (gate/originals.py), not a heading
 SENT = "Reply sent"
 SAVED = "Draft saved"
@@ -112,15 +120,15 @@ WILL_DO = "Will do"                   # an agent's work at rest: a short list (g
 BRIEF = "Brief"                       # behind More: the whole brief the agent is given
 RUNS = "Runs"                         # behind More: what the action runs, as Edit would change it
 SHORT_LABELLED = 80                   # content this short, on one line, goes on its label's own line
-SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE) + RESPONSE_LABELS + (
+SECTION_LABELS = ORIGINAL_LABELS + (WHAT_I_DID, WHAT_I_WOULD_DO, DONE) + RESPONSE_LABELS + (
     RESULT,) + tuple(WOULD.values())
 ARROW = "→"
-HEADERS = ("From", "To", "Cc", "Date", "Subject")
+HEADERS = channels.EMAIL.original           # every header line is from the one table of channels (gate/channels.py)
 # The lines every original on a card has, under either heading (the owner, 2026-12-19, of a card whose original read
 # From and Date with nothing between: "Needs to be a 'To' under the from and above date."): who wrote it, and who or
 # where it was sent to (an email's own To; a message from any other source, where it was sent: originals.sent_to).
-ORIGINAL_MUST = ("From", "To")
-DRAFT_HEADERS = ("From", "To", "Cc", "Subject")
+ORIGINAL_MUST = channels.EMAIL.original_must
+DRAFT_HEADERS = tuple(h for h in channels.EMAIL.draft if h != "Bcc")
 OPEN_EMAIL = "Open the email"
 COULD_NOT_SHOW = "Could not be shown: {what}"
 NOTES_MAX = 2
@@ -173,7 +181,7 @@ def sections_of(steps_label: str = WHAT_I_DID, *, steps: bool = True, response: 
          "labels": tuple(v for k, v in WOULD.items() if k != "reply"),
          "rule": "that write under its own phrase: the plain sentence of what the held call does; for a change, what "
                  "it changes from and to. Never beside a reply: that is a second task"},
-        {"name": "response", "required": response, "label": REPLY_HEADING, "headers": DRAFT_HEADERS, "must": ("To",),
+        {"name": "response", "required": response, "label": REPLY_HEADING, "headers": DRAFT_HEADERS, "must": channels.EMAIL.draft_must,
          "rule": "the header lines right under the label (no Date), then one blank line, then the reply whole"},
         {"name": "result", "required": False, "label": RESULT, "rule": "a result about an email: its words, whole when "
          "they fit, else cut at a paragraph end with the rest in the messages under the card"},
@@ -347,9 +355,13 @@ _LABEL_ALONE_RE = re.compile(r"^[A-Z][\w'’ -]{0,40}:$")
 def _header_block(msg: Dict[str, Any], names: Sequence[str], where: str, guard: Callable[[str], str]) -> List[str]:
     from . import emailcard
     out = []
-    for name, value in emailcard.header_lines(msg, draft="Date" not in names):
-        if name in names and value:
-            out.append(_bold(f"{name}:", where) + " " + guard(value))
+    draft = "Date" not in names
+    values = dict(emailcard.header_lines(msg, draft=draft))
+    if draft and channels.EMAIL.has_subject:
+        values.setdefault("Subject", emailcard.NO_SUBJECT)      # an email always says its subject, or that it has none
+    for name in names:
+        if values.get(name):
+            out.append(_bold(f"{name}:", where) + " " + guard(values[name]))
     return out
 
 
@@ -464,12 +476,12 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         body = guard(_body_of(msg, draft=False))
         return "\n".join(heads) + "\n\n" + labelled(MESSAGE, body or "(no text)", where)
 
-    original_label = ORIGINAL_MESSAGE if data.get("original_label") == ORIGINAL_MESSAGE else ORIGINAL
+    heading = ORIGINAL_MESSAGE if data.get("original_label") == ORIGINAL_MESSAGE else ORIGINAL
 
     def original_part() -> str:
         if orig is None:
             return ""
-        whole = _bold(original_label, where) + "\n" + "\n\n".join(one_email(m) for m in [orig] + earlier)
+        whole = _bold(heading, where) + "\n" + "\n\n".join(one_email(m) for m in [orig] + earlier)
         return whole + ("\n\n" + _bold("Link:", where) + " " + link(url, OPEN_EMAIL, where)
                         if url and _size(whole) > LONG_ORIGINAL else "")
 
@@ -481,7 +493,7 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     if orig is not None and str(data.get("partial") or "").strip():
         missing.append(ownertext.one_line(str(data["partial"])))
     if orig is None:
-        missing.append("the " + original_label.lower() + (f" ({ownertext.one_line(str(data['missing']))})"
+        missing.append("the " + heading.lower() + (f" ({ownertext.one_line(str(data['missing']))})"
                                                           if data.get("missing") else ""))
     if resp is None and not own:
         missing.append("the draft reply")
@@ -549,10 +561,13 @@ ORIGINAL_OPENING = "Original "
 # The kinds of original, each with its own header lines in their fixed order and the ones it must have. One table:
 # the builder places only these lines (each with a value the record carries) and the check holds a card to them.
 ORIGINALS: Dict[str, Dict[str, Any]] = {
-    "email": {"thing": "email", "headers": ("From", "To", "Cc", "Date", "Subject"), "must": ("From", "To"),
+    # What people write is laid out as its channel is (gate/channels.py). A chat has no header lines: each message is one
+    # line, who wrote it and when, then their words; its heading is its own channel's ("Original text").
+    "email": {"thing": channels.EMAIL.thing, "headers": channels.EMAIL.original, "must": channels.EMAIL.original_must,
               "words": "Message"},
-    "form": {"thing": "message", "headers": ("From", "To", "Date"), "must": ("From", "To"), "words": "Message"},
-    "chat": {"thing": "message", "headers": ("From", "In", "Date"), "must": ("From", "In"), "words": "Message"},
+    "form": {"thing": channels.FORM.thing, "headers": channels.FORM.original, "must": channels.FORM.original_must,
+             "words": "Message"},
+    "chat": {"thing": channels.CHAT.thing, "headers": (), "must": (), "words": "", "talk": True},
     "meeting note": {"thing": "meeting note", "headers": ("Meeting", "With", "Date"), "must": ("Meeting",),
                      "words": "Note"},
     "assignment": {"thing": "assignment", "headers": ("Course", "Assignment", "Due"), "must": ("Assignment",),
@@ -731,9 +746,9 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
             # Who or where it was sent: originals.sent_to (the item's own place, the form's name, his account).
             v["To"] = originals.sent_to(source, item) or str(fact.get("mailbox") or "") or system
     elif kind == "chat":
-        v = {"From": who, "In": askcard._chat_title(item, source) if item else "", "Date": askcard.short_when(when)}
-        if not v["In"] or v["In"] == who:
-            v["In"] = system or "a chat"
+        ch = channels.of(source, item, fact)
+        said = att.get("messages") or channels.kept_talk(body, who, when)
+        return chat_original(ch, said, link_=link_)
     elif kind == "meeting note":
         people = fact.get("attendees") or item.get("attendees") or []
         v = {"Meeting": title, "With": ", ".join(str(x) for x in people if str(x).strip()),
@@ -766,6 +781,17 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
     lines = [(n, " ".join(str(v.get(n) or "").split())) for n in ORIGINALS[kind]["headers"]
              if " ".join(str(v.get(n) or "").split())]
     return {"kind": kind, "lines": lines, "body": str(body or "").strip(), "link": str(link_ or "")}
+
+
+def chat_original(ch: Optional[channels.Channel], messages: Sequence[Dict[str, Any]], *, link_: str = ""
+                  ) -> Optional[Dict[str, Any]]:
+    """The original of something said in a chat, as its card shows it: each message ({sender, when, text}, `when` a
+    moment or already in words) as one line, who, when and their words. None when nothing was said."""
+    said = channels.talk(messages)
+    if not said:
+        return None
+    return {"kind": "chat", "channel": (ch or channels.CHAT).key, "lines": [], "talk": said,
+            "body": "\n".join(t for _w, _a, t in said), "link": str(link_ or "")}
 
 
 def _too_long(line: Any) -> str:
@@ -884,7 +910,7 @@ def task_header(data: Dict[str, Any], req: Any = None) -> str:
 
 def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[str, str]:
     """(the text of one suggested task at rest, the same opened by More (the steps and what the action runs) or "")."""
-    from . import askcard, cardids, cardrules, outline, ownertext
+    from . import askcard, cardids, cardrules, emailcard, outline, ownertext
     data = rested(data)
     call = data.get("call") if isinstance(data.get("call"), dict) else {}
 
@@ -930,6 +956,13 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
         if orig is None:
             return ""
         spec = ORIGINALS.get(str(orig.get("kind") or "item")) or ORIGINALS["item"]
+        if spec.get("talk"):
+            said = [_bold(f"{one(', '.join(x for x in (who, when) if x))}:", where) + " " + guard(text)
+                    for who, when, text in orig.get("talk") or []]
+            url = str(orig.get("link") or "")
+            return "\n".join([_bold(original_heading(orig), where)] + said) + (
+                "\n" + _bold("Link:", where) + " " + link(url, "Open the message", where)
+                if url and _size("".join(said)) > LONG_ORIGINAL else "")
         body = guard(str(orig.get("body") or "").strip())
         url = str(orig.get("link") or "")
         more = link(url, f"Open the {spec['thing']}", where) if url and _size(body) > LONG_ORIGINAL else ""
@@ -956,7 +989,12 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None) -> Tuple[st
         short = [listed(spec["words"] or DETAIL, prod["short"])] if prod.get("short") else []
         content = "\n".join(short + ([labelled(spec["words"], body, where)] if spec["words"] and body else []) + items + (
             [labelled(str(prod.get("words") or DETAIL), whole, where)] if whole else []))
-        heads = lines_of(prod.get("lines") or [])
+        pairs = [(n, v) for n, v in prod.get("lines") or [] if str(v or "").strip()]
+        named = [n for n, _v in pairs]
+        dch = _draft_channel(heading, [f"{n}: {v}" for n, v in pairs], prod)
+        if dch is not None and "Subject" in dch.draft_must and "Subject" not in named:
+            pairs.append(("Subject", emailcard.NO_SUBJECT))     # an email always says its subject, or that it has none
+        heads = lines_of(pairs)
         if prod.get("link"):
             # A pull request by its number, which opens it.
             heads = [_bold("Pull request:", where) + " " + link(str(prod["link"]), "Number " + one(v), where)
@@ -1225,6 +1263,7 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
         out.append("an identifier")
     if _size(raw) > _tg().CARD_FIT:
         out.append(TOO_LONG)
+    out.extend(channel_problems(lines, task=task, reply=reply))
     if reply is not None:
         out.extend(reply_problems(kind, raw, reply))
     if tasks_on(buttons, str(kind or "")) > 1 or any(ln.strip() == ALSO for ln in lines):
@@ -1640,7 +1679,15 @@ def _task_heading(stripped: List[str], raw_lines: List[str], tg: bool, test: Cal
     return (plain[0], not tg) if plain else (None, True)
 
 
-_ORIGINAL_LABELS = {ORIGINAL_OPENING + k["thing"] for k in ORIGINALS.values()}
+_ORIGINAL_LABELS = {ORIGINAL_OPENING + k["thing"] for k in ORIGINALS.values()} | set(ORIGINAL_LABELS)
+
+
+def original_heading(orig: Dict[str, Any]) -> str:
+    """The heading of an original by its record: its channel's word, else its kind's."""
+    ch = channels.get(orig.get("channel"))
+    if ch is not None:
+        return original_label(ch)
+    return ORIGINAL_OPENING + (ORIGINALS.get(str(orig.get("kind") or "item")) or ORIGINALS["item"])["thing"]
 
 
 def _is_original_label(line: str) -> bool:
@@ -1846,6 +1893,109 @@ def _note_label_problems(noted: List[str], starts: Sequence[str]) -> List[str]:
     return out
 
 
+_TIME = r"(?:[A-Z][a-z]{2} \d{1,2}/\d{1,2} )?\d{1,2}:\d{2} [AP]M"        # askcard.short_when
+_TALK_RE = re.compile(rf"^(?P<who>[^:\n]{{1,160}}?)(?:, {_TIME})?: \S")
+_RAW_TIME_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
+
+# What the check says when a card is not what its channel is (gate/channels.py). It runs on every card, whatever its kind.
+CHANNEL_RULES: Dict[str, str] = {
+    "label": "the original labelled {got!r}, not {want!r}: it came by {channel}",
+    "forbidden": "a {field!r} line in the {block!r} block: {channel} has none",
+    "missing": "no {field!r} line in the {block!r} block: {channel} has one",
+    "talk": "a chat message not shown as who, when and their words ({line!r})",
+    "raw time": "a raw timestamp on the card ({line!r})",
+}
+
+
+def channel_rule(name: str, **kw: Any) -> str:
+    return CHANNEL_RULES[name].format(**kw)
+
+
+def _talk_problems(stripped: List[str], at: int, stop: int) -> List[str]:
+    """An original from a chat: right under its heading, one line per message, never an email's header lines."""
+    line = stripped[at + 1] if at + 1 < stop else ""
+    m = _TALK_RE.match(line)
+    if not m or m.group("who") in channels.FIELDS + (MESSAGE,):
+        return [channel_rule("talk", line=line[:60])]
+    return []
+
+
+def _head_fields(stripped: List[str], at: int, stop: int) -> List[str]:
+    out = []
+    for ln in stripped[at + 1:stop]:
+        m = _HEADER_LINE_RE.match(ln)
+        if not m or m.group(1) not in channels.FIELDS:
+            break
+        out.append(m.group(1))
+    return out
+
+
+def _draft_channel(heading: str, block: List[str], product: Dict[str, Any]) -> Optional[channels.Channel]:
+    """The channel a draft on a card goes out on: the record's, else what its own lines name (On; an email's own)."""
+    if channels.get(product.get("channel")):
+        return channels.get(product["channel"])
+    on = next((ln[3:].strip() for ln in block if ln.startswith("On:")), "")
+    if on:
+        return channels.by_on(on)
+    return channels.EMAIL if heading in RESPONSE_LABELS else None
+
+
+def channel_problems(lines: Sequence[str], *, task: Optional[Dict[str, Any]] = None,
+                     reply: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Every way a card's original and its draft are not what their channels are: a wrong heading, a header line the
+    channel does not have, one it needs, a chat laid out as an email, and a raw timestamp for when it was said.
+    `lines`: the card as he sees it; the channels are read from the record (`task`, `reply`)."""
+    out: List[str] = []
+    stripped = [str(ln).strip() for ln in lines]
+    heads = set(SECTION_LABELS) | set(PRODUCTS) | _ORIGINAL_LABELS
+    at = [i for i, ln in enumerate(stripped) if ln in heads and (i == 0 or not stripped[i - 1])]
+
+    def stop(i: int) -> int:
+        return next((h for h in at if h > i), len(stripped))
+    orig = (task or {}).get("original") if isinstance((task or {}).get("original"), dict) else {}
+    prod = (task or {}).get("product") if isinstance((task or {}).get("product"), dict) else {}
+    ch = channels.get(orig.get("channel")) or channels.get((reply or {}).get("channel"))
+    o = next((i for i in at if stripped[i] in _ORIGINAL_LABELS), None)
+    if o is not None and ch is not None:
+        want = original_label(ch)
+        if stripped[o] != want:
+            out.append(channel_rule("label", got=stripped[o], want=want, channel=ch.word))
+        fields = _head_fields(stripped, o, stop(o))
+        if ch.talk:
+            out.extend(channel_rule("forbidden", field=f, block=stripped[o], channel=ch.word) for f in fields)
+            out.extend(_talk_problems(stripped, o, stop(o)))
+        else:
+            out.extend(channel_rule("forbidden", field=f, block=stripped[o], channel=ch.word)
+                       for f in fields if f not in ch.original)
+            out.extend(channel_rule("missing", field=f, block=stripped[o], channel=ch.word)
+                       for f in ch.original_must if f not in fields)
+    for i in at:
+        if stripped[i] not in RESPONSE_LABELS + (WOULD["message"],):
+            continue
+        block = stripped[i + 1:stop(i)]
+        dch = _draft_channel(stripped[i], block, prod if prod.get("heading") == stripped[i] else {})
+        if dch is None:
+            continue
+        fields = _head_fields(stripped, i, stop(i))
+        out.extend(channel_rule("forbidden", field=f, block=stripped[i], channel=dch.word)
+                   for f in fields if f in dch.draft_never)
+        out.extend(channel_rule("missing", field=f, block=stripped[i], channel=dch.word)
+                   for f in dch.draft_must if f not in fields)
+    # A raw timestamp is refused where the card itself says when something was said: its ↩ line and the frame of its
+    # original. Someone's own words, and what a held call carries, may hold one.
+    own = " ".join(str(x or "") for x in (orig.get("body"), (reply or {}).get("original")))
+    for i, ln in enumerate(stripped):
+        m = _RAW_TIME_RE.search(ln)
+        if m and (ln.startswith("↩") or (o is not None and o < i < stop(o) and m.group(0) not in own and
+                                         _FRAME_RE.match(ln[:m.start()]))):
+            out.append(channel_rule("raw time", line=ln[:60]))
+            break
+    return list(dict.fromkeys(out))
+
+
+_FRAME_RE = re.compile(r"^(?:(?:Date|When|Due): *|[^:\n]{1,80}[(,] *)$")     # up to a time the card itself says
+
+
 def _original_block(stripped: List[str], raw_lines: List[str], at: int, stop: int, tg: bool,
                     task: Optional[Dict[str, Any]]) -> List[str]:
     """The original's block held to its own kind's header lines (ORIGINALS): the record's kind when the record is
@@ -1855,12 +2005,19 @@ def _original_block(stripped: List[str], raw_lines: List[str], at: int, stop: in
     orig = (task or {}).get("original") if isinstance((task or {}).get("original"), dict) else None
     if orig is not None:
         want = str(orig.get("kind") or "item")
-        if want in ORIGINALS and label != ORIGINAL_OPENING + ORIGINALS[want]["thing"]:
-            return [task_rule("original kind", got=label, want=ORIGINAL_OPENING + ORIGINALS[want]["thing"])]
-    kinds = [want] if want in ORIGINALS else [k for k, v in ORIGINALS.items() if ORIGINAL_OPENING + v["thing"] == label]
+        if want in ORIGINALS and label != original_heading(orig):
+            return [task_rule("original kind", got=label, want=original_heading(orig))]
+    kinds = [want] if want in ORIGINALS else [k for k, v in ORIGINALS.items() if ORIGINAL_OPENING + v["thing"] == label
+                                              or (v.get("talk") and label in ORIGINAL_LABELS and label != ORIGINAL)]
     first: List[str] = []
     for k in kinds:
         spec = ORIGINALS[k]
+        if spec.get("talk"):
+            got = _talk_problems(stripped, at, stop)
+            if not got:
+                return []
+            first = first or got
+            continue
         got = _block(stripped, raw_lines, at, stop, spec["headers"], spec["must"], label, tg,
                      body=k not in WORDS_OPTIONAL) + _content_problems(stripped, at, stop, spec["words"], label)
         if not got:
@@ -2321,6 +2478,12 @@ def _offer_reply(offer: Dict[str, Any]) -> Dict[str, Any]:
         who = str(first["from"])
     from . import askcard
     to = emailcard.people((originals.with_recipient(msg or {}, *askcard.offer_place(offer)) or {}).get("to") or [])
+    ch = channels.of_offer(offer)
+    if channels.is_chat(ch):
+        said = [m for m in (orig or {}).get("messages") or [] if isinstance(m, dict)]
+        words = "\n".join(str(m.get("text") or "") for m in said) or str(first.get("says") or words)
+        return {"label": original_label(ch), "channel": ch.key, "from": who, "to": to or who, "when": when,
+                "original": words, "response": channels.fit(ch, resp), "bundled": False}
     return {"label": ORIGINAL if replydraft.offer_on_mail(offer) else ORIGINAL_MESSAGE, "from": who, "to": to,
             "when": when, "original": words, "response": resp, "bundled": False}
 
@@ -2373,6 +2536,41 @@ def _to_under_from(block: List[str]) -> bool:
     return t == f + 1 and ("Date" not in heads or heads.index("Date") > t)
 
 
+def _chat_reply_problems(ch: channels.Channel, text: str, reply: Dict[str, Any], body: str) -> List[str]:
+    """The reply rules of a card that answers a chat message, in its channel's own form: the original under its heading,
+    who wrote it and when on its lines, and the message whole under what I would do with it."""
+    out = [reply_rule("bad draft", problem=p) for p in channels.form_problems(ch, reply.get("response"), "draft")]
+    lines = [ln.strip() for ln in _visible(str(text or "")).split("\n")]
+    if any(ln.lstrip("0123456789. ").startswith(COULD_NOT_PREPARE) for ln in lines):
+        out.append(reply_rule("could not prepare"))
+    o, o_end = _section(lines, ORIGINAL_LABELS)
+    if o is None:
+        out.append(reply_rule("no original shown"))
+    else:
+        block = lines[o + 1:o_end]
+        who = " ".join(str(reply.get("from") or "").split())
+        if lines[o] != original_label(ch):
+            out.append(reply_rule("original label", got=lines[o], want=original_label(ch)))
+        said = next((m.group("who") for m in map(_TALK_RE.match, block) if m), "")
+        if generic_sender(who) or generic_sender(said):
+            out.append(reply_rule("generic sender", who=said or who))
+        elif not any(_norm_words(n) in _norm_words(who) for n in [said]):
+            out.append(reply_rule("no sender", who=who))
+        if str(reply.get("when") or "").strip() and not re.match(rf"^[^:\n]*, {_TIME}: ", block[0] if block else ""):
+            out.append(reply_rule("no when"))
+        first = _norm_words(_first_line(reply.get("original")))[:60]
+        if first and first not in _norm_words(" ".join(block)):
+            out.append(reply_rule("original words"))
+    r, r_end = _section(lines, (WOULD[ch.answer],))
+    if r is None:
+        out.append(reply_rule("no draft shown"))
+    elif body.strip():
+        first = _norm_words(_first_line(body))[:60]
+        if first and first not in _norm_words(" ".join(lines[r + 1:r_end])):
+            out.append(reply_rule("draft words"))
+    return out
+
+
 def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
     """Every reply rule (REPLY_RULES) a card that suggests a reply breaks, from its rendered text and the reply its
     record carries (reply_of). Pure code."""
@@ -2385,13 +2583,17 @@ def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
     if not body.strip():
         out.append(reply_rule("no draft"))
     else:
-        out.extend(reply_rule("bad draft", problem=p) for p in replydraft.problems(resp, name="draft"))
+        out.extend(reply_rule("bad draft", problem=p) for p in replydraft.problems(
+            resp, name="draft", channel=channels.get(reply.get("channel"))))
     original = str(reply.get("original") or "")
     if not original.strip():
         out.append(reply_rule("no original"))
     recipient = " ".join(str(reply.get("to") or "").split())
     if not recipient:
         out.append(reply_rule("no recipient"))
+    ch = channels.get(reply.get("channel"))
+    if channels.is_chat(ch) and str(kind or "") in TASK_KINDS:
+        return out + _chat_reply_problems(ch, text, reply, body)
     if not is_email_kind(kind):
         out.append(reply_rule("not a reply card", kind=str(kind or "card")))
         return out

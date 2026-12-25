@@ -127,8 +127,11 @@ def test_every_kind_of_work_product_is_laid_out_in_the_one_order_and_passes_the_
     assert 2 < o < p
     # The original's own header lines, in its kind's order, right under its heading; then its words, labelled.
     names = [ln.split(":", 1)[0] for ln in lines[o + 1:lines.index("", o)]]
-    assert names == [n for n in spec["headers"] if n in names] and set(spec["must"]) <= set(names)
-    assert lines[lines.index("", o) + 1].startswith(spec["words"] + ":")
+    if spec.get("talk"):                    # a chat has none: who, when and their words (the owner, 2026-12-24)
+        assert lines[o + 1].startswith("Sam Ortiz, ") and lines[o + 1].endswith("M: Can someone post the regatta times?")
+    else:
+        assert names == [n for n in spec["headers"] if n in names] and set(spec["must"]) <= set(names)
+        assert lines[lines.index("", o) + 1].startswith(spec["words"] + ":")
     # No steps on the card at rest; the buttons name the writes, then Edit and Skip.
     assert cardspec.WHAT_I_DID not in lines and cardspec.WHAT_I_WOULD_DO not in lines and full == ""
     assert [b["text"] for row in markup for b in row][-2:] == ["Edit", "Skip"]
@@ -137,8 +140,8 @@ def test_every_kind_of_work_product_is_laid_out_in_the_one_order_and_passes_the_
 
 def test_the_original_of_each_kind_has_its_own_header_lines(monkeypatch):
     chat = _chat()
-    assert chat["kind"] == "chat" and [n for n, _ in chat["lines"]] == ["From", "In", "Date"]
-    assert dict(chat["lines"])["In"] == "Lakeside crew"
+    assert chat["kind"] == "chat" and chat["lines"] == [] and chat["channel"] == "telegram"
+    assert [(who, words) for who, _when, words in chat["talk"]] == [("Sam Ortiz", "Can someone post the regatta times?")]
     monkeypatch.setattr(cardspec, "_system_of", lambda source: "Lakeside Rowing site")   # the form's own name
     form = cardspec.original_of("", {"from": "Jordan Lee", "from_address": "jordan@example.org", "when": WHEN},
                                 {"kind": "original", "of": "item", "text": "Could we meet Tuesday?",
@@ -157,7 +160,7 @@ def test_the_original_of_each_kind_has_its_own_header_lines(monkeypatch):
     assert [n for n, _ in assignment["lines"]][:2] == ["Course", "Assignment"]
     # The table is one place: every kind's required lines are among its own, and only an email has a Subject.
     for kind, spec in cardspec.ORIGINALS.items():
-        assert set(spec["must"]) <= set(spec["headers"]) and spec["words"]
+        assert set(spec["must"]) <= set(spec["headers"]) and bool(spec["words"]) != bool(spec.get("talk"))
         assert ("Subject" in spec["headers"]) is (kind == "email")
 
 
@@ -205,7 +208,9 @@ BROKEN = [
     ("a note with no label", lambda t: t + "\n\n" + replydraft.NOT_CHECKED, "a note with no 'Note:' label"),
     ("free text between blocks", lambda t: t.replace("\n\n" + B0 + "Original", "\n\nSome words.\n\n" + B0
                                                      + "Original", 1), "free text between blocks"),
-    ("a wrong header line", lambda t: t.replace(B0 + "In:" + B1, B0 + "Subject:" + B1, 1), "an unknown header line"),
+    ("a wrong header line", lambda t: t.replace(B0 + "Original message" + B1, B0 + "Original message" + B1 + "\n" + B0
+                                                + "Subject:" + B1 + " Times", 1),
+     "a 'Subject' line in the 'Original message' block"),
 ]
 
 

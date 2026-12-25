@@ -2696,7 +2696,7 @@ def test_confirmation_fallback_is_plain(tmp_path):
     text = sent[-1][1]
     # What it will do, who asked, their words, then the event (2026-12-24), on iMessage as plain text.
     assert text.startswith("Approval needed: Cancel Sam Rivera and Lakeside at HVC (Quant)\n\n↩ Sarah Kim · iMessage")
-    assert "Message: hey can we push the meeting to 4" in text
+    assert re.search(r"Original message\nSarah Kim, \d+:\d\d [AP]M: hey can we push the meeting to 4", text)
     assert "When: Fri 10/2 3:00 PM" in text and "Why" not in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
@@ -2717,12 +2717,12 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
     head = "Approval needed: Email Sarah Kim about Meeting"
     tail = "To: Sarah Kim\nSubject: Meeting\n\nMessage: 4pm works."
     assert sent[-1][1].splitlines()[0] == head and tail in sent[-1][1]
-    assert "Message: hey can we push the meeting to 4" in sent[-1][1]
+    assert re.search(r"Original message\nSarah Kim, \d+:\d\d [AP]M: hey can we push the meeting to 4", sent[-1][1])
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)
     asyncio.run(m.ask_confirmation(req, status))
     assert sent[-1][1].splitlines()[0] == head and tail in sent[-1][1]
-    assert "Message: hey can we push the meeting to 4" in sent[-1][1]
+    assert re.search(r"Original message\nSarah Kim, \d+:\d\d [AP]M: hey can we push the meeting to 4", sent[-1][1])
     assert gm._draft_text({"internal_option": True}) == (
         "There's a message to send, but I couldn't lay out its parts plainly."
     )
