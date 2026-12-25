@@ -147,8 +147,10 @@ def _now_true(g: Dict[str, Any], evidence: str = "", store: Any = None) -> str:
 
 async def met(manager: Any, g: Dict[str, Any], evidence: str, *, say: bool = True) -> None:
     now = time.time()
-    goals._set(manager.store, g["id"], status="met", met_at=now, blocker="", blocker_detail={},
-               ask_request_id=None, last_check_at=now)
+    written = goals._set(manager.store, g["id"], status="met", met_at=now, blocker="", blocker_detail={},
+                         ask_request_id=None, last_check_at=now)
+    if not written:
+        return                  # he dropped it while its check was read
     goals.add_event(manager.store, g["id"], "met", evidence, value=1.0)
     if goalplan.is_plan(g.get("checklist")):
         from . import goallook
@@ -159,13 +161,16 @@ async def met(manager: Any, g: Dict[str, Any], evidence: str, *, say: bool = Tru
         # A subgoal met: its parent's activity is done, so the parent looks now.
         wake(manager.store, g["parent_id"], f"the subgoal {g['title']} is met")
     if say:
-        await goals.tell(manager, _now_true(g, evidence, manager.store))
+        await goals.tell(manager, _now_true(g, evidence, manager.store), goal_id=g["id"])
 
 
 async def check_goal(manager: Any, g: Dict[str, Any], now: float, *, force: bool = False,
                      allow_run: bool = True) -> Dict[str, Any]:
     """One goal, one beat. Returns what happened, for the report."""
     store = manager.store
+    if goals.is_dropped(store, g["id"]):
+        # Dropped since this look or beat read its list of goals: not looked at.
+        return {"id": g["id"], "title": g["title"], "changed": False, "result": "dropped"}
     from . import deps
     if deps.held(store, f"goal:{int(g['id'])}"):
         # It waits on something recorded (another goal, a task...): no look, no step, until that clears; the
@@ -205,7 +210,7 @@ async def check_goal(manager: Any, g: Dict[str, Any], now: float, *, force: bool
             goals.add_event(store, g["id"], "off_track", f"{mm['name']} {mm['current']:g}{unit}, target {mm['target']:g}")
             await goals.tell(manager,
                 f"{g['title']} is off track: {mm['name']} is {mm['current']:g}{unit} (target "
-                f"{'at most' if mm.get('direction') == 'at_most' else 'at least'} {mm['target']:g}{unit}).")
+                f"{'at most' if mm.get('direction') == 'at_most' else 'at least'} {mm['target']:g}{unit}).", goal_id=g["id"])
         elif not off and g.get("off_track"):
             values["off_track"] = 0
             goals.add_event(store, g["id"], "on_track", "back on track")
@@ -717,6 +722,8 @@ async def start_run(manager: Any, g: Dict[str, Any], obs: Dict[str, Any], now: f
     """The look's one run, or (activity) the run of one ready activity that needs his yes: its own
     request, so its one held write is its own card."""
     store = manager.store
+    if goals.is_dropped(store, g["id"]):
+        return None
     if activity is not None:
         ok, why = goals.may_start(store, goals.get(store, g["id"]) or g, str(activity.get("id") or ""), activity)
         if not ok:
@@ -781,8 +788,8 @@ async def after_run(manager: Any, req: Any, status: Dict[str, Any]) -> None:
     store = manager.store
     item = ((req.status or {}).get("prepare") or {}).get("item") or {}
     g = goals.get(store, int(item.get("goal_id") or 0))
-    if g is None:
-        return
+    if g is None or g["status"] == "dropped":
+        return                  # a run that ended after he dropped the goal changes nothing and says nothing
     fresh = store.get_request(req.id)
     act_id = str((item.get("activity") or {}).get("id") or "")
     if act_id and goalplan.is_plan(g.get("checklist")):
@@ -862,7 +869,8 @@ async def _after_check(manager: Any, g: Dict[str, Any], req: Any, fresh: Any, st
         question = ownertext.one_line(report.get("question") or "", 400)
         if report.get(goals.NEEDS_OWNER_KEY) and question:
             detail[HINT] = {"question": question, "choices": [str(c) for c in report.get("choices") or []][:4]}
-        goals._set(store, g["id"], status="blocked", blocker=blocker, blocker_detail=detail)
+        if not goals._set(store, g["id"], status="blocked", blocker=blocker, blocker_detail=detail):
+            return
         goals.add_event(store, g["id"], "blocked", blocker, request_id=req.id)
         if report.get(goals.NEEDS_OWNER_KEY) and question:
             await ask_once(manager, goals.get(store, g["id"]) or g, question, report.get("choices") or [])
@@ -950,6 +958,8 @@ async def ask_once(manager: Any, g: Dict[str, Any], question: str, choices: List
     goal. The question replaces the blocker's wording on the goal (the blocker's own words are kept)."""
     store = manager.store
     now = time.time() if now is None else now
+    if goals.is_dropped(store, g["id"]):
+        return None
     open_id = g.get("ask_request_id")
     if open_id:
         req = store.get_request(int(open_id))
@@ -992,6 +1002,8 @@ async def ask_once(manager: Any, g: Dict[str, Any], question: str, choices: List
     from .. import telegram
     await manager.send_to_approver(f"{telegram.BOLD[0]}{ownertext.one_line(g['title'])}.{telegram.BOLD[1]} {body}",
                                    kind="approval", ask=req.id, channel="telegram")
+    if goals.is_dropped(store, g["id"]):
+        await goals.drop(manager, g["id"], why="")      # dropped while the question went out: its card closes too
     return req.id
 
 
@@ -1077,6 +1089,8 @@ async def ask_blocked(manager: Any, now: Optional[float] = None) -> Dict[str, An
     g = waiting[0]
     key = blocker_key(g)
     data = await phrase(manager, g)
+    if goals.is_dropped(store, g["id"]):
+        return {"result": "none"}
     who = str(data.get("who") or "").strip().lower()
     detail = dict(g.get("blocker_detail") or {})
 
@@ -1110,6 +1124,8 @@ async def ask_blocked(manager: Any, now: Optional[float] = None) -> Dict[str, An
             goals.link(store, g["id"], rid, "suggestion")
             goals.add_event(store, g["id"], "step", f"offered you a task: {item['title'] or item['text']}",
                             request_id=rid)
+        if goals.is_dropped(store, g["id"]):
+            await goals.drop(manager, g["id"], why="")  # dropped while the offer went out: its card closes too
         tried("offered as a suggested task" if sent else "the suggestion was screened out")
         return {"result": "offered" if sent else "looked", "goal": g["id"], "requests": sent}
     return tried("nobody can clear it now" if who == "nobody" else "no usable answer")
@@ -1356,7 +1372,8 @@ async def after_yes(manager: Any, req: Any, status: Dict[str, Any], ok: bool, de
         if others:
             rid = int(others[0]["request_id"])
             values.update(status="waiting", ask_request_id=rid, blocker=f"waiting on your yes for #{rid}")
-    goals._set(store, g["id"], **values)
+    if not goals._set(store, g["id"], **values):
+        return default
     goals.add_event(store, g["id"], "step", f"#{req.id} after your yes: {done}", request_id=req.id)
     if goalplan.is_plan(g.get("checklist")):
         wake(store, g["id"], f"your yes on #{req.id}: {done}")
@@ -1398,7 +1415,7 @@ def triage_goals(store: Any) -> List[Dict[str, Any]]:
 
 def signal(store: Any, gid: int, text: str, request_id: Optional[int] = None) -> None:
     """A feed item that advances or threatens a goal: logged on it, and the goal is looked at next beat."""
-    if goals.get(store, gid) is None:
+    if goals.get(store, gid) is None or goals.is_dropped(store, gid):
         return
     goals.add_event(store, gid, "signal", text, request_id=request_id)
     goals._set(store, gid, next_check_at=time.time())

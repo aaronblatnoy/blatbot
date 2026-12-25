@@ -321,7 +321,11 @@ _JSON_FIELDS = {"metric": "metric_json", "done_when": "done_json", "blocker_deta
                 "checklist": "checklist_json", "notes": "notes_json", "look": "look_json"}
 
 
-def _set(store: Any, gid: int, **values: Any) -> None:
+def _set(store: Any, gid: int, *, revive: bool = False, **values: Any) -> bool:
+    """THE one write to a goal's row. A dropped goal stays exactly as the drop left it: a write to it is refused
+    (False), whoever makes it, unless the owner himself is bringing the goal back (`revive`, set only by change()).
+    The check is part of the UPDATE, so no write that read the goal before the drop can land after it (2026-12-24:
+    a run that ended eight seconds after his drop set the goal back to blocked, and it kept asking him)."""
     cols, params = ["updated_at=?"], [time.time()]
     for key, value in values.items():
         if key in _JSON_FIELDS:
@@ -334,11 +338,21 @@ def _set(store: Any, gid: int, **values: Any) -> None:
             params.append(value)
         else:
             raise ValueError(f"unknown goal field {key}")
-    _write(store, f"UPDATE goals SET {', '.join(cols)} WHERE id=?", (*params, int(gid)))
+    kept = "" if revive else " AND status<>'dropped'"
+    if not _write(store, f"UPDATE goals SET {', '.join(cols)} WHERE id=?{kept}", (*params, int(gid))):
+        logger.info("[goals] goal %s is dropped (or gone): %s not written", gid, ", ".join(values) or "nothing")
+        return False
     # A step that opens or ends, a goal met or dropped: the to-do log hears it at once (gate/todos.py).
     notify = getattr(store, "notify_change", None)
     if callable(notify):
         notify("goal", int(gid))
+    return True
+
+
+def is_dropped(store: Any, gid: Any) -> bool:
+    """Read now, never from a goal read earlier: he may have dropped it since."""
+    g = get(store, int(gid)) if gid else None
+    return g is not None and g["status"] == "dropped"
 
 
 def set_checklist(store: Any, gid: int, items: Any) -> None:
@@ -359,8 +373,8 @@ def add_note(store: Any, gid: int, text: str, *, kind: str = "worked") -> None:
     if g is None or not str(text or "").strip():
         return
     notes = (g["notes"] + [{"kind": kind, "text": ownertext.one_line(text, 300), "at": time.time()}])[-20:]
-    _set(store, gid, notes=notes)
-    add_event(store, gid, "note", text)
+    if _set(store, gid, notes=notes):
+        add_event(store, gid, "note", text)
 
 
 def _clamp_check(seconds: Any) -> float:
@@ -437,12 +451,20 @@ def _due(value: Any) -> Optional[float]:
     return dt.timestamp()
 
 
-def update(store: Any, gid: int, changes: Dict[str, Any], *, by: str = f"{_OWNER_FIRST.lower()}") -> Dict[str, Any]:
+def update(store: Any, gid: int, changes: Dict[str, Any], *, by: str = f"{_OWNER_FIRST.lower()}",
+           revive: bool = False) -> Dict[str, Any]:
     """Owner changes (console): status, target, due, cadence, checklist, title. Only the owner's
-    own changes come through here; a run never can change a target or an outcome."""
+    own changes come through here; a run never can change a target or an outcome. Dropping is not a field to set
+    here: it goes through drop() (change() below sends it there). `revive` (change() only): a new status he gives a
+    dropped goal brings it back."""
     g = get(store, gid)
     if g is None:
         raise ValueError(f"no goal {gid}")
+    if str(changes.get("status") or "") == "dropped":
+        raise ValueError("a goal is dropped through goals.drop")
+    revive = revive and g["status"] == "dropped" and "status" in changes
+    if g["status"] == "dropped" and not revive:
+        raise ValueError("that goal was dropped")
     values: Dict[str, Any] = {}
     if "status" in changes:
         status = str(changes["status"])
@@ -504,12 +526,147 @@ def update(store: Any, gid: int, changes: Dict[str, Any], *, by: str = f"{_OWNER
         values["metric"] = _norm_metric(changes["metric"])
     if not values:
         return g
-    _set(store, gid, **values)
+    if not _set(store, gid, revive=revive, **values):
+        raise ValueError("that goal was dropped")
     said = ", ".join(f"{k} {v}" for k, v in changes.items() if k not in ("checklist",))
     add_event(store, gid, "status" if "status" in changes else "note", f"{by} changed {said}"[:400])
     if by == f"{_OWNER_FIRST.lower()}" and any(k in changes for k in ("target", "outcome", "due", "due_at", "status")):
         add_note(store, gid, f"{_OWNER_FIRST} changed {said}"[:300], kind="corrected")
     return get(store, gid) or {}
+
+
+async def change(manager: Any, gid: int, changes: Dict[str, Any], *,
+                 by: str = f"{_OWNER_FIRST.lower()}") -> Dict[str, Any]:
+    """The owner's own change from the console. Status "dropped" is the one drop; any other status he gives a dropped
+    goal is him bringing it back, the only way it comes back."""
+    store = manager.store
+    if str(changes.get("status") or "") != "dropped":
+        return update(store, gid, changes, by=by, revive=True)
+    if get(store, gid) is None:
+        raise ValueError(f"no goal {gid}")
+    rest = {k: v for k, v in changes.items() if k != "status"}
+    if rest and not is_dropped(store, gid):
+        update(store, gid, rest, by=by)
+    await drop(manager, gid, why=f"{by} dropped it")
+    return get(store, gid) or {}
+
+
+# -- dropping a goal --------------------------------------------------------------------------------
+# The owner, 2026-12-24: "how many times do i have to drop that one goal for blatbot to stop pinging me about it."
+# One function, and everything the goal has going ends with it. _set keeps it dropped afterwards.
+
+# The links whose requests are the goal's own work or its own asks. A message of his the goal came from ("origin"),
+# work he linked himself and a feed item's card ("signal") have a life of their own and are left alone.
+OWN_ROLES = ("check", "activity", "event", "ask", "suggestion", "proposal")
+
+
+def dropped_line(g: Dict[str, Any]) -> str:
+    return f"Dropped {ownertext.one_line(g['title'], 80).rstrip('.')}."
+
+
+def dropped_work(store: Any, req: Any) -> bool:
+    """The request is work or an ask of a goal that was dropped."""
+    return any(g["status"] == "dropped" for g in goals_for_request(store, int(req.id))
+               for l in links(store, g["id"]) if int(l["request_id"]) == int(req.id) and l.get("role") in OWN_ROLES)
+
+
+def _own_work(store: Any, g: Dict[str, Any]) -> Tuple[Dict[int, Any], set, set]:
+    """(the goal's requests still open, every request of its own, the tasks that are only its own)."""
+    from .goalwork import _FINISHED
+    from .suggestions import SUGGESTED
+    parts: Dict[int, Any] = {}
+    rids: set = set()
+    tasks: set = set()
+    for l in links(store, g["id"]):
+        role, req = l.get("role"), store.get_request(int(l["request_id"]))
+        if role not in OWN_ROLES or req is None:
+            continue
+        rids.add(int(req.id))
+        if req.state not in _FINISHED or (role == "suggestion" and req.state == "expired"):
+            parts[int(req.id)] = req                    # a lapsed offer still takes a late yes
+        # A step has a task of its own, and so has an offer he said yes to; the goals' looks, questions and open
+        # offers share theirs with other goals.
+        if role == "event" or (role == "suggestion" and req.state not in (SUGGESTED, "expired", "rejected")):
+            tid = store.task_id_for_request(int(req.id))
+            if tid:
+                tasks.add(int(tid))
+    for tid in tasks:
+        for r in store.requests_for_task(tid):
+            rids.add(int(r.id))
+            if r.state not in _FINISHED:
+                parts.setdefault(int(r.id), r)
+    for state in ("pending", "approved", "running"):
+        for r in store.requests_in_state(state):        # a message one of them wrote, or an action it started
+            st = r.status or {}
+            if {int((st.get("held_message") or {}).get("for_request") or 0), int(st.get("action_parent_id") or 0)} & rids:
+                rids.add(int(r.id))
+                parts.setdefault(int(r.id), r)
+    return {rid: r for rid, r in parts.items() if not r.schedule_id}, rids, tasks
+
+
+def _cancel_timers(store: Any, g: Dict[str, Any], rids: set, tasks: set) -> List[Dict[str, Any]]:
+    """Every reminder, follow-up and timer of the goal, and what it waits on. Returns its plan with no timer armed."""
+    from . import deps
+    from .goalwork import cancel_timer
+    acts = [dict(a) for a in g.get("checklist") or []]
+    for a in acts:
+        cancel_timer(store, a)
+        if a.get("state") == "waiting" and a.get("kind") != "reply":
+            a["state"] = "todo"                         # brought back later, its set time is armed again
+    raised: set = set()
+    if deps.available(store):
+        waits = _rows(store, "SELECT id, state, followup_id, waiter FROM waits WHERE waiter=? OR waiter LIKE ?",
+                      (f"goal:{int(g['id'])}", f"step:{int(g['id'])}:%"))
+        for w in waits:
+            if w["state"] in deps.OPEN:
+                deps.remove(store, int(w["id"]), by="its goal was dropped")
+        raised = {int(w["followup_id"]) for w in _rows(
+            store, "SELECT followup_id FROM waits WHERE followup_id IS NOT NULL AND (waiter=? OR waiter LIKE ?)",
+            (f"goal:{int(g['id'])}", f"step:{int(g['id'])}:%"))}
+    if getattr(store, "followups_available", False):
+        for f in store.pending_followups():
+            if int(f["request_id"] or 0) in rids or int(f["task_id"] or 0) in tasks or int(f["id"]) in raised:
+                store.cancel_followup(int(f["id"]))
+    return acts
+
+
+async def drop(manager: Any, gid: int, *, why: str, kind: str = "status", request_id: Optional[int] = None,
+               line: str = "") -> Optional[Dict[str, Any]]:
+    """THE drop: his answer "Drop this goal", his no to a proposal, his undo, the console, a lapsed proposal and a
+    dropped goal's subgoals all come here, and nothing else writes "dropped". The goal is dropped first, for good
+    (_set); its timers are cancelled; then its runs are stopped and its cards closed by the same stop his own "stop"
+    uses (manager.stop_parts). `request_id`: the ask he answered with it, whose card says so too. `line` is what the
+    cards say. Sends nothing itself: the caller says the one line. Dropping a dropped goal ends whatever it still has.
+    Returns the goal as it was."""
+    store = manager.store
+    g = get(store, gid)
+    if g is None:
+        return None
+    parts, rids, tasks = _own_work(store, g)
+    acts = _cancel_timers(store, g, rids, tasks)
+    if _set(store, gid, status="dropped", ask_request_id=None, next_check_at=None, blocker="", blocker_detail={},
+            checklist=acts):
+        add_event(store, gid, kind, why, request_id=request_id)
+    said = line or dropped_line(g)
+    from . import askcard, prepare, runguard, suggestions
+    for rid in parts:
+        runguard.cancel(rid)            # refused from this instant: nothing of it may act or ask while the rest is ended
+    for rid, r in parts.items():
+        if (r.status or {}).get("suggestion_id") and suggestions._ensure(store):
+            suggestions._set_status(store, rid, "dismissed", from_states=("pending", "expired", "accepted"))
+    for sub in subgoals(store, gid):
+        if sub["status"] not in ("met", "dropped"):
+            await drop(manager, sub["id"], why=f"{g['title']} was dropped")
+    await manager.stop_parts(parts, line=said)
+    for rid, r in parts.items():
+        if "prepare" in (r.status or {}):
+            prepare.record(store, rid, "dropped")
+    for tid in tasks:
+        store.set_task_state(tid, "closed")
+    if request_id and int(request_id) not in parts:
+        await askcard.settle(manager, int(request_id), said)
+    logger.info("[goals] goal %s dropped: %d of its requests ended", gid, len(parts))
+    return g
 
 
 # -- checks read from the real system --------------------------------------------------
@@ -1076,7 +1233,7 @@ async def consider_stated(manager: Any, req: Any, *, model: Any = None) -> Optio
                done_when=None, due_at=data.get("due"), cadence_s=cadence, checklist=data.get("checklist"),
                set_by="stated", origin=text[:200], request_id=req.id)
     try:
-        await tell(manager, _sentence(g["outcome"]), adopted=True)
+        await tell(manager, _sentence(g["outcome"]), adopted=True, goal_id=g["id"])
     except Exception as exc:
         logger.warning("[goals] could not confirm goal %s: %s", g.get("id"), exc)
     return g
@@ -1194,14 +1351,15 @@ def notice_window_s() -> float:
         return 120.0
 
 
-async def tell(manager: Any, line: str, *, adopted: bool = False) -> None:
+async def tell(manager: Any, line: str, *, adopted: bool = False, goal_id: Optional[int] = None) -> None:
     """One goal change for the owner, as a plain first-person sentence. Several within the window are
-    one message; it goes to his updates chat whatever turn it was started from."""
+    one message; it goes to his updates chat whatever turn it was started from. `goal_id`: the goal it is about; a
+    line about a goal he dropped before it went out is never sent."""
     line = ownertext.one_line(line, 400)
     if not line:
         return
     pending = manager.__dict__.setdefault("_goal_notices", [])
-    pending.append({"line": line, "adopted": adopted})
+    pending.append({"line": line, "adopted": adopted, "goal": goal_id})
     window = notice_window_s()
     if window <= 0:
         await flush_notices(manager)
@@ -1239,7 +1397,8 @@ def compose_notice(items: List[Dict[str, Any]]) -> str:
 
 
 async def flush_notices(manager: Any) -> None:
-    pending = manager.__dict__.pop("_goal_notices", None) or []
+    pending = [p for p in manager.__dict__.pop("_goal_notices", None) or []
+               if not (p.get("goal") and is_dropped(manager.store, p["goal"]))]
     if not pending:
         return
     await manager.send_to_approver(compose_notice(pending), kind="proactive", unprompted=True, topic="goals")
@@ -1268,9 +1427,8 @@ async def handle_owner_text(manager: Any, session: Any, text: str) -> bool:
         if not rows:
             return False
         g = get(manager.store, rows[0]["id"])
-        _set(manager.store, g["id"], status="dropped")
-        add_event(manager.store, g["id"], "status", f"{_OWNER_FIRST} undid it")
-        await manager.send_to_approver(f"Dropped that goal: {g['title']}.")
+        await drop(manager, g["id"], why=f"{_OWNER_FIRST} undid it")
+        await manager.send_to_approver(dropped_line(g))
         return True
     m = _HANDLE.match(t)
     if not m:
@@ -1291,6 +1449,9 @@ async def decide(manager: Any, req: Any, answer: str) -> Dict[str, Any]:
     g = get(manager.store, gid) if gid else None
     if g is None:
         return {"ok": False, "error": "no such goal", "reply": ""}
+    if g["status"] == "dropped":
+        # An answer that comes after the drop changes nothing: only the console brings a dropped goal back.
+        return {"ok": False, "error": "That goal was dropped", "reply": ""}
     word = " ".join(re.sub(r"[^\w\s:']", " ", answer.lower()).split())
     if req.state == PROPOSED_STATE:
         from .suggestions import YES_WORDS, NO_WORDS
@@ -1301,8 +1462,7 @@ async def decide(manager: Any, req: Any, answer: str) -> Dict[str, Any]:
             return {"ok": True, "reply": f"On it: {_sentence(g['outcome'])}"}
         if word in NO_WORDS:
             manager.store.set_state(req.id, "rejected", status={**st, "answer": "no"})
-            _set(manager.store, gid, status="dropped")
-            add_event(manager.store, gid, "declined", f"{_OWNER_FIRST} said no to the proposal", request_id=req.id)
+            await drop(manager, gid, why=f"{_OWNER_FIRST} said no to the proposal", kind="declined", request_id=req.id)
             return {"ok": True, "reply": "Left it. I will not propose it again."}
         edit = re.match(r"^\s*edit\s*:?\s*(.+)$", answer, re.I | re.S)
         if edit:
@@ -1333,9 +1493,8 @@ async def decide(manager: Any, req: Any, answer: str) -> Dict[str, Any]:
         answer = offered[int(pick) - 1]
     if answer.strip().casefold() == DROP_GOAL.casefold() or _DROP_RE.match(answer):
         manager.store.set_state(req.id, "done", status={**st, "answer": DROP_GOAL})
-        _set(manager.store, gid, status="dropped", ask_request_id=None)
-        add_event(manager.store, gid, "status", f"{_OWNER_FIRST} dropped it when asked", request_id=req.id)
-        return {"ok": True, "reply": f"Dropped {ownertext.one_line(g['title'], 80)}."}
+        await drop(manager, gid, why=f"{_OWNER_FIRST} dropped it when asked", request_id=req.id)
+        return {"ok": True, "reply": dropped_line(g)}
     manager.store.set_state(req.id, "done", status={**st, "answer": answer})
     _set(manager.store, gid, status="active", blocker="", blocker_detail={}, ask_request_id=None,
          next_check_at=time.time())
@@ -1507,8 +1666,7 @@ async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[s
         return {"outcome": "skipped", "sent": []}
     # Whatever an earlier slot proposed and he never answered lapses; it is not proposed again.
     for old in listing(store, ("proposed",)):
-        _set(store, old["id"], status="dropped")
-        add_event(store, old["id"], "declined", "lapsed unanswered")
+        await drop(manager, old["id"], why="lapsed unanswered", kind="declined", line="Lapsed. Nothing was started.")
     quota = proposal_quota(store)
     if quota <= 0:
         _write(store, "UPDATE goal_passes SET outcome='quota' WHERE slot=?", (slot,))

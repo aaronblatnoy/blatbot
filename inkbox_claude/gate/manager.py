@@ -6598,6 +6598,8 @@ class GateSessionManager:
     async def ask_confirmation(self, req: Request, status: Dict[str, Any]) -> None:
         """Put a held call to the owner: the request waits on it only once its card was handed to a channel
         (gate/yescheck.py). An agent start that needs no yes of his starts instead."""
+        if runguard.is_cancelled(req.id):
+            return                  # stopped while its card was being made: no card
         c = status.get("confirm") or {}
         if c.get("tool") == workactions.START_AGENT and not c.get("prepared") and workactions.own_launch(req, self, False):
             saved = {**status, "ok": True}
@@ -7598,6 +7600,16 @@ class GateSessionManager:
                 finally:
                     sendpress.carried_done(token)
         self.store.put_status(req.id, carryon.CARRYING, None)
+        from . import goals as _goals
+        if runguard.is_cancelled(req.id) and _goals.dropped_work(self.store, req):
+            # He dropped its goal while the call he had approved was under way: kept on the record, never said.
+            from . import dmfloor, selfrestart
+            self.store.put_status(req.id, "ended_after_drop", {"ok": bool(status.get("ok")), "at": time.time()})
+            logger.info("[goals] #%s ended (%s) after its goal was dropped; nothing said", req.id,
+                        "ok" if status.get("ok") else "not ok")
+            dmfloor._owed.pop(int(req.id), None)        # nor by the floor under his message (after_held_call)
+            selfrestart.release(str(status.get("restart_mark") or ""))
+            return
         ok = bool(status.get("ok"))
         if ok and c:
             # Sent: the copy saved in his drafts with the card goes to Trash (never changes the outcome).
@@ -9664,6 +9676,10 @@ class GateSessionManager:
         if the fast timeout path already told the person something in the meantime."""
         fresh = self.store.get_request(req.id)
         req = fresh or req
+        if runguard.is_cancelled(req.id):
+            # Stopped while it ran past its live wait: as in _execute, nothing is recorded, asked or sent.
+            logger.info("[gate] #%s ended after it was stopped; nothing said", req.id)
+            return
         if status.get("reload_scopes") and not _held_for_owner(status):
             # A held step is decided first (its card below); his answer's resume loads the grant.
             status = await self._resume_granted(req, "", status, await self._pick_model(req))
@@ -9951,7 +9967,6 @@ class GateSessionManager:
         card of it that waits for him (settled in place), not only the newest run (2026-12-23). A schedule's own run is
         left to the schedule's controls, and other tasks are never touched. Returns the one line for him, naming what
         was stopped and what had already gone to someone else."""
-        from . import askcard, dmfloor
         tid = self.store.task_id_for_request(req.id)
         parts = {int(req.id): req}
         for r in (self.store.requests_for_task(int(tid)) if tid else []):
@@ -9960,6 +9975,17 @@ class GateSessionManager:
         for r in self.store.requests_in_state("pending"):
             if int(((r.status or {}).get("held_message") or {}).get("for_request") or 0) in parts:
                 parts.setdefault(int(r.id), r)          # a message one of them wrote, held for his yes
+        sent = await self.stop_parts(parts, by=by)
+        if len(parts) > 1:
+            logger.info("[gate] the stop of #%s stopped its whole task: %s", req.id, sorted(parts))
+        return wording.stopped_work_line(wording.plain_title(self.store, req), sent)
+
+    async def stop_parts(self, parts: Dict[int, Request], *, by: str = _OWNER_FIRST.lower(),
+                         line: str = "Stopped.") -> List[str]:
+        """Stop each of these requests (stop_work's whole task, or everything of a goal he dropped: goals.drop): its
+        run ends, and the card of one that waited for him shows `line` and loses its buttons. Sends nothing. Returns
+        what had already gone to someone else."""
+        from . import askcard, dmfloor
         # All refused from this instant, before any is wound up: none may act while another is being stopped.
         for rid in parts:
             runguard.cancel(rid)
@@ -9970,10 +9996,8 @@ class GateSessionManager:
             await self.stop_request(r, by=by)
             sent += [s for s in runguard.sent(rid) if s not in sent]
             if r.state not in ("approved", "running"):
-                await askcard.settle(self, rid, "Stopped.")
-        if len(parts) > 1:
-            logger.info("[gate] the stop of #%s stopped its whole task: %s", req.id, sorted(parts))
-        return wording.stopped_work_line(wording.plain_title(self.store, req), sent)
+                await askcard.settle(self, rid, line)
+        return sent
 
     async def stop_request(self, req: Request, *, by: str = _OWNER_FIRST.lower()) -> str:
         """The owner said stop. Mark it cancelled first (every later send or write for it is
