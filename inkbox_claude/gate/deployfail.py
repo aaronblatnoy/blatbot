@@ -33,6 +33,8 @@ _STACKS = re.compile(r"^\s*Stacks:\s*(.+)$", re.M)
 _NAME = re.compile(r"^[A-Za-z][\w-]{0,127}$")
 # First match wins: (class, what the output says, the sentence).
 _KINDS: List[Tuple[str, "re.Pattern[str]", str]] = [
+    (SIGN_IN, re.compile(r"set a CLOUDFLARE_API_TOKEN|no Cloudflare token", re.I),
+     "this server has no Cloudflare token to deploy with"),
     (SIGN_IN, re.compile(r"expired ?token|token (?:has|is|included in the request is) (?:expired|invalid)|session has expired|"
                          r"sso login|not logged in|unauthenticated|unauthorized|\b401\b|invalid (?:api )?token|"
                          r"unable to locate credentials|could not load credentials|no credentials|authentication failed|"

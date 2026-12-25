@@ -1022,6 +1022,11 @@ def deploy_blocker(command: str) -> str:
         if not goals.env_value("VERCEL_TOKEN"):
             from inkbox_claude.instance import SERVER_NAME
             return f"the deploy needs a Vercel token on {SERVER_NAME}"
+    if "wrangler" in str(command or "").lower():
+        from . import goals
+        if not goals.env_value(devwork.CLOUDFLARE_TOKEN):
+            from inkbox_claude.instance import SERVER_NAME
+            return f"the deploy needs a Cloudflare token on {SERVER_NAME}"
     return ""
 
 
@@ -1065,7 +1070,12 @@ def blocker_of(req: Any, status: Dict[str, Any]) -> Tuple[str, Dict[str, Any], D
     if "but the deploy failed" not in said:
         return ("", {}, {}) if status.get("ok") else (said[:300], {}, {})
     resume = {"kind": "redeploy", "request_id": int(req.id)}
-    if "no Vercel token" in said or deploy_blocker(str(args.get("deploy") or "")):
+    blocked = deploy_blocker(str(args.get("deploy") or ""))
+    if "no Cloudflare token" in said or "Cloudflare token" in blocked:
+        from inkbox_claude.instance import SERVER_NAME
+        return (f"the deploy needs a Cloudflare token on {SERVER_NAME}",
+                {"kind": "env", "name": devwork.CLOUDFLARE_TOKEN}, resume)
+    if "no Vercel token" in said or blocked:
         from inkbox_claude.instance import SERVER_NAME
         return (f"the deploy needs a Vercel token on {SERVER_NAME}", {"kind": "env", "name": "VERCEL_TOKEN"}, resume)
     tail = said.split("but the deploy failed:", 1)[-1].strip()
