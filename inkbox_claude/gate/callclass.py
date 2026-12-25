@@ -684,6 +684,10 @@ def browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
     """A browser call the table says only reads (opening a page, a snapshot, a screenshot, its tabs)."""
     if server_of(tool) not in ("playwright", "browser-use"):
         return False
+    short = short_name(tool)
+    if short == "browser_close" or short == "browser_tabs" and str((args or {}).get("action") or "list").lower() not in (
+            "list", "select"):
+        return False            # never his to approve (toolclass.own_browser_housekeeping), but not a look at a page either
     from . import toolclass
     return toolclass.class_of(tool, args or {}).read
 
