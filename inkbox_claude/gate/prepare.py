@@ -224,6 +224,12 @@ def rows_from(manager: Any, source: str, items: list[dict], entries: list, conte
         if source in MAIL_SOURCES and verdict == "act" and action:
             by_key[key]["action"] = action
             by_key[key]["action_repo"] = row.get("action_repo") is True
+        if isinstance(row.get("ask"), dict):
+            by_key[key]["ask"] = dict(row["ask"])       # the one ask this row is for (gate/asks.py)
+        if row.get("of"):
+            by_key[key]["of"] = str(row["of"])
+        if by_key[key].get("action") and len(row.get("actions") or []) > 1:
+            by_key[key]["actions"] = [ownertext.one_line(str(a), 300) for a in row["actions"]]
         opened = str(row.get("open") or "").strip().lower()
         if opened in ("fold", "none", "new"):
             by_key[key]["open"] = opened
@@ -242,7 +248,8 @@ def rows_from(manager: Any, source: str, items: list[dict], entries: list, conte
         if before.get("action") and not row.get("action"):
             # The work the email asks for is not the assistant's here; its reply still is (gate/replydraft.py).
             row["action_dropped"] = before["action"]
-            row["action_why"] = ("it needs him there" if NEEDS_HIM_RE.search(item_words(item, source) + " " +
+            from . import asks
+            row["action_why"] = (asks.NEEDS_HIM_WHY if NEEDS_HIM_RE.search(item_words(item, source) + " " +
                                                                               str(before["action"]))
                                  else "no agent here can do it")
         if row["verdict"] == "skip":
@@ -393,8 +400,13 @@ def safeguard(source: str, item: dict, row: dict, capabilities: dict) -> None:
         email_action(source, item, row, capabilities)
     if source in CHAT_SOURCES and row.get("verdict") == "act":
         # Only a task an agent can finish becomes a prepared action. Conversation, and every
-        # reply into a chat, is his own (2026-12-10: the owner answers his own texts).
-        if (row.get("work") is not True or row.get("doable") is not True or row.get("kind") not in CHAT_TASK_KINDS
+        # reply into a chat, is his own (2026-12-10: the owner answers his own texts). What the decision's typed field
+        # says was asked is work, whatever its kind (gate/asks.py), unless it needs him there.
+        if row.get("ask"):
+            if NEEDS_HIM_RE.search(str(row.get("task") or "")):
+                row.update(verdict="skip")
+                return
+        elif (row.get("work") is not True or row.get("doable") is not True or row.get("kind") not in CHAT_TASK_KINDS
                 or NEEDS_HIM_RE.search(item_words(item, source) + " " + str(row.get("task") or ""))):
             row.update(verdict="skip")
             return
@@ -471,6 +483,10 @@ def max_holds(prepared: dict) -> int:
     of its own (a later write of an item, or any redraft)."""
     if prepared.get("parent") or prepared.get("single") or prepared.get("revised") or prepared.get("followup"):
         return 1
+    if prepared.get("ask"):
+        return 1    # one ask, one write (gate/asks.py)
+    if len(prepared.get("actions") or []) > 1:
+        return 1 + len(prepared["actions"])     # the reply and each thing it asks to be done, a card each
     if prepared.get("action"):
         return 2    # the reply to the sender and the held start_agent, each its own card (_email_cards)
     try:
@@ -540,6 +556,12 @@ ACTION_LINE = (
     "the work is being done; it never says it is done, and never promises anything that is not one of those two "
     "writes. Neither call needs the other: never set needs_previous. Do not do the agent's work now. After the "
     "second held call, end with nothing_to_send.")
+
+
+# An email that asks for several things to be done (gate/asks.py): one write, and so one card, for each.
+ACTIONS_LINE = (
+    "\nIt asks for more than one thing: {actions} So make {n} held calls instead of two: the reply first, then one for "
+    "each of these, in this order, each with its own state_why, never two of them in one call.")
 
 
 # An email from his own personal address, proven (gate/mailwork.py owner_asked): he is the one asking. Like every
@@ -629,7 +651,8 @@ def followup_text(followup: dict) -> str:
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
                kind: str = "", learned: list | None = None, check_note: str = "", update: str = "",
                action: str = "", action_repo: bool = False, followup: dict | None = None,
-               ready: bool = False, school: str = "", original: str = "", sender: dict | None = None) -> str:
+               ready: bool = False, school: str = "", original: str = "", sender: dict | None = None,
+               ask: dict | None = None, actions: list | None = None) -> str:
     """The prepared run's instructions. `school`: the school work it does (schoolwork.ASSIGNMENT, an assignment done
     first; schoolwork.PLAN, an exam's study plan), "" for anything else. `sender`: an arriving email's record of who
     sent it (gate/mailwork.py): the run is told in one line, and his own email is his own request (OWN_LINE)."""
@@ -666,13 +689,16 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
     if own:
         text += OWN_LINE
     action = action if source in MAIL_SOURCES and not (previous or note or followup) else ""
-    many = max_holds({"revised": bool(previous or note), "action": action, "followup": followup})
+    many = max_holds({"revised": bool(previous or note), "action": action, "followup": followup, "ask": ask})
     if action and own:
         text += OWN_ACTION_LINE.format(action=action.rstrip(".") + ".",
                                        repo=" and the repo (owner/name)" if action_repo else "")
     elif action:
         text += ACTION_LINE.format(action=action.rstrip(".") + ".",
                                    repo=" and the repo (owner/name)" if action_repo else "")
+        if len(actions or []) > 1:
+            text += ACTIONS_LINE.format(n=len(actions) + 1, actions=" ".join(
+                f"({i}) {str(a).rstrip('.')}." for i, a in enumerate(actions, start=1)))
     elif many > 1:
         text += MORE_LINE.format(n=many)
     server, account = account_for(item)
@@ -761,6 +787,10 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         # (gate/replydraft.py).
         from . import replydraft
         text += replydraft.reply_run_text(source, item)
+    if isinstance(ask, dict) and ask.get("what"):
+        from . import asks
+        text += asks.prompt_text(ask, owner=_OWNER_FIRST, mail=source in MAIL_SOURCES,
+                                 chat=str(item.get("key") or "").split(":", 1)[0] if source in CHAT_SOURCES else "")
     if original:
         text += original
     lines = learning.block(learned)
@@ -934,6 +964,7 @@ def _reprepare(manager: Any, req: Any, status: dict, *, update: str = "", check_
                         kind=p["kind"], learned=notes, check_note=check_note, update=update,
                         action=p.get("action") or "", action_repo=bool(p.get("action_repo")),
                         followup=p.get("followup"), ready=bool(p.get("arrive")),
+                        ask=p.get("ask"), actions=p.get("actions"),
                         school=str((p.get("schoolwork") or {}).get("kind") or ""),
                         sender=p.get("work_scopes") if isinstance(p.get("work_scopes"), dict) else None)
     manager.store.revise_prompt(req.id, prompt)
@@ -995,7 +1026,12 @@ held call, not what might happen after it."""
 async def check(source: str, p: dict, held: dict) -> dict:
     """One tool-less fast-model verdict on whether the held call completes the task. A model
     that cannot answer (twice) lets the ask through: no verdict is not a failing verdict."""
-    from . import readycard, replydraft
+    from . import asks, readycard, replydraft
+    refused = asks.refusal(p, held)
+    if refused:
+        return {"ok": False, "why": refused}
+    if asks.waits_for_him(p, held):
+        return {"ok": True, "why": "it waits only for what he alone has"}
     if p.get(readycard.MARK) and not p.get("more") and replydraft.work_asked(p) and \
             replydraft.promises_work(readycard.held_response(held)):
         # Code's own check, before the model's: a reply whose card offers no write for the work must not promise it
@@ -1234,6 +1270,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 import logging
                 logging.getLogger(__name__).warning("[prepare] #%s email for the card: %s", req.id, type(exc).__name__)
             saved["confirm"] = confirm_for(held, p["item"])
+            if p.get("ask") and not readycard.email_item(fresh):
+                saved["confirm"][readycard.ASK_WRITE] = True
             if p.get(readycard.MARK) and isinstance(held.get(readycard.READY), dict):
                 p[readycard.READY] = held[readycard.READY]     # kept for the card that comes again after an edit
             if p.get(readycard.MARK):
@@ -1518,7 +1556,8 @@ def _work_child(manager: Any, req: Any, hold: dict, n: int, p: dict) -> Any:
     mp = dict((child.status or {}).get("prepare") or {})
     # What the email is and who sent it, as the request it was prepared with has them.
     mp.update({k: p[k] for k in ("original", "email", "checked", mailwork.KEY) if k in p})
-    mp.update({"held": hold, readycard.WORK_CARD: True, readycard.ASKED: str(p.get("action") or "")})
+    asked = [str(a) for a in p.get("actions") or []] or [str(p.get("action") or "")]
+    mp.update({"held": hold, readycard.WORK_CARD: True, readycard.ASKED: asked[min(max(n - 2, 0), len(asked) - 1)]})
     if isinstance(hold.get(readycard.READY), dict):
         mp[readycard.READY] = hold[readycard.READY]
     child.status = {**(child.status or {}), "prepare": mp, "confirm": confirm_for(hold, mp.get("item") or {})}
@@ -1548,7 +1587,8 @@ def action_extra(source: str, row: dict) -> dict:
     """What a prepared email keeps about the work it also asks for (triage "action")."""
     if source not in MAIL_SOURCES or not row.get("action"):
         return {}
-    return {"action": str(row["action"]), "action_repo": bool(row.get("action_repo"))}
+    return {"action": str(row["action"]), "action_repo": bool(row.get("action_repo")),
+            **({"actions": list(row["actions"])} if len(row.get("actions") or []) > 1 else {})}
 
 
 # --- the finished action prompts the next email ---------------------------------------------
@@ -1673,7 +1713,7 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
         from .goalbeat import signal
         tell = []
         for row in verdicts:
-            item = by_key[row["key"]]
+            item = by_key[str(row.get("of") or row["key"])]
             if row.get("goal") and row["verdict"] == "tell":
                 signal(manager.store, int(row["goal"]), f"{source}: {item_words(item, source)}")
             if row["verdict"] == "tell":
@@ -1690,7 +1730,7 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
     from .goalbeat import signal
     opens = open_asks(manager.store, source)
     for row in verdicts:
-        item = by_key[row["key"]]
+        item = by_key[str(row.get("of") or row["key"])]
         open_req = opens.get(conversation(source, item))
         if open_req is not None and row["verdict"] == "act" and row.get("open") == "new" \
                 and replying_in_chat(source, open_req, row):
@@ -1716,7 +1756,8 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
             results[row["key"]] = ("told", None)
         elif row["verdict"] == "act":
             notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
-            extra = {**action_extra(source, row), **(extras.get(row["key"]) or {})}
+            extra = {**action_extra(source, row), **({"ask": row["ask"]} if row.get("ask") else {}),
+                     **(extras.get(row["key"]) or {})}
             from . import replydraft
             mark = extra.get("arrive") if isinstance(extra.get("arrive"), dict) else {}
             if mark.get("response") or mark.get("work_not_done"):
@@ -1763,12 +1804,15 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
                                   action=extra.get("action", ""), action_repo=bool(extra.get("action_repo")),
                                   ready=bool(extra.get("arrive")), original=original,
+                                  ask=row.get("ask"), actions=extra.get("actions"),
                                   sender=extra.get("work_scopes") if isinstance(extra.get("work_scopes"), dict)
                                   else None),
                 scopes=scopes,
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")),
                 # A reply to an arriving email has its own budget, never the feeds' (PREPARE_REPLIES_PER_HOUR).
                 **({"reply_limit": replydraft.reply_limit()} if reply_budget else {}),
+                # One ask of an item that holds several is its own piece of work (gate/asks.py).
+                **({"item_key": row["key"]} if str(row.get("of") or row["key"]) != row["key"] else {}),
                 **({"prepare_extra": extra} if extra else {}))
             if result == "overflow":
                 tell.append(item)
@@ -1817,14 +1861,14 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
         tid = volatile.create_task("Prepared actions", [])["id"]
         for row in verdicts:
             out = dict(row)
-            item = by_key[row["key"]]
+            item = by_key[str(row.get("of") or row["key"])]
             # What each item is about and who it is from, so a dry run reads without the raw keys.
             out["about"], out["who"] = item_words(item, source), item_who(item, source)
             if row["verdict"] == "act":
                 # The notes come from the real store (the dry run's own store is empty); nothing is counted as used.
                 notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
                 out["learned"] = learning.diagnostics(notes)
-                extra = action_extra(source, row)
+                extra = {**action_extra(source, row), **({"ask": row["ask"]} if row.get("ask") else {})}
                 scopes = scopes_for(source, item)
                 if source in MAIL_SOURCES:
                     # A dry run reads the same email: no way to fetch an address unless its sender is proven and trusted.
@@ -1833,8 +1877,10 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
                 req, _ = volatile.create_prepared_request(
                     source=source, item=item, task=row["task"], kind=row["kind"],
                     prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
-                                      action=extra.get("action", ""), action_repo=bool(extra.get("action_repo"))),
-                    scopes=scopes, task_id=tid, limit=len(items),
+                                      action=extra.get("action", ""), action_repo=bool(extra.get("action_repo")),
+                                      ask=row.get("ask"), actions=extra.get("actions")),
+                    scopes=scopes, task_id=tid, limit=max(len(items), len(verdicts)),
+                    **({"item_key": row["key"]} if str(row.get("of") or row["key"]) != row["key"] else {}),
                     **({"prepare_extra": extra} if extra else {}))
                 # Negative transient ids cannot collide with production cancellation,
                 # steering, or complexity state. They are never shown as live handles.

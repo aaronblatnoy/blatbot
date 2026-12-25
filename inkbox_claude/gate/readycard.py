@@ -51,6 +51,7 @@ MARK = "arrive"                 # prepare status: this work came from an arrivin
 READY = "ready"                 # the card's declared fields (on a held call, and the last ones on the prepare)
 RESULT = "result"               # prepare status: a result for him with no outgoing write (deliver_result)
 TAPS = "ready_taps"             # request status: every tap on a ready card, with the option chosen
+ASK_WRITE = "ask_write"         # a confirm: the write one ask of a message that is no email ends in (gate/asks.py)
 DRAFT_CARD = "draft_card"       # prepare status: an email's card that carries its drafted reply and no held write
 STALE_AFTER_S = 3600            # an email card older than this is checked against its thread before it goes
 MAX_BUTTONS = 5
@@ -151,7 +152,9 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
     c = confirm if confirm is not None else _confirm(req)
     if draft_card(req):
         return draft_card_options(req, c)
-    from . import outcomes
+    from . import asks, outcomes
+    if asks.unfilled(req, c):
+        return []           # the message still has a blank only he can fill: Edit and Skip (gate/asks.py)
     if email_card_kind(req) and str(c.get("tool") or "") == outcomes.SEND_TOOL and held_response(c) is None:
         # The assistant's own send on a card about an email is the work's write, not the reply's Send: its button is
         # named by the write table ("Send on iMessage", card_writes). One that IS the reply (an email to the person
@@ -333,6 +336,11 @@ def one_task_header(req: Any, confirm: Optional[Dict[str, Any]], made: Any, name
         except Exception:  # noqa: BLE001 - named by what the run called it
             logger.debug("[ready] #%s no words for its call", getattr(req, "id", 0), exc_info=True)
         return made(*[x for x in (cardrules.without_reply(n) for n in named) if x], said, req=req)
+    from . import asks
+    ask = prepared(req).get(asks.ASK)
+    if asks.is_work(ask) and not cardrules.is_reply_action(ask["what"]):
+        # One thing that was asked, done: its card names that thing, also when an email's reply carries it.
+        return made(str(ask["what"]), *named, req=req)
     if email_card_kind(req) and not reply_only_if_held(req):
         kept = [n for n in named if cardrules.is_reply_action(n) and not cardrules.names_two(n)]
         item = prepared(req).get("item") or {}
@@ -635,13 +643,18 @@ def task_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any =
     rid = int(getattr(req, "id", 0) or 0)
     opts = options_for(req, c)
     writes = [{"label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "own": True} for o in opts]
-    if not opts and c.get("tool"):
+    from . import asks
+    blank = asks.unfilled(req, c)
+    if not opts and c.get("tool") and not blank:
         writes = [{"label": askcard.action_verb(req, "", held=True), "data": f"ask:{rid}:yes", "own": True}]
     option = opts[0] if opts else perform_option(req)
     steps = list(f["plan"])
     if is_fix(req):
         steps = [read_step(req)]
     notes = [str(n) for n in card_notes(req, c) if str(n).strip()]
+    if blank:
+        from . import replydraft
+        notes.insert(0, replydraft.BLANK_LINE.format(what=blank))
     will: List[List[str]] = []
     changed = ownertext.one_line(str((p.get(MARK) or {}).get("changed") or ""))
     if changed:
@@ -821,6 +834,8 @@ def own_email_reply(held: Optional[Dict[str, Any]]) -> bool:
 def held_response(held: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """A held email (a send or its draft, or the assistant's own email to the person: own_email_reply) as a response,
     or None for any other write."""
+    if (held or {}).get(ASK_WRITE):
+        return None         # an email that is the work a chat asked for (gate/asks.py): it answers no email
     from . import askcard, emailcard, replydraft
     tool = str((held or {}).get("tool") or "")
     if not tool or not (replydraft.is_send_tool(tool) or askcard.mail_draft(tool) or own_email_reply(held)):
@@ -1050,7 +1065,8 @@ def requested_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager
             "rid": rid, "why": str(c.get("why") or ""), "open": bool(open_)}
     for o in opts:
         out.append({**held, "label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "kind": o})
-    if not opts and c.get("tool") and not draft_card(req):
+    from . import asks
+    if not opts and c.get("tool") and not draft_card(req) and not asks.unfilled(req, c):
         kind, label = _write_label(req, held["tool"], held["args"], str(c.get("kind") or ""), manager)
         out.append({**held, "label": label, "data": f"ask:{rid}:yes", "kind": kind or "run"})
     return out

@@ -16,7 +16,7 @@ only:
   reading an item (prepare.SYSTEM). It answers in one declared structure per item (ITEM_FIELDS, validated in
   code: one repair attempt, then the safe default): `outcome` nothing | card | info; for a card whether the
   work is prepared first (`prepare`) and the offer (suggestions.OFFER_FIELDS); `todo` none | owner | bot;
-  `direct_ask`; `why`;
+  `direct_ask`; `asks`; `why`. Code makes one task of each ask and refuses a reply in place of work (gate/asks.py);
 * the filters (`screen`), applied once, to the decision: once per item, muted action kinds, not-wanted
   families, repeats, the per-batch cap, never into a group chat. A direct ask passes every one of them except
   once per item;
@@ -70,7 +70,7 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from . import limithold, notify, ownertext, prepare, replydraft, suggestions
+from . import asks, channels, limithold, notify, ownertext, prepare, replydraft, suggestions
 from . import settings as _settings
 
 logger = logging.getLogger(__name__)
@@ -97,6 +97,9 @@ ITEM_FIELDS: Dict[str, Dict[str, Any]] = {
     "offer": {"type": "offer or null"},
     "todo": {"type": "string", "enum": TODO_PATHS},
     "direct_ask": {"type": "bool"},
+    # What it asks for, one typed row per ask (gate/asks.py ASK_FIELDS). Code turns the rows into tasks and runs, and
+    # refuses a reply in place of work they name.
+    "asks": {"type": "list of asks"},
     "why": {"type": "string"},
     # The number of the card waiting on his yes that this item is about (the same matter), or null: that card is then
     # replaced by one new card, never kept silently (readycard.close_replaced). Optional in the structure.
@@ -124,6 +127,7 @@ SYSTEM = (
     "direct_ask: true when a person asks HIM for something in it (work, an answer, a file, a decision). A direct "
     "ask is never nothing and never only info: it is a card. In a chat only work handed to him counts (the "
     "owner answers his own texts).\n"
+    + asks.GUIDE +
     "todo: owner when it is something he has to do or decide, bot when it is work the assistant can finish "
     "itself, none when it is nothing to do.\n"
     "why: one short line on why this outcome.\n"
@@ -155,7 +159,9 @@ SYSTEM = (
     "\nAnswer with JSON only: {\"items\": [one object per supplied key, every field present, no other field]}. "
     "SCHEMA of one item: " + json.dumps({
         **{k: v["type"] + (" (" + " | ".join(x or "''" for x in v["enum"]) + ")" if v.get("enum") else "")
-           for k, v in ITEM_FIELDS.items() if k != "offer"},
+           for k, v in ITEM_FIELDS.items() if k not in ("offer", "asks")},
+        "asks": [{k: v["type"] + (" (" + " | ".join(v["enum"]) + ")" if v.get("enum") else "")
+                  for k, v in asks.ASK_FIELDS.items()}],
         "offer": {k: v["type"] + (" (" + " | ".join(v["enum"]) + ")" if v.get("enum") else "")
                   for k, v in suggestions.OFFER_FIELDS.items()}}))
 
@@ -166,14 +172,15 @@ BLOCK_OPEN_CARDS = "cards waiting on his yes, by number (an item about the same 
 
 # -- the structure -------------------------------------------------------------------------------------------
 
-def _offer_errors(i: int, offer: Any, email: bool = False) -> List[str]:
-    errs = suggestions.validate({"suggestions": [offer], "quiet_reason": ""}, email=email)
+def _offer_errors(i: int, offer: Any, email: bool = False, channel: Any = None) -> List[str]:
+    errs = suggestions.validate({"suggestions": [offer], "quiet_reason": ""}, email=email, channel=channel)
     return [f"items[{i}].offer: " + e.replace("suggestions[0]", "offer") for e in errs]
 
 
-def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
+def validate_item(i: int, row: Any, email: bool = False, channel: Any = None) -> List[str]:
     """What breaks the declared structure in one item's decision ([] when it holds). `email`: the item is an email,
-    so its offer carries the complete suggested response (gate/replydraft.py)."""
+    so its offer carries the complete suggested response (gate/replydraft.py). `channel`: the item's channel
+    (gate/channels.py), whose form that response has."""
     if not isinstance(row, dict):
         return [f"items[{i}] must be an object"]
     errors = [f"items[{i}] has unknown field {k!r}" for k in row if k not in ITEM_FIELDS]
@@ -191,9 +198,11 @@ def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
                     isinstance(v, str) and (v == "" or v.isdigit())):
                 errors.append(f"items[{i}].{k} must be " + ("a card number or null" if k == "replaces" else
                                                              "a goal id or null"))
+        elif t == "list of asks":
+            errors.extend(asks.problems(v, f"items[{i}].asks", direct=row.get("direct_ask") is True))
         elif t == "offer or null":
             if v is not None:
-                errors.extend(_offer_errors(i, v, email))
+                errors.extend(_offer_errors(i, v, email, channel))
         elif not isinstance(v, str):
             errors.append(f"items[{i}].{k} must be a string")
         elif spec.get("enum") and v.strip().lower() not in spec["enum"]:
@@ -205,10 +214,10 @@ def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
     return errors
 
 
-def parse_answer(raw: str, keys: List[str], emails: Any = ()) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+def parse_answer(raw: str, keys: List[str], emails: Any = (), chans: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     """({key: decision} for every item whose decision holds the structure, what broke it). A row that breaks it
     costs only that row; a key left out is an error too. `emails`: the keys of items that are emails (their offers
-    carry the suggested response)."""
+    carry the suggested response). `chans`: each item's channel, by key (gate/channels.py)."""
     m = re.search(r"\{.*\}", (raw or "").strip(), re.S)
     if not m:
         return {}, ["no JSON object in the answer"]
@@ -222,7 +231,7 @@ def parse_answer(raw: str, keys: List[str], emails: Any = ()) -> Tuple[Dict[str,
     good: Dict[str, Dict[str, Any]] = {}
     for i, row in enumerate(data["items"]):
         key = str(row.get("key")) if isinstance(row, dict) else ""
-        errs = validate_item(i, row, email=key in set(emails or ()))
+        errs = validate_item(i, row, email=key in set(emails or ()), channel=(chans or {}).get(key))
         if key and key not in keys:
             errs.append(f"items[{i}].key {key!r} is not one of the supplied keys")
         if errs:
@@ -302,7 +311,7 @@ def _default(e: Dict[str, Any], why: str) -> Dict[str, Any]:
     direct = bool(e["facts"].get("asks_owner_directly"))
     return {"key": str(e["item"].get("key")), "outcome": "card" if direct else "nothing", "prepare": False,
             "kind": "", "task": "", "work": False, "doable": False, "action": "", "action_repo": False, "open": "",
-            "goal": None, "offer": None, "todo": "owner" if direct else "none", "direct_ask": direct,
+            "goal": None, "offer": None, "todo": "owner" if direct else "none", "direct_ask": direct, "asks": [],
             "why": why, "default": True}
 
 
@@ -691,12 +700,13 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     ask = model or prepare.ask_model
     keys = [str(it.get("key")) for it in items]
     emails = {str(e["item"].get("key")) for e in entries if replydraft.about_email(source, e["item"], e["facts"])}
+    chans = {str(e["item"].get("key")): channels.of(source, e["item"], e["facts"]) for e in entries}
     raw = await _ask(ask, SYSTEM, prompt)
-    good, errors = parse_answer(raw, keys, emails)
+    good, errors = parse_answer(raw, keys, emails, chans)
     if errors:
         logger.info("[arrive] %s: the answer broke the structure, asking once more: %s", source, "; ".join(errors[:6]))
         raw = await _ask(ask, SYSTEM, prompt + REPAIR_NOTE.format(errors="; ".join(errors[:8])))
-        again, errors = parse_answer(raw, keys, emails)
+        again, errors = parse_answer(raw, keys, emails, chans)
         good = {**good, **again}
         if errors:
             logger.warning("[arrive] %s: no valid decision for %d item(s) after one repair (%s); the safe default "
@@ -711,12 +721,13 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
             # The owner, 2026-12-17: a meeting note's only card is work that is his. In code, not on the model alone.
             d.update({"outcome": "nothing", "prepare": False, "todo": "none", "direct_ask": False, "offer": None,
                       "why": NOTE_NOTHING_WHY})
-        decisions.append({**d, "key": key, "ref": e["ref"], "item": e["item"], "facts": e["facts"]})
+        # One task for each thing asked, and never a reply in place of the work (gate/asks.py).
+        decisions.extend(asks.expand(source, {**d, "key": key, "ref": e["ref"], "item": e["item"], "facts": e["facts"]}))
     # The suggested response of every card about an email (gate/replydraft.py): the decision's own, held to the check;
     # where the decision fell back to the safe default, ONE direct tool-less draft from the email, held to the same.
     bodies = {str(e["item"].get("key")): e.get("body") or "" for e in entries}
     for d in decisions:
-        if d["key"] not in emails or (d["outcome"] != "card" and not d.get("direct_ask")):
+        if not {str(d.get(asks.OF) or d["key"]), d["key"]} & emails or d["outcome"] == REMIND or (d["outcome"] != "card" and not d.get("direct_ask")):
             continue
         offer = d.get("offer") if isinstance(d.get("offer"), dict) else {}
         if replydraft.valid(offer.get(replydraft.FIELD)):
@@ -728,14 +739,21 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     rows = [{"key": d["key"], "verdict": ("act" if d["outcome"] == "card" and d["prepare"] else
                                            "tell" if d["outcome"] in ("card", "info") else "skip"),
              **{k: d[k] for k in ("kind", "task", "work", "doable", "action", "action_repo", "open", "goal")
-                if d.get(k) not in (None, "")}} for d in decisions]
-    for d, row in zip(decisions, prepare.rows_from(manager, source, items, rows, context)):
-        d["verdict"] = row
+                if d.get(k) not in (None, "")},
+             **{k: d[k] for k in (asks.ASK, asks.OF, "actions") if d.get(k) and d["outcome"] != REMIND}}
+            for d in decisions]
+    for d, row in zip(decisions, prepare.rows_from(manager, source, _row_items(decisions), rows, context)):
+        d["verdict"] = row = asks.enforce(source, d, row) if d["outcome"] != REMIND else row
         if row.get("school") and not d.get("direct_ask"):
             # Coursework the school routine does itself (an assignment done first, an exam's study plan, a quiz): its
             # one card comes from there, never a second from here (gate/schoolwork.py).
             d.update({"outcome": "nothing", "prepare": False, "offer": None, "why": SCHOOL_WHY})
     return decisions
+
+
+def _row_items(decisions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each decision's item under the decision's own key (one item can hold several asks, gate/asks.py)."""
+    return [d["item"] if str(d["item"].get("key")) == d["key"] else {**d["item"], "key": d["key"]} for d in decisions]
 
 
 SCHOOL_WHY = "coursework: the school routine does it and its card comes from there"
@@ -755,8 +773,9 @@ def read_work_first(manager: Any, source: str, decisions: List[Dict[str, Any]]) 
         return
     items = [d["item"] for d in want]
     context = prepare.triage_context(manager, source, items)
-    again = prepare.rows_from(manager, source, items, [work_first_row(source, d) for d in want], context)
+    again = prepare.rows_from(manager, source, _row_items(want), [work_first_row(source, d) for d in want], context)
     for d, row in zip(want, again):
+        row = asks.enforce(source, d, row)
         d["work_first"] = row if row["verdict"] == "act" else None
         if d["work_first"] is None:
             d["not_first"] = str(row.get("not_act") or d["verdict"].get("not_act") or
@@ -792,7 +811,7 @@ def work_first_row(source: str, d: Dict[str, Any]) -> Dict[str, Any]:
             _OFFER_TO_KIND.get(okind, "other")
     task = " ".join(str(d.get("task") or "").split()) or " ".join(str(offer.get("task") or "").split())
     row = {"key": d["key"], "verdict": "act", "kind": kind, "task": task}
-    for k in ("work", "doable", "action", "action_repo", "open", "goal"):
+    for k in ("work", "doable", "action", "action_repo", "open", "goal", asks.ASK, asks.OF, "actions"):
         if d.get(k) not in (None, ""):
             row[k] = d[k]
     if source in prepare.CHAT_SOURCES and kind in prepare.CHAT_TASK_KINDS:
@@ -814,11 +833,19 @@ def _direct(source: str, d: Dict[str, Any]) -> bool:
     return True
 
 
+def _plain_of(source: str, d: Dict[str, Any]) -> Dict[str, Any]:
+    """What the plain direct-ask card is made from (suggestions.plain_offer). An ask for work is named as that work,
+    never as a reply (gate/asks.py)."""
+    ask = d.get(asks.ASK)
+    verdict = {**d["verdict"], "action": ask["what"]} if asks.is_work(ask) else d["verdict"]
+    return {"source": source, "item": d["item"], "ref": d["ref"], "facts": d["facts"], "verdict": verdict,
+            **({"response": d["response"]} if d.get("response") else {})}
+
+
 def offer_of(source: str, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The decision's offer in the card structure (suggestions.structured), resting on its item; the plain
     direct-ask card when a direct ask came without a usable one. None: no card can be made."""
-    e = {"source": source, "item": d["item"], "ref": d["ref"], "facts": d["facts"], "verdict": d["verdict"],
-         **({"response": d["response"]} if d.get("response") else {})}
+    e = _plain_of(source, d)
     raw = d.get("offer")
     if isinstance(raw, dict):
         if d.get("response") and not replydraft.valid(raw.get(replydraft.FIELD)):
@@ -882,9 +909,7 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float, lim
         d = c["decision"]
         if d.get("direct"):
             # A direct ask whose offer would speak in a group chat still reaches him, as the plain card.
-            plain = suggestions.plain_offer({"source": source, "item": d["item"], "ref": d["ref"],
-                                             "facts": d["facts"], "verdict": d["verdict"],
-                                             **({"response": d["response"]} if d.get("response") else {})})
+            plain = suggestions.plain_offer(_plain_of(source, d))
             if not suggestions.posts_to_group(f"{plain['text']} {plain['task']}", suggestions._group_titles(store)):
                 kept.append({**c, "offer": plain, "prepared": False})      # the plain card, never work done first
                 continue
@@ -909,6 +934,7 @@ def _claim(store: Any, source: str, items: List[Dict[str, Any]], now: float) -> 
     return fresh
 
 
+REMIND = "remind"           # a decision's outcome: something to tell him, which needs nobody's yes (gate/asks.py)
 HELD = "held"               # an item's outcome while it waits for the usage limit to lift
 DECIDING = "deciding"       # a held item its release is deciding now
 DECIDING_S = 600            # a decision that takes longer than this no longer keeps the held card waiting
@@ -1106,6 +1132,49 @@ def tied_card(store: Any, source: str, d: Dict[str, Any]) -> Any:
     return readycard.pending_card(store, same.id, source) if same is not None else None
 
 
+REMINDED = "told him what {who} asked to be passed on"
+REMIND_SET = "a reminder to him, set for its time"
+
+
+async def remind(manager: Any, source: str, d: Dict[str, Any], *, origin: Optional[Dict[str, Any]], now: float
+                 ) -> Tuple[str, str]:
+    """An ask that only tells him something (gate/asks.py `remind`): on his own chat now, or as his own one-time reminder
+    when it names a time still ahead (the schedules, exactly as "remind me ..." from him sets one). Never an approval:
+    it reaches nobody but him. Returns (outcome, why)."""
+    ask = d[asks.ASK]
+    who = ownertext.one_line(str(d["facts"].get("from") or prepare.item_who(d["item"], source) or "Someone"), 60)
+    what = ask["what"]
+    due = None
+    if ask["at"]:
+        try:
+            when = datetime.fromisoformat(ask["at"].replace("Z", "+00:00"))
+            due = (when if when.tzinfo else when.replace(tzinfo=suggestions.TZ))
+        except ValueError:
+            logger.info("[arrive] %s: its time %r is not one; told now", d["ref"], ask["at"])
+    if due is not None and due.timestamp() > now + 60 and getattr(manager, "schedules", None) is not None:
+        from . import schedprop
+        from .manager import OWNER_THREAD
+        said = f"{who} asked him to be reminded: {what}"
+        try:
+            await manager.schedules.propose(
+                owner=True, chat_id=OWNER_THREAD, task_id=suggestions._shared_task(manager.store),
+                title=ownertext.one_line(f"Remind him: {what}", 80),
+                prompt=schedprop.reminder_prompt(what[:1].lower() + what[1:], said), cadence_kind="once",
+                cadence={"at": due.isoformat()}, scopes=[], auto_start=True, start_at=due.timestamp())
+            return "reminder", REMIND_SET
+        except Exception as exc:  # noqa: BLE001 - never lost: told now instead
+            logger.warning("[arrive] %s: its reminder could not be set (%s); told now", d["ref"], type(exc).__name__)
+    head = f"{who} asked you to {what[:1].lower() + what[1:]}"
+    when_said = f"\n\nWhen: {due.astimezone(suggestions.TZ).strftime('%a %b %-d, %-I:%M %p')}" if due is not None else ""
+    try:
+        await manager.send_to_approver(f"{head}.{when_said}", kind="proactive", channel="telegram",
+                                       extra_meta={"origin": dict(origin or {}), "feed_source": source})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[arrive] %s: the reminder could not be sent (%s)", d["ref"], exc)
+        return "failed", "the reminder could not be sent"
+    return "reminder", REMINDED.format(who=who)
+
+
 def _info_line(d: Dict[str, Any]) -> str:
     f = d["facts"]
     who = f.get("from") or f.get("source") or ""
@@ -1154,7 +1223,12 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
     if not items:
         return out
 
+    split: List[Dict[str, Any]] = []        # the decisions, once made: an item that waits keeps the asks still to do
+
     def wait(key: str, item: Dict[str, Any]) -> None:
+        part = next((d[asks.PART] for d in split if d["key"] == key and d.get(asks.PART)), None)
+        if part:
+            item = {**item, "key": key, asks.ONLY: part}    # its other asks went on: it comes back for these alone
         hold_item(store, refs[key], source, item, (facts or {}).get(key), origin)
         out["outcomes"][refs[key]] = HELD
 
@@ -1167,9 +1241,16 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         for it in items:
             wait(str(it.get("key")), it)
         return out
+    split.extend(decisions)
     for d in decisions:
-        d["route"] = routed.get(d["key"])
+        d["route"] = routed.get(str(d.get(asks.OF) or d["key"])) or routed.get(d["key"])
         d["source"] = source
+        if d["key"] not in refs:
+            # A second ask of one item: a record of its own, beside the item's.
+            refs[d["key"]] = d["ref"]
+            suggestions._claim_item(store, d["ref"], now)
+    # The items as the decisions hold them, once each.
+    items = list({str(d["item"].get("key")): d["item"] for d in decisions}.values())
 
     def done(d: Dict[str, Any], outcome: str, why: str, card: Optional[int] = None) -> None:
         todo_id = None
@@ -1185,6 +1266,12 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                 logger.warning("[arrive] %s: its to-do could not be logged (%s)", d["ref"], exc)
         record(store, d["ref"], source, outcome, why, d, card=card, todo=todo_id)
         out["outcomes"][d["ref"]] = outcome
+
+    # What only tells him something goes to him now, or is set for its time: it reaches nobody else, so nothing asks.
+    for d in [d for d in decisions if d["outcome"] == REMIND]:
+        outcome, why = await remind(manager, source, d, origin=origin, now=now)
+        done(d, outcome, why)
+    decisions = [d for d in decisions if d["outcome"] != REMIND]
 
     for d in decisions:
         d["direct"] = _direct(source, d)

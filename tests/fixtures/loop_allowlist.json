@@ -123,7 +123,7 @@
       "count": 1
     },
     "inkbox_claude/gate/arrive.py::decide -> <definition>": {
-      "body": "f496e64f703243bfe4f06bea3a172cfc9a6399de48a603015d25808568533572",
+      "body": "bc4ce7e207da84446e71e177f2709740d1f485cb0dbf2e3430a60e062e545bf7",
       "count": 1
     },
     "inkbox_claude/gate/brainoverrides.py::decide -> <definition>": {
@@ -207,7 +207,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "8a6818668f120132fcd62711a1cf57d05941fd0071220aa9796fa3f09056f1bd",
+      "body": "b01540b19a90ec819475103d573bcdb9b522c05eca2ad1d20927be068428efd0",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {

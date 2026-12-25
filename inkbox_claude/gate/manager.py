@@ -7800,6 +7800,11 @@ class GateSessionManager:
         if req.state not in ("pending",):
             # Someone already answered this one. Say so rather than acting again.
             return {"ok": False, "error": self.already_text(req), "state": req.state}
+        from . import asks
+        blank = asks.unfilled(req)
+        if blank and (decision or "").strip().lower() in _YES | {"send", "always"}:
+            # The message he would send still has a blank only he can fill: it stays on its card (gate/asks.py).
+            return {"ok": False, "error": f"Left blank: {blank}", "state": req.state}
         if (decision or "").strip().lower() in _YES | {"send", "always"} and sendpress.needs_press(self, req, source):
             # An email goes only on his press of Send on its own card: a typed go-ahead, a rule, a carried yes or any
             # other yes sends nothing and puts the card in front of him again (gate/sendpress.py).
