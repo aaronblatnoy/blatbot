@@ -2,8 +2,8 @@
 
 Every inline button the gate sends on Telegram is either an ACTION (an offer, a failure follow-up, a
 "which one" choice, the usage-limit notice, a Stop control, Try again on a code change that did not reach
-a PR, a setting card: ``offer:``, ``follow:``, ``which:``, ``whichs:``, ``limit:``, ``control:``, ``code:``,
-``set:``) or not (More /
+a PR, a setting card, a permission prompt: ``offer:``, ``follow:``, ``which:``, ``whichs:``, ``limit:``, ``control:``, ``code:``,
+``set:``, ``perm:``) or not (More /
 Less, a link, an ask card's own buttons, which gate/askcard.py settles itself). When an action is taken,
 by tapping its button or any other way, the message must stop offering it, in two places at once:
 
@@ -31,7 +31,7 @@ from . import replystyle
 
 logger = logging.getLogger(__name__)
 
-ACTION = re.compile(r"^(?:offer|follow|which|whichs|limit|control|code|set):")
+ACTION = re.compile(r"^(?:offer|follow|which|whichs|limit|control|code|set|perm):")
 _locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 _tasks: set = set()
 
