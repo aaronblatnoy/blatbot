@@ -14,9 +14,16 @@ def decision(key: str, outcome: str = "nothing", *, prepare: bool = False, offer
              todo: str = "none", direct: bool = False, why: str = "", **reading: Any) -> Dict[str, Any]:
     out = {"key": key, "outcome": outcome, "prepare": prepare, "kind": "", "task": "", "work": False,
            "doable": False, "action": "", "action_repo": False, "open": "", "goal": None,
-           "offer": shaped(offer) if offer is not None else None, "todo": todo, "direct_ask": direct, "why": why}
+           "offer": shaped(offer) if offer is not None else None, "todo": todo, "direct_ask": direct, "why": why,
+           # What is asked, by type (gate/asks.py). Tests about something else state only words; tests/test_signal_asks.py
+           # is about work.
+           "asks": [ask("Answer him", "words")] if direct else []}
     out.update(reading)
     return out
+
+
+def ask(what: str, type: str = "deliver", *, needs: str = "", repo: bool = False, at: str = "") -> Dict[str, Any]:
+    return {"what": what, "type": type, "needs": needs, "repo": repo, "at": at}
 
 
 def from_row(row: Dict[str, Any]) -> Dict[str, Any]:
