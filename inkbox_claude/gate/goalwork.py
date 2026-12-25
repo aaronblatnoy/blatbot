@@ -427,7 +427,12 @@ async def _finished(manager: Any, req: Any, status: Dict[str, Any]) -> Optional[
     a = next((x for x in acts if x["id"] == str((ev.get("activity") or {}).get("id")) and x.get("request_id") == req.id),
              None)
     ok = bool((status or {}).get("ok", st.get("ok")))
-    refused = bool(st.get("refused_tools")) or ((st.get("deferred_decision") or {}).get("allow") is False)
+    # His answer on the step's card is on the request as the run started (req): the run's own status has replaced it by
+    # now. A no that carries a reason is not his: the call was changed by his words, or refused by code.
+    before = req.status or {}
+    answer = st.get("deferred_decision") or before.get("deferred_decision") or {}
+    refused = bool(st.get("refused_tools") or before.get("refused_tools")) or (
+        answer.get("allow") is False and not answer.get("reason"))
     if a is not None and a["state"] in ("running", "yes"):
         if ok and report.get("done") is True:
             a["state"] = "done"
@@ -454,7 +459,7 @@ async def _finished(manager: Any, req: Any, status: Dict[str, Any]) -> Optional[
         fresh_g = goals.get(store, g["id"]) or g
         await goalbeat.ask_once(manager, fresh_g, question, report.get("choices") or [])
     line = None
-    if (st.get("deferred_decision") or {}).get("allow") is True and a is not None and a["state"] != "declined":
+    if answer.get("allow") is True and a is not None and a["state"] != "declined":
         # His yes on this step's card: say what the goal now stands at, as after any goal card's yes.
         line = await goalbeat.after_yes(manager, fresh, {**st, **(status or {})}, ok,
                                         "Done." if ok else "It could not finish.")

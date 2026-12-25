@@ -724,8 +724,11 @@ CARRY_KEPT_KEYS = ("carried_on",)
 # A lookup answered from public sources alone stays marked as one: it never asks the owner, and it counts toward the
 # asker's hourly lookups after it ends (gate/publicread.py KEY).
 PUBLIC_KEPT_KEYS = ("public_read",)
+# Which step of which goal a request is (goalwork.start_event): the run's own status replaces the request's at every hold
+# and at its end, and without this the resumed run is no longer a goal's step and its end never reaches the goal.
+GOAL_KEPT_KEYS = ("goal_event",)
 KEPT_KEYS = (CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS + HELD_KEPT_KEYS + CARRY_KEPT_KEYS
-             + PUBLIC_KEPT_KEYS)
+             + PUBLIC_KEPT_KEYS + GOAL_KEPT_KEYS)
 
 
 class TaskRequired(RuntimeError):
