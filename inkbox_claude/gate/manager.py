@@ -4705,11 +4705,6 @@ class GateSessionManager:
             # recorded message identical to what actually goes out.
             from ..signoff import strip_signoff
             text = strip_signoff(text)
-        if not exact and not meta.get("ask_request_id") and self._is_owner_target(target, meta):
-            # The reply that tells the owner a coding agent started carries its tmux attach line,
-            # added here by code, once (codework.add_session_line).
-            from . import codework
-            text = codework.add_session_line(text)
         if self._is_owner_target(target, meta):
             # No internal id ever reaches the owner, in any message, card or answer (ownertext.strip_ids).
             text = ownertext.strip_ids(text)
@@ -7648,7 +7643,8 @@ class GateSessionManager:
         # buttons (gate/failedwrite.py); never only as an edit of a card he may not be looking at.
         from . import failedwrite
         told = False
-        if not ok and c and not failedwrite.owns_its_failure(req, c, agent=agent):
+        not_deployed = bool(merge and not ok and status.get(codework.NOT_DEPLOYED))     # merged: never "did not go through"
+        if not ok and c and not not_deployed and not failedwrite.owns_its_failure(req, c, agent=agent):
             told = await failedwrite.say(self, req, c, status)
         if (req.status or {}).get("goal_event"):
             # A step of a goal: its goal owns what happens next and what he hears (gate/goalwork.py).
@@ -7703,6 +7699,9 @@ class GateSessionManager:
             from . import goalbeat
             line = await goalbeat.after_yes(self, req, status, ok,
                                             result or ("Merged." if ok else "The merge did not go through."))
+            if not_deployed:
+                await codework.say_not_deployed(self, req, c, status)
+                return
             if told:
                 line = failedwrite.header(c) + "."      # the card says it plainly; the message under it says why
             await self.card_outcome(req.id, line, text_if_no_card="" if told else line)
@@ -7975,6 +7974,12 @@ class GateSessionManager:
                 saved_session = ""
             if status.get(_work.WORK_ASK):       # a worker's question: the work itself goes on with his answer
                 await _work.answered(self, fresh, answer)
+                return {"ok": True, "state": "approved", "error": ""}
+            from . import codework as _code
+            if status.get(_code.DEPLOY_ASK):     # which part to deploy: that deploy runs, not the run again
+                task = asyncio.create_task(_code.deploy_answered(self, fresh, answer), name=f"deploy-{req.id}")
+                _code._tasks[-int(req.id)] = task
+                task.add_done_callback(lambda _t: _code._tasks.pop(-int(req.id), None))
                 return {"ok": True, "state": "approved", "error": ""}
             asyncio.create_task(self.execute(fresh, continuation="continue", resume_session=saved_session))
             return {"ok": True, "state": "approved", "error": ""}
@@ -10368,7 +10373,6 @@ class GateSessionManager:
             session.typing_stop()
             return ""
         from . import codework
-        codework.delivering(req.id)     # its first text to the owner carries a started coding agent's tmux line
         if notify:
             carryon.owe(self.store, req, message, ok)       # until it is handed over (execute), whatever happens next
         if not notify:

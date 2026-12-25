@@ -414,7 +414,7 @@ async def after_finding(manager: Any, req: Any, slug: str, change: str, result: 
             session = agentmux.reserve("code", req.id)
             codework.launch(manager, req.id, target, change, session=session, hop=hop + 1)
             await manager.send_to_approver(f"The change belongs in {target}, not {slug}; the coding agent is "
-                                           f"making it there now.\ntmux attach -t {session}")
+                                           "making it there now.")
             return True
         return False
     text = finding or not_code

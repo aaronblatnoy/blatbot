@@ -634,8 +634,7 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         if result.limit:
             return {"ok": False, "error": result.error, "summary": "", "files": [],
                     "limit": {**result.limit, "via": "agent"}}
-        line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
-        return {"ok": result.ok, "summary": line, "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}
+        return {"ok": result.ok, "summary": result.line(), "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}
     # Every file it opens is fetched and put in its folder first: it starts with them or not at all (gate/workfiles.py).
     paths, missing = await workfiles.gather(args, manager, req, read_dirs(req))
     if missing:

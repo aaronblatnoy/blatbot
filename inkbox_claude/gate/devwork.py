@@ -842,17 +842,18 @@ async def deploy(ask: DevAsk, command: str, *, run_id: Optional[str] = None) -> 
             (root / "logs" / f"{run_id}.log").write_text(f"$ {command}\n{out}\n{err}")
             if code == 0:
                 return True, " ".join((out + " " + err).split())[-240:]
-            # What the owner reads is one plain sentence; the command's own output stays in the log
-            # (the owner, 2026-12-13, was shown git and systemctl output as the reason).
-            return False, ("its command ran out of time" if code == 124 else
-                           "its command stopped with an error (the output is in the deploy log)")
+            # What the owner reads is one plain sentence made from the output's class (gate/deployfail.py); the
+            # output itself stays in the log (the owner, 2026-12-13, was shown git and systemctl output as the reason).
+            from . import deployfail
+            why = deployfail.classify(f"{out}\n{err}", code)
+            logger.warning("[dev %s] the deploy failed (%s)", run_id, why.cls)
+            return False, why
         finally:
             await _cleanup(mirror, wt)
 
 
 def started_line(ask: DevAsk, session: str = "") -> str:
-    line = f"Started dev work on {ask.slug}. I will send the PR link when it is merged."
-    return f"{line}\ntmux attach -t {session}" if session else line
+    return f"Started dev work on {ask.slug}. I will send the PR link when it is merged."
 
 
 def _cli() -> None:
