@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from . import ownertext
+from . import channels, ownertext
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,10 @@ def text(*, who: str, what: str, source: str, original: Optional[Dict[str, Any]]
     if source:
         line = f"{cardtemplates.TRIGGER_MARK} {ownertext.one_line(source, 200)}"
         parts.append((ownertext.TRIGGER + ital(line)) if where == "telegram" else line)
-    if isinstance(original, dict) and str(original.get("body") or "").strip():
+    if isinstance(original, dict) and original.get("talk"):
+        # Said in a chat: who, when and their words, a line each (gate/channels.py), never an email's header lines.
+        parts.append(bold(label) + "\n" + "\n".join(channels.talk_line(*said) for said in original["talk"]))
+    elif isinstance(original, dict) and str(original.get("body") or "").strip():
         parts.append(bold(label or cardspec.ORIGINAL) + "\n" + cardspec.email_lines(original, where, whole=True))
     parts.append(ital(WHY_LINE.format(why=ownertext.one_line(why or "no reply that holds was written", 160)
                                       .rstrip("."))))

@@ -70,7 +70,7 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from . import asks, limithold, notify, ownertext, prepare, replydraft, suggestions
+from . import asks, channels, limithold, notify, ownertext, prepare, replydraft, suggestions
 from . import settings as _settings
 
 logger = logging.getLogger(__name__)
@@ -172,14 +172,15 @@ BLOCK_OPEN_CARDS = "cards waiting on his yes, by number (an item about the same 
 
 # -- the structure -------------------------------------------------------------------------------------------
 
-def _offer_errors(i: int, offer: Any, email: bool = False) -> List[str]:
-    errs = suggestions.validate({"suggestions": [offer], "quiet_reason": ""}, email=email)
+def _offer_errors(i: int, offer: Any, email: bool = False, channel: Any = None) -> List[str]:
+    errs = suggestions.validate({"suggestions": [offer], "quiet_reason": ""}, email=email, channel=channel)
     return [f"items[{i}].offer: " + e.replace("suggestions[0]", "offer") for e in errs]
 
 
-def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
+def validate_item(i: int, row: Any, email: bool = False, channel: Any = None) -> List[str]:
     """What breaks the declared structure in one item's decision ([] when it holds). `email`: the item is an email,
-    so its offer carries the complete suggested response (gate/replydraft.py)."""
+    so its offer carries the complete suggested response (gate/replydraft.py). `channel`: the item's channel
+    (gate/channels.py), whose form that response has."""
     if not isinstance(row, dict):
         return [f"items[{i}] must be an object"]
     errors = [f"items[{i}] has unknown field {k!r}" for k in row if k not in ITEM_FIELDS]
@@ -201,7 +202,7 @@ def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
             errors.extend(asks.problems(v, f"items[{i}].asks", direct=row.get("direct_ask") is True))
         elif t == "offer or null":
             if v is not None:
-                errors.extend(_offer_errors(i, v, email))
+                errors.extend(_offer_errors(i, v, email, channel))
         elif not isinstance(v, str):
             errors.append(f"items[{i}].{k} must be a string")
         elif spec.get("enum") and v.strip().lower() not in spec["enum"]:
@@ -213,10 +214,10 @@ def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
     return errors
 
 
-def parse_answer(raw: str, keys: List[str], emails: Any = ()) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+def parse_answer(raw: str, keys: List[str], emails: Any = (), chans: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     """({key: decision} for every item whose decision holds the structure, what broke it). A row that breaks it
     costs only that row; a key left out is an error too. `emails`: the keys of items that are emails (their offers
-    carry the suggested response)."""
+    carry the suggested response). `chans`: each item's channel, by key (gate/channels.py)."""
     m = re.search(r"\{.*\}", (raw or "").strip(), re.S)
     if not m:
         return {}, ["no JSON object in the answer"]
@@ -230,7 +231,7 @@ def parse_answer(raw: str, keys: List[str], emails: Any = ()) -> Tuple[Dict[str,
     good: Dict[str, Dict[str, Any]] = {}
     for i, row in enumerate(data["items"]):
         key = str(row.get("key")) if isinstance(row, dict) else ""
-        errs = validate_item(i, row, email=key in set(emails or ()))
+        errs = validate_item(i, row, email=key in set(emails or ()), channel=(chans or {}).get(key))
         if key and key not in keys:
             errs.append(f"items[{i}].key {key!r} is not one of the supplied keys")
         if errs:
@@ -699,12 +700,13 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     ask = model or prepare.ask_model
     keys = [str(it.get("key")) for it in items]
     emails = {str(e["item"].get("key")) for e in entries if replydraft.about_email(source, e["item"], e["facts"])}
+    chans = {str(e["item"].get("key")): channels.of(source, e["item"], e["facts"]) for e in entries}
     raw = await _ask(ask, SYSTEM, prompt)
-    good, errors = parse_answer(raw, keys, emails)
+    good, errors = parse_answer(raw, keys, emails, chans)
     if errors:
         logger.info("[arrive] %s: the answer broke the structure, asking once more: %s", source, "; ".join(errors[:6]))
         raw = await _ask(ask, SYSTEM, prompt + REPAIR_NOTE.format(errors="; ".join(errors[:8])))
-        again, errors = parse_answer(raw, keys, emails)
+        again, errors = parse_answer(raw, keys, emails, chans)
         good = {**good, **again}
         if errors:
             logger.warning("[arrive] %s: no valid decision for %d item(s) after one repair (%s); the safe default "

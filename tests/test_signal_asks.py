@@ -410,3 +410,55 @@ def test_new_messages_keep_the_run_on_its_ask(tmp_path, monkeypatch):
         prepare._reprepare(m, req, dict(req.status), update="More.")
     asyncio.run(again())
     assert "This run is for ONE thing that was asked" in m.store.get_request(req.id).prompt
+
+
+# -- a chat answer has a chat's form (gate/channels.py) ------------------------------------------------------------
+
+SHORT = {"to": ["Dana Reyes"], "cc": [], "subject": "", "body": "Yes, at 3."}
+QUESTION = {"key": f"{CHAT}:9", "title": "Dana Reyes: is the call at 3?", "detail": "Dana Reyes",
+            "when": "2026-12-24T19:15:00-05:00"}
+
+
+def _chat_offer(**kw):
+    return sg.structured({**REPLY_OFFER, "refs": [f"telegram:{CHAT}:9"], "from": "Dana Reyes", "asked": "Is the call at 3?",
+                          "plan": ["Read Dana's message on Telegram", "Draft the answer; nothing goes out without your yes"],
+                          "from_items": [{"source": "telegram", "item": QUESTION}],
+                          "sources": [{"key": f"{CHAT}:9", "source": "telegram", "from": "Dana Reyes",
+                                       "when": QUESTION["when"], "says": "is the call at 3?"}], "response": SHORT, **kw})
+
+
+def test_a_short_chat_answer_from_the_decision_is_kept_and_not_drafted_again(tmp_path, monkeypatch):
+    row = decision(QUESTION["key"], "card", offer=REPLY_OFFER, direct=True, asks=[ask("Say if the call is at 3", "words")])
+    row["offer"]["response"] = dict(SHORT)
+    from inkbox_claude.gate import channels
+    assert arrive.validate_item(0, row, channel=channels.for_source("telegram")) == []
+    assert any("too short" in e for e in arrive.validate_item(0, row, email=True, channel=channels.EMAIL))
+    good, errors = arrive.parse_answer(answer([row]), [QUESTION["key"]], (),
+                                       {QUESTION["key"]: channels.for_source("telegram")})
+    assert errors == [] and good
+    m, channel = _manager(tmp_path, monkeypatch)
+
+    async def never(*a, **k):
+        raise AssertionError("drafted again")
+    monkeypatch.setattr(sg, "draft_for", never)
+    sg._ensure(m.store)
+    offer = _chat_offer()
+    assert offer["response"]["body"] == "Yes, at 3."
+    assert len(asyncio.run(sg._deliver(m, "test", [offer]))) == 1
+    assert "Yes, at 3." in said(channel)[0]
+
+
+def test_the_notice_that_a_chat_answer_could_not_be_drafted_has_no_email_lines(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    asyncio.run(sg.not_drafted(m, _chat_offer()))
+    text = said(channel)[0]
+    assert "is the call at 3?" in text and "Dana Reyes, " in text and "Could not be drafted:" in text
+    assert "Original message" in text and "Original email" not in text
+    assert not any(line.startswith(("From:", "To:", "Date:", "Subject:", "Cc:")) for line in text.splitlines())
+
+
+def test_the_run_after_his_yes_is_told_the_response_answers_a_message():
+    text = sg.response_prompt(_chat_offer())
+    assert "drafted from the message" in text and "email" not in text and "a Telegram chat reply" in text
+    from tests.test_ready_card import OFFER
+    assert "drafted from the email" in sg.response_prompt({**OFFER, "refs": [f"mail:{KEY}"], "rests_on": [f"mail:{KEY}"]})
