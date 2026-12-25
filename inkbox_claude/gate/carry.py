@@ -207,7 +207,8 @@ def _never(tool: str, args: Dict[str, Any], verdict: Any) -> str:
         # tool_hints); the step is judged like any other browser step below.
         return f"it {callclass.describe_kind(kind) or 'is always asked'}"
     server = callclass.server_of(tool)
-    for m in callclass._SIGNS.finditer(json.dumps(args or {}, default=str)):
+    from . import toolclass
+    for m in callclass._SIGNS.finditer(toolclass.said_text(args or {})):
         sign_kind = callclass._name_kind(callclass.tokens(m.group(1)), server)
         if sign_kind and sign_kind != "reach":
             return f"\"{m.group(1)}\" {callclass.describe_kind(sign_kind)}"

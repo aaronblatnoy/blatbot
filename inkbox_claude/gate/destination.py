@@ -18,7 +18,10 @@ THE RULE, decided here and applied at the one place every message is written out
    to a place nobody named is refused. A place named only in words that did not resolve to a chat, or named by somebody
    other than the owner, is never sent to without his yes on its exact card ("hold"). Each is logged:
    "[outbox] #<request> destination corrected / refused / held: ...".
-5. What has no request behind it goes to the owner's own chat, by name: SOURCES lists every place in the code that sends
+5. The answer to the owner's own request, in the chat he asked in, is never held for his yes (`origin_reply`), on any
+   surface; one acknowledgement of a request is said there, once (`second_ack`); and his private chat hears nothing about
+   work he asked for in another chat (`quiet_for_him`) unless it is a card for him to press, or that chat cannot be told.
+6. What has no request behind it goes to the owner's own chat, by name: SOURCES lists every place in the code that sends
    and which origin it has. tests/test_origin_routing.py fails on a sender that is not in it.
 
 His two private chats (Telegram and iMessage) are one place here; gate/ownerroute.py picks between them.
@@ -39,6 +42,7 @@ logger = logging.getLogger(__name__)
 TALK = "_talk"              # said about the work, to whoever asked: belongs at the origin
 TO_HIM = "_to_him"          # on purpose in the owner's own chat: why (OWN, CARD, or a card's reason)
 ABOUT = "_about"            # the request it is about, when it is not the one running
+FOR = "_for_request"        # kept on the Outbox row: the request a message was said for
 OWN = "said on its own"     # a goal, a feed, a People record: no request asked for it
 
 OWNERS_CHAT = "the owner's own chat"
@@ -194,6 +198,42 @@ def asked(req: Any) -> bool:
     return bool(stored(req).get("asked")) or not ownerroute.is_automatic(req)
 
 
+def _his_email(manager: Any, value: Any) -> bool:
+    """An email address of the owner's own: one the gate holds as his, or on his own person record."""
+    addr = str(value or "").split(":", 1)[-1].strip().lower()
+    if "@" not in addr:
+        return False
+    try:
+        from .executor import _is_owner_handle
+        if _is_owner_handle(addr, list(getattr(manager.executor, "protected", []) or [])):
+            return True
+        pid = manager.store.commander_person_id()
+        contacts = (manager.store.get_person(pid) or {}).get("contacts") if pid else None
+        return any(c.get("kind") == "email" and addr in (str(c.get("raw_value") or "").strip().lower(), str(
+            c.get("value") or "").strip().lower()) for c in contacts or [])
+    except Exception:  # noqa: BLE001 - unknown: not his
+        return False
+
+
+def his_ask(manager: Any, req: Any) -> bool:
+    """The owner wrote the message this request came from, on any surface: his own chat, or a group on Telegram,
+    iMessage, SMS or WhatsApp (manager._asked_by_owner). For where things are said only: it gives a run no access and no
+    approval, which stay with is_approver and _owner_message. By email both the sender and the address an answer goes back
+    to must be his own, since a sender can be forged."""
+    if str(getattr(req, "mode", "") or "") == "email" and str(getattr(req, "chat_id", "") or "") != "owner":
+        kept = stored(req)
+        back = address(kept.get("chat") or req.chat_id, "email", kept.get("meta") or {})
+        return _his_email(manager, getattr(req, "sender", "")) and all(
+            _his_email(manager, a.removeprefix("e:")) for a in back.split("|"))
+    for name in ("_owner_message", "_asked_by_owner"):
+        try:
+            if getattr(manager, name)(req):
+                return True
+        except Exception:  # noqa: BLE001 - unknown: not his
+            continue
+    return False
+
+
 def home(manager: Any, req: Any) -> Home:
     """The origin of a request. A request from before origins were kept is read from its own chat, as it was."""
     from . import knowledge, ownerroute
@@ -207,10 +247,7 @@ def home(manager: Any, req: Any) -> Home:
             meta = snapshot(chat, mode, manager.store.thread_route(chat), asked=True)["meta"]
         except Exception:  # noqa: BLE001 - no route on record: the chat's own name is enough
             meta = {}
-    try:
-        his = bool(manager._owner_message(req))
-    except Exception:  # noqa: BLE001
-        his = False
+    his = his_ask(manager, req)
     group = knowledge.meta_is_group(meta) or bool(meta.get("group_title")) or chat.startswith("tg:-")
     if not group:
         try:
@@ -520,7 +557,7 @@ def is_named(manager: Any, req: Any, target: str, mode: str, meta: Dict[str, Any
 
 @dataclass
 class Ruling:
-    act: str                        # "pass", "corrected", "hold" (his yes first)
+    act: str                        # "pass", "corrected", "hold" (his yes first), "quiet" (said to nobody)
     target: str
     mode: str
     meta: Dict[str, Any]
@@ -548,6 +585,8 @@ def ruling(manager: Any, target: str, mode: str, meta: Optional[Dict[str, Any]])
     meta = dict(meta or {})
     talk, to_him = bool(meta.pop(TALK, False)), str(meta.pop(TO_HIM, "") or "")
     about = meta.get(ABOUT)
+    if quiet_for_him(manager, target, mode, meta, talk=talk, to_him=to_him):
+        return Ruling("quiet", target, mode, meta, int(about) if about else None)
     req = _request_of(manager, meta)
     meta.pop(ABOUT, None)
     if req is None or to_him == OWN or mode in ("voice", "session", "quiet"):
@@ -584,6 +623,174 @@ def ruling(manager: Any, target: str, mode: str, meta: Optional[Dict[str, Any]])
     raise Refused(NOT_NAMED)
 
 
+# ---- the owner's own request: its answer, its one acknowledgement, and silence in his private chat -----------------------
+
+def _is_origin(manager: Any, h: Home, where: Set[str]) -> bool:
+    """These addresses are the request's own chat. An email's sender can be forged, so by email each must also be one of
+    the owner's own addresses."""
+    if h.kind in ("none", "call") or not where or not where <= h.keys:
+        return False
+    if h.mode != "email":
+        return True
+    return all(a.startswith("e:") and _his_email(manager, a[2:]) for w in where for a in w.split("|"))
+
+
+def origin_reply(manager: Any, req: Any, target: Any, mode: str, meta: Optional[Dict[str, Any]]) -> bool:
+    """THE test of an answer to the owner's own request, which is never held. "The answer" is not judged from its words;
+    it is what is sent, by the run of that request (the request is the caller's, never one the call names), to that
+    request's own stored origin and nowhere else:
+    - he asked for it himself in a message (his_ask, asked: no schedule, feed, goal, timer or prepared work);
+    - where it is really delivered (address, read as the channel reads it) is the origin kept with this request, so
+      another request's chat, a second recipient or details that disagree with the target are not it;
+    - by email, it reaches only his own addresses (_is_origin);
+    - work a restart carried on long after he asked is not (carryon.late).
+    A key or password in it is still held masked (secretsend), whatever this says."""
+    from . import carryon
+    try:
+        if req is None or not asked(req) or not his_ask(manager, req):
+            return False
+        fresh = manager.store.get_request(int(req.id)) or req
+        if carryon.late(fresh):
+            return False
+        return _is_origin(manager, home(manager, fresh), {address(target, mode, meta)})
+    except Exception:  # noqa: BLE001 - unreadable: asked, as any send
+        logger.warning("[outbox] #%s its origin could not be checked", getattr(req, "id", "?"), exc_info=True)
+        return False
+
+
+def _call_origin_reply(manager: Any, req: Any, name: str, args: Dict[str, Any]) -> bool:
+    """The same test for a run's own call of one of the assistant's send tools."""
+    if (args or {}).get("cc") or (args or {}).get("bcc"):
+        return False
+    try:
+        places = _of_call(manager, req, name, args)
+        if not places or not asked(req) or not his_ask(manager, req):
+            return False
+        for p in places:
+            dest = p.get("place")
+            if dest is not None:
+                if not origin_reply(manager, req, dest["target"], dest["mode"], dest["meta"]):
+                    return False
+                continue
+            from . import carryon
+            h = home(manager, req)
+            if carryon.late(req) or not _is_origin(manager, h, set(p["addresses"])):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+ACK = "ack"
+_TAKEN = (r"(?:got it|on it|will do|sure(?: thing)?|okay|ok|understood|noted|roger|copy that|absolutely|yes|yep|adding that|"
+          r"acknowledged)")
+_DOING = (r"(?:(?:i'?m|i am|we'?re)\s+)?(?:(?:just|now|already|currently)\s+)?(?:on it|working on|looking|checking|searching|"
+          r"finding|pulling|gathering|starting|getting|adding|acknowledging)\b"
+          r"|(?:(?:i'?ll|i will|let me)\s+(?:now\s+)?(?:look|check|search|find|pull|gather|start|get|post|send|work|share|"
+          r"come back|let you know|report)\b)")
+_ACK_PART = re.compile(rf"^(?:{_TAKEN}[\s,;:]*)*(?:(?:{_DOING}).*)?$", re.I)
+# What an acknowledgement never holds: a question, a list, a link, a time or price, or a finding.
+_NOT_ACK = re.compile(r"[?\n]|https?://|[•$]|\b\d{1,2}:\d\d\b|\b(?:found|here (?:is|are)|could(?:n't| not)|can(?:'t|not)|shows?|says?|said|"
+                      r"turns? out|it's|it is|you're|you are|there (?:is|are)|looking good|because|but)\b", re.I)
+
+
+def is_ack(text: Any) -> bool:
+    """A line that only says the work is taken on ("Got it, looking for that now."): short, every sentence of it "got it"
+    or what is being done, and nothing found in it. Strict: a line that may be an answer is never one."""
+    t = str(text or "").strip().replace("’", "'")
+    if not t or len(t.split()) > 40 or _NOT_ACK.search(t):
+        return False
+    parts = [p.strip(" .!") for p in re.split(r"(?<=[.!])\s+", t)]
+    return all(_ACK_PART.match(p) for p in parts if p)
+
+
+def second_ack(manager: Any, req: Any, target: Any, mode: str, meta: Dict[str, Any], text: Any) -> bool:
+    """Whether this is a second acknowledgement of one request in its origin chat: one had gone there since it was
+    asked, for it or (his own requests, 2026-12-24: he asked in his private chat for his group message to be
+    acknowledged) for another request of his. An answer never is one."""
+    if req is None or not asked(req) or not (meta.get("_role") == ACK or is_ack(text)):
+        return False
+    try:
+        h = home(manager, req)
+        if address(target, mode, meta) not in h.keys:
+            return False
+        mine = his_ask(manager, req)
+        for row in manager.store.outbox_to_since([str(target), h.target], float(req.created_at or 0) - 1.0):
+            kept = json.loads(row.get("meta_json") or "{}")
+            if kept.get("_role") != ACK:
+                continue
+            about = kept.get(FOR)
+            if str(about or "") == str(req.id):
+                return True
+            other = manager.store.get_request(int(about)) if about and mine else None
+            if other is not None and his_ask(manager, other) and address(target, mode, meta) not in home(manager, other).keys:
+                return True         # sent here by work he asked for in another chat of his
+    except Exception:  # noqa: BLE001 - unreadable: said
+        logger.debug("[outbox] #%s its acknowledgements could not be read", getattr(req, "id", "?"), exc_info=True)
+    return False
+
+
+_THE_GROUP = re.compile(r"\b(?:gc|group ?chat|the group|group (?:text|thread|message)|(?:that|this|my|our) group)\b", re.I)
+GROUP_WORK_S = 3600.0
+
+
+def _group_he_means(manager: Any, req: Any) -> Optional[Home]:
+    """For something he asked in his private chat ABOUT a request of his in a group (acknowledge it, answer it there):
+    that group. Read from the request his words were understood to be about, or his words and his newest request in a
+    group within the hour. Only ever used to say less in his private chat, never to let a send go."""
+    status = getattr(req, "status", None) or {}
+    ref = re.fullmatch(r"R(\d+)", str(((status.get("understood") or {}).get("refers_to") or {}).get("ref") or ""))
+    first = [manager.store.get_request(int(ref.group(1)))] if ref else []
+    said = _own_words(getattr(req, "original_message", "") or "")
+    rows = first + (manager.store.recent_requests(limit=40) if _THE_GROUP.search(said) else [])
+    for other in rows:
+        if other is None or other.id == req.id or not asked(other) or not his_ask(manager, other):
+            continue
+        if float(req.created_at or 0) - float(other.created_at or 0) > GROUP_WORK_S or other.id > req.id:
+            continue
+        h = home(manager, other)
+        if h.group:
+            return h
+    return None
+
+
+def quiet_for_him(manager: Any, target: Any, mode: str, meta: Dict[str, Any], *, talk: bool, to_him: str) -> bool:
+    """Whether this message to the owner's private chat only tells him about work he asked for himself in a group, which
+    he reads there (2026-12-24: "this message was also unnecessary", "if I asked, regardless of the surface this kind of
+    text is not needed"). Never a card or a question of his to answer, never a failure, and never the only word said."""
+    if meta.get("ask_request_id") or meta.get("card_for") or meta.get("failure_request_id") or \
+            meta.get("telegram_buttons") or to_him not in ("", OWN):
+        return False
+    try:
+        if not his_place(manager, target, mode, meta):
+            return False
+        notice = meta.get("headsup_for")
+        if notice:      # what somebody asked in a group (gate/headsup.py): never when it was him
+            return his_ask(manager, manager.store.get_request(int(notice)))
+        req = _request_of(manager, meta) or _asked_now(manager, meta)
+        if to_him or not talk or req is None or not asked(req) or not his_ask(manager, req):
+            return False
+        if home(manager, req).kind != "his":
+            return False            # asked elsewhere: `ruling` sends it there
+        there = _group_he_means(manager, req)
+        if there is None:
+            return False
+        if meta.get("_role") == ACK:
+            return True
+        # Said in the group since he asked: he read it there, and "I told the group" adds nothing.
+        return not (meta.get("generated_files") or meta.get("generated_images")) and bool(
+            manager.store.outbox_to_since([there.target], float(req.created_at or 0)))
+    except Exception:  # noqa: BLE001 - unsure: he is told
+        logger.debug("[outbox] could not tell whether he needs to hear this", exc_info=True)
+        return False
+
+
+def _asked_now(manager: Any, meta: Dict[str, Any]) -> Any:
+    """The request made from the message an acknowledgement answers (session sends name no request)."""
+    rid = meta.get(FOR)
+    return manager.store.get_request(int(rid)) if rid else None
+
+
 NOT_NAMED = ("Not sent: nobody asked for this to go there. Answer in the chat this was asked in (send_message to "
              "\"requester\"). If it should go to someone else, ask which chat or person with the ask tool.")
 
@@ -603,6 +810,10 @@ def at_permission(req: Any, name: str, args: Dict[str, Any], manager: Any, decis
         return decision
     try:
         fresh = manager.store.get_request(int(req.id)) or req
+        if decision[0] == "defer" and decision[2] == "send" and _call_origin_reply(manager, fresh, name, args):
+            from . import secretsend
+            if not secretsend.found(args):
+                return "allow", "", ""      # his own request, answered where he asked it: never his to approve
         places = _of_call(manager, fresh, name, args)
         if not places:
             return decision

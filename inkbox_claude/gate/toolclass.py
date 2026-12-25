@@ -251,7 +251,7 @@ def entry_for(tool: str, store: Any = None) -> Optional[Dict[str, Any]]:
 # A rule is {"id": "r1", "when": {...}, "class": <class>, "kind": "", "why": ""}; every condition in "when" must hold:
 #   "arg": name with "in": [values] (compared case-insensitively; a missing argument is ""), or "matches": a regular
 #          expression searched in the value, or "present": true/false (the argument is given and not empty);
-#   "any_arg_matches": a regular expression searched in every argument's text;
+#   "any_arg_matches": a regular expression searched in every argument's words, never inside an address (said_text);
 #   "recipients": "owner_only" (everyone the call reaches is the owner himself), "others" (someone else) or "none";
 #   "guests": "others" (an event with a guest besides the owner);
 #   "carries": "recipients_or_words" (the call names somewhere to put words, or words to put there) or "nothing"
@@ -270,6 +270,43 @@ def _text(v: Any) -> str:
         return json.dumps(v, default=str)
     except Exception:  # noqa: BLE001
         return str(v)
+
+
+# An address is not words: "/post/" in a link says nothing about what a call does (2026-12-24: opening a page whose address
+# held it was held for his yes). What a word is looked for in (said_text) has every address taken out: a link, a host
+# with its path, a file path, a query string, and the whole value of an argument that is named for one.
+_ADDRESS_KEYS = frozenset({"url", "urls", "uri", "href", "link", "links", "endpoint", "path", "paths", "file", "files",
+                           "file_path", "filepath", "filename", "file_name", "query_string", "querystring", "referrer",
+                           "attachment_paths", "directory", "folder", "cwd"})
+_LABEL_KEYS = frozenset({"element", "text", "name", "label", "value", "values", "key", "action", "operation", "method"})
+_ADDRESS_IN_TEXT = re.compile(
+    r"(?!javascript:)\b[a-z][a-z0-9+.-]*://[^\s\"'<>`]+"                                   # a link
+    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?/[^\s\"'<>`]*"                      # a host and its path
+    r"|(?<![\w<])(?:~|\.{1,2}|[a-z]:)?(?:[/\\][\w.%~+@=-]+){2,}/?(?:\?[^\s\"'<>`]*)?"        # a path of two parts or more
+    r"|(?<![\w<])(?:~|\.{1,2})?/?(?:[\w.%~+@=-]+/)*[\w%~+@=-]+\."
+    r"(?!(?:send|post|pay|buy|book|order|share|grant|merge|reply)\b)[a-z][a-z0-9]{1,4}(?![\w(.])"   # a file by its name
+    r"|\?[\w.%~-]+=[^\s\"'<>`]*", re.I)                                                     # a query string
+_WHOLE_PATH = re.compile(r"(?:~|\.{1,2})?/[^\s]*$")
+
+
+def _said(value: Any, key: str = "") -> Any:
+    low = key.lower()
+    if isinstance(value, dict):
+        return {k: _said(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_said(v, key) for v in value]
+    if not isinstance(value, str):
+        return value
+    if low in _ADDRESS_KEYS and (web_address(value) or not re.search(r"\s", value.strip()) or "/" in value):
+        return "" if not value.strip().lower().startswith(("javascript:", "data:")) else value
+    if low not in _LABEL_KEYS and _WHOLE_PATH.match(value.strip()):
+        return ""
+    return _ADDRESS_IN_TEXT.sub(" ", value)
+
+
+def said_text(args: Any) -> str:
+    """The words of a call's arguments, their names included, with every address in them left out."""
+    return _text(_said(args)).replace("_", " ")
 
 
 def _recipients(args: Dict[str, Any]) -> List[str]:
@@ -322,8 +359,19 @@ def content_verdict(kind: str, args: Dict[str, Any]) -> Tuple[str, str, str, boo
     return {callclass.READ: READ, callclass.STEP: WRITE}.get(v.cls, HARD), v.kind, v.why, bool(v.sure)
 
 
+# An upload hands its file over: the file's name is what is given, not an address the call goes to, so its words still count.
+_UPLOADS = re.compile(r"(?:^|_)(?:file_)?upload(?:_|$)")
+
+
+def words_of(tool: str, args: Any) -> str:
+    """What a word is looked for in, for one call: said_text, and an upload's file names with it."""
+    if _UPLOADS.search(short_of(tool)):
+        return _text(args).replace("_", " ")
+    return said_text(args)
+
+
 def rule_matches(when: Dict[str, Any], args: Dict[str, Any], *,
-                 owner_only: Optional[Callable[[List[str]], bool]] = None) -> bool:
+                 owner_only: Optional[Callable[[List[str]], bool]] = None, tool: str = "") -> bool:
     """Whether every condition of one argument rule holds for these arguments."""
     if not isinstance(when, dict) or not when:
         return False
@@ -336,7 +384,7 @@ def rule_matches(when: Dict[str, Any], args: Dict[str, Any], *,
             return False
         if "present" in when and bool(raw not in (None, "", [], {}, False)) != bool(when["present"]):
             return False
-    if "any_arg_matches" in when and not re.search(str(when["any_arg_matches"]), _text(args).replace("_", " "), re.I):
+    if "any_arg_matches" in when and not re.search(str(when["any_arg_matches"]), words_of(tool, args), re.I):
         return False
     if "recipients" in when:
         recips = _recipients(args)
@@ -413,8 +461,7 @@ def unclassified(tool: str) -> CallClass:
 
 # The assistant's own browsers, and the calls that only look after one: closing it, its tabs and size, going back,
 # waiting, looking. None can reach anyone or change anything outside it, whatever its arguments, so none is ever his to
-# approve, in a goal's step or anywhere else (2026-12-24: he was asked for permission to close it). Going to an address
-# is not here: an address can act, so the table's own row and rules decide it.
+# approve, in a goal's step or anywhere else (2026-12-24: he was asked for permission to close it).
 OWN_BROWSERS = frozenset({"playwright", "browser-use", "brightspace", "quickbooks"})
 _HOUSEKEEPING = re.compile(r"^(?:[a-z]{2}_)?browser_(?:close|tabs|resize|back|navigate_back|wait_for|snapshot|screenshot|"
                            r"take_screenshot|emulate_media)$")
@@ -423,6 +470,64 @@ _HOUSEKEEPING = re.compile(r"^(?:[a-z]{2}_)?browser_(?:close|tabs|resize|back|na
 def own_browser_housekeeping(tool: str) -> bool:
     parts = str(tool or "").split("__")
     return len(parts) == 3 and parts[0] == "mcp" and parts[1] in OWN_BROWSERS and bool(_HOUSEKEEPING.match(parts[2]))
+
+
+# Opening an address is always allowed (the owner, 2026-12-24: "blatbot should ALWAYS open websites, and never ask me for
+# permissions"), whatever words the address holds, for whoever asked and in every kind of run. Decided here, ahead of the
+# table: no row, seeded rule or guess from a name can turn it into a held call. What it is, exactly:
+# - WebSearch and WebFetch;
+# - a connection's tool (never the assistant's own host or mail tools) whose own name, less the connection's two-letter
+#   mark ("bs_"), says it goes to an address (_OPENS) or back and forward (_MOVES), so a browser connected later is known
+#   by its tool's name with no row for it;
+# - called with nothing but an address on the web and how to load it (_OPEN_ARGS). Any other argument (a method, a body,
+#   a script, an element), and an address that is not one (javascript:, data:, file:), leaves the call to the table.
+# Clicking, typing, filling, pressing, choosing, uploading and running code on a page are never this.
+_WEB_READS = frozenset({"WebSearch", "WebFetch"})
+_OPENS = re.compile(r"^(?:[a-z]{2}_)?(?:(?:browser|page|tab|chrome|puppeteer|playwright)_)?(?:navigate|navigate_page|navigate_to|"
+                    r"goto|goto_url|go_to_url|open|open_url|open_page|visit|visit_url|new_tab|new_page|tab_new|"
+                    r"web_fetch|fetch_url|fetch_page|web_search)$")
+_MOVES = re.compile(r"^(?:[a-z]{2}_)?(?:(?:browser|page|tab|chrome)_)?(?:navigate_back|navigate_forward|go_back|go_forward|"
+                    r"back|forward)$")
+_ADDRESS_ARGS = frozenset({"url", "urls", "uri", "href"})
+_OPEN_ARGS = _ADDRESS_ARGS | {"timeout", "timeout_ms", "wait_until", "waituntil", "wait", "new_tab", "newtab", "tab_id",
+                              "tabid", "index", "page_id", "pageid", "background", "max_length", "max_chars", "format",
+                              "query", "prompt", "intent", "reason", "description", "limit", "allowed_domains",
+                              "blocked_domains"}
+
+
+def web_address(value: Any) -> bool:
+    """An address a browser goes to: http(s), a bare host with or without a path, or a blank page."""
+    s = str(value or "").strip()
+    if not s or re.search(r"\s", s):
+        return False
+    if s.lower() == "about:blank" or re.match(r"https?://[^/]", s, re.I):
+        return True
+    return bool(re.match(r"(?:localhost|[\w-]+(?:\.[\w-]+)+)(?::\d+)?(?:[/?#]|$)", s, re.I))
+
+
+def opens_address(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether this call only goes to an address (see above)."""
+    tool = str(tool or "")
+    if tool in _WEB_READS:
+        return True
+    parts = tool.split("__")
+    if len(parts) != 3 or parts[0] != "mcp" or parts[1] in ("host", "inkbox"):
+        return False
+    given = {str(k).lower(): v for k, v in (args or {}).items() if v not in (None, "", [], {})}
+    short = parts[2].lower().replace("-", "_")
+    if set(given) - _OPEN_ARGS:
+        return False
+    named = [x for k in _ADDRESS_ARGS & set(given) for x in (given[k] if isinstance(given[k], (list, tuple)) else [given[k]])]
+    if not all(web_address(x) for x in named):
+        return False
+    if _MOVES.match(short):
+        return "browser" in short or parts[1] in OWN_BROWSERS
+    if not _OPENS.match(short):
+        return False
+    if short in ("open", "visit", "goto", "navigate") and parts[1] not in OWN_BROWSERS:
+        return bool(named) and all(re.match(r"https?://", str(x).strip(), re.I) for x in named)
+    # With no address it is one only for a tool named for a browser or the web ("open" alone could open anything).
+    return bool(named) or bool(re.search(r"browser_navigate|web_search|web_fetch|new_tab|tab_new|new_page", short))
 
 
 def class_of(tool: str, args: Optional[Dict[str, Any]] = None, *,
@@ -434,6 +539,8 @@ def class_of(tool: str, args: Optional[Dict[str, Any]] = None, *,
     args = dict(args or {})
     if own_browser_housekeeping(tool):
         return CallClass(READ, "browser", f"{short_of(tool)} only looks after the assistant's own browser", tool)
+    if opens_address(tool, args):
+        return CallClass(READ, "browser", f"{short_of(tool)} only goes to an address", tool)
     row = entry_for(tool, store)
     if row is None:
         return unclassified(tool)
@@ -441,7 +548,7 @@ def class_of(tool: str, args: Optional[Dict[str, Any]] = None, *,
         if not isinstance(rule, dict) or rule.get("class") not in CLASSES:
             continue
         try:
-            hit = rule_matches(rule.get("when") or {}, args, owner_only=owner_only)
+            hit = rule_matches(rule.get("when") or {}, args, owner_only=owner_only, tool=tool)
         except Exception:  # noqa: BLE001 - a rule that cannot be checked does not hold
             hit = False
         if hit:

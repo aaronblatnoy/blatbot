@@ -191,6 +191,49 @@ def _span(start: Any, end: Any) -> str:
     return f"{first} → {second} ET"
 
 
+_SURFACE_PREFIX = re.compile(r"^(?:imessage|sms|whatsapp|telegram|tg|email):", re.I)
+
+
+def unnamed_group(target: Any = "") -> str:
+    """A group chat with no name of its own: "the iMessage group chat"."""
+    from . import channels
+    found = re.search(r"\b(imessage|sms|whatsapp|telegram|tg)\b", str(target or ""), re.I)
+    ch = channels.get({"tg": "telegram"}.get(found.group(1).lower(), found.group(1))) if found else None
+    return f"the {ch.word} group chat" if ch is not None else "the group chat"
+
+
+def _place_name(to: str, args: Dict[str, Any], req: Any, manager: Any) -> str:
+    """Who a send goes to, by name. A chat a run named by its id is the group's or the person's own name where one is
+    known, else what it is ("the iMessage group chat"), else the number or address itself; never an id."""
+    from . import cardids, outcomes
+    to = " ".join(str(to or "").split())
+    if not to or not (cardids.find(to) or cardids.opaque(to) or _SURFACE_PREFIX.match(to)):
+        return to
+    group = "group" in to.lower()
+    if manager is not None:
+        for name in (to, to.split()[-1]):
+            try:
+                dest = outcomes.resolve(manager, req, name, args.get("surface"))
+            except Exception:  # noqa: BLE001 - not by this form
+                dest = {}
+            meta = dest.get("meta") or {}
+            if not meta:
+                try:
+                    meta = dict((manager.store.thread_route(name) or {}).get("meta") or {})
+                except Exception:  # noqa: BLE001
+                    meta = {}
+            group = group or bool(dest.get("group")) or meta.get("conversation_kind") == "group"
+            contact = meta.get("contact") if isinstance(meta.get("contact"), dict) else {}
+            for known in (meta.get("group_title"), None if group else dest.get("who"), None if group else contact.get("name")):
+                known = " ".join(str(known or "").split())
+                if known and not cardids.find(known) and not cardids.opaque(known):
+                    return known
+    bare = _SURFACE_PREFIX.sub("", to)
+    if not group and not cardids.find(bare) and not cardids.opaque(bare):
+        return bare                 # a phone number or an address
+    return unnamed_group(f"{to} {args.get('surface') or ''}") if group else "a chat with no name"
+
+
 def _names(value: Any, limit: int = 4) -> str:
     """People from an address list (strings, "Name <addr>", or {"email": ...}), by name or address."""
     if isinstance(value, str):
@@ -493,6 +536,7 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
             to = "you"
         elif not to and item:
             to = prepare.item_who(item, source)
+        to = _place_name(to, args, req, manager)
         kind = _SURFACE.get(str(args.get("surface") or "").lower(), "message")
         if args.get("images"):
             fields.append("with " + ", ".join(prepare.attachment_names({"images": args["images"]})))

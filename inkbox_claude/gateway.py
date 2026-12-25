@@ -80,7 +80,6 @@ try:
         contact_memories_block,
         frame_inbound,
         normalize_contact_memories,
-        strip_markdown,
     )
     from .realtime import (
         RealtimeBridgeConnectError,
@@ -93,6 +92,7 @@ try:
     from . import telegram
     from . import teamledger
     from . import filestore
+    from .gate import channels
     from .gate import rooms
     from .gate import roommode
 except ImportError:  # pragma: no cover - direct local import/test fallback
@@ -115,7 +115,6 @@ except ImportError:  # pragma: no cover - direct local import/test fallback
         contact_memories_block,
         frame_inbound,
         normalize_contact_memories,
-        strip_markdown,
     )
     from realtime import (
         RealtimeBridgeConnectError,
@@ -128,6 +127,7 @@ except ImportError:  # pragma: no cover - direct local import/test fallback
     import telegram
     import teamledger
     import filestore
+    from gate import channels
     from gate import rooms
     from gate import roommode
 
@@ -5512,6 +5512,8 @@ class InkboxGateway:
         if mode != "email" and not meta.get("_prepared_exact"):
             # The name-and-title signature is for email only.
             content = strip_signoff(content)
+        # Every message, whatever wrote it, in the markup its channel shows (gate/channels.py, the one table).
+        content = channels.render(mode, content, exact=bool(meta.get("_prepared_exact") or meta.get("_inkbox_tool")))
         if content.strip() == "[SILENT]" and not meta.get("_inkbox_tool"):
             logger.debug("[bridge] suppressing exact [SILENT] reply for %s", chat_id)
             return
@@ -5532,7 +5534,7 @@ class InkboxGateway:
         if mode == "voice":
             ws = self._active_call_ws.get(chat_id)
             if ws is not None:
-                await self._speak(ws, strip_markdown(content), str(meta.get("call_id") or ""))
+                await self._speak(ws, content, str(meta.get("call_id") or ""))
                 return
             logger.info(
                 "[bridge] dropped late voice reply after call ended: %s",
@@ -5609,7 +5611,7 @@ class InkboxGateway:
             return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
 
         if mode == "sms":
-            text = content if meta.get("_inkbox_tool") or meta.get("_prepared_exact") else strip_markdown(content)
+            text = content
             if len(text) > SMS_MAX_LENGTH:
                 raise ValueError(_message_too_long_reason("SMS", text, SMS_MAX_LENGTH))
             identity = await asyncio.to_thread(self._inkbox.get_identity, self.cfg.identity)
@@ -5632,7 +5634,7 @@ class InkboxGateway:
             from . import whatsapp
             return await whatsapp.send(self, chat_id, content, meta)
         elif mode == "imessage":
-            text = content if meta.get("_inkbox_tool") or meta.get("_prepared_exact") else strip_markdown(content)
+            text = content
             if len(text) > IMESSAGE_MAX_LENGTH:
                 raise ValueError(_message_too_long_reason("iMessage", text, IMESSAGE_MAX_LENGTH))
             identity = await asyncio.to_thread(self._inkbox.get_identity, self.cfg.identity)

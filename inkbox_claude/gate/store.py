@@ -5663,6 +5663,15 @@ class Store:
                                     (sender, since)).fetchall()
         return sum('"public_read": true' in (r["status_json"] or "") for r in rows)
 
+    def request_for_inbound(self, inbound_id: Optional[int]) -> Optional[int]:
+        """The id of the newest request this inbound message made, None when it made none."""
+        if not inbound_id:
+            return None
+        with self._lock:
+            r = self._db.execute("SELECT id FROM requests WHERE inbound_id=? ORDER BY id DESC LIMIT 1",
+                                 (int(inbound_id),)).fetchone()
+        return int(r["id"]) if r else None
+
     def public_read_for(self, chat_id: str, inbound_id: Optional[int]) -> Optional[Request]:
         """The lookup from public sources that this inbound message started, if it started one."""
         if not inbound_id:

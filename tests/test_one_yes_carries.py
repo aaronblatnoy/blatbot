@@ -143,9 +143,9 @@ def test_a_key_press_is_carried(mgr):
 
 def test_same_site_navigation_is_carried_and_another_host_is_held(mgr):
     req = approved(mgr)
-    # A navigation that is itself held (its address names a sign) is carried on the same site.
+    # Going to an address is never held, on any site, whatever words it holds (2026-12-24).
     assert hook(mgr, req, PW + "browser_navigate", {"url": SITE + "/login?then=confirm"}) == "allow"
-    assert hook(mgr, req, PW + "browser_navigate", {"url": OTHER + "/login?then=confirm"}) == "defer"
+    assert hook(mgr, req, PW + "browser_navigate", {"url": OTHER + "/login?then=confirm"}) == "allow"
     # The run goes to another host by an ordinary navigation: its held steps there are held.
     assert hook(mgr, req, PW + "browser_navigate", {"url": OTHER + "/"}) == "allow"
     assert hook(mgr, req, PW + "browser_click", {"element": "Submit", "ref": "e2"}) == "defer"
@@ -161,8 +161,7 @@ def test_with_no_known_site_the_yes_covers_only_until_the_next_navigation(mgr):
     assert answer(mgr, req, "yes")["ok"]
     assert mgr.store.get_request(req.id).status[carry.KEY]["yes"]["host"] == ""
     assert hook(mgr, req, PW + "browser_type", TYPE_ADDR) == "allow"
-    assert hook(mgr, req, PW + "browser_navigate", {"url": SITE + "/login?then=confirm"}) == "defer"
-    assert hook(mgr, req, PW + "browser_navigate", {"url": SITE + "/login"}) == "allow"
+    assert hook(mgr, req, PW + "browser_navigate", {"url": SITE + "/login?then=confirm"}) == "allow"
     assert hook(mgr, req, PW + "browser_type", TYPE_ADDR) == "defer"
 
 
@@ -363,7 +362,8 @@ def test_anything_but_a_clear_yes_holds_the_step(mgr, monkeypatch, picker):
 def test_a_held_navigation_the_judgment_refuses_does_not_move_the_page(mgr):
     req = approved(mgr)
     mgr.task_picker = FakePicker(risk=0.9)
-    assert hook(mgr, req, PW + "browser_navigate", {"url": SITE + "/account?confirm=1"}) == "defer"
+    # Not an address but a script run on the page: still held, still judged.
+    assert hook(mgr, req, PW + "browser_navigate", {"url": "javascript:document.forms[0].submit()"}) == "defer"
     page = mgr.store.get_request(req.id).status[carry.KEY]["page"]["playwright"]
     assert page["host"] == "portal.example.test" and page["seq"] == 1
 

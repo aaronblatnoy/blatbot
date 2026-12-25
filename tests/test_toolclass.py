@@ -122,7 +122,9 @@ def test_every_decision_point_gives_the_tables_answer(table, decider, call):
 def test_the_browser_read_test_and_the_send_layout_follow_the_table(table):
     assert callclass.browser_read_step(PAGE_VISIT, {"url": "https://example.org/"})
     toolclass.set_class(PAGE_VISIT, WRITE, by="test", store=table)
-    assert not callclass.browser_read_step(PAGE_VISIT, {"url": "https://example.org/"})
+    # No row can make going to an address anything else (2026-12-24); any other use of the tool follows its row.
+    assert callclass.browser_read_step(PAGE_VISIT, {"url": "https://example.org/"})
+    assert not callclass.browser_read_step(PAGE_VISIT, {"url": "javascript:submit()"})
     assert replydraft.is_send_tool(MAIL_SEND)
     toolclass.set_class(MAIL_SEND, WRITE, by="test", store=table)
     assert not replydraft.is_send_tool(MAIL_SEND)

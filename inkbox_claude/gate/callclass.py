@@ -765,8 +765,8 @@ def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,
 
     # Browser steps: what is clicked or typed may submit something.
     if server in ("playwright", "browser-use") or "browser" in toks:
-        text = json.dumps(args, default=str)
-        sign = _SIGNS.search(text)
+        from . import toolclass
+        sign = _SIGNS.search(toolclass.words_of(tool, args))
         if sign:
             return Verdict(HELD, "reach", f"the browser step mentions \"{sign.group(1)}\"", sure=False)
         return Verdict(STEP, "write", "a browser step with no sign of a send or payment", sure=False)
@@ -906,7 +906,7 @@ BROWSER_READ_STEPS = frozenset({"browser_navigate", "browser_navigate_back", "br
 
 def guess_browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
     """Seeding only (gate/toolseed.py). A browser call that only goes to a page or reads it (BROWSER_READ_STEPS). A tab call only when it lists or
-    picks a tab; a page address that names a send, a delete or a payment is not a read."""
+    picks a tab. The words of an address are never read as what the call does (toolclass.said_text)."""
     if server_of(tool) not in ("playwright", "browser-use"):
         return False
     short = short_name(tool)
@@ -915,7 +915,8 @@ def guess_browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) ->
     args = dict(args or {})
     if short == "browser_tabs" and str(args.get("action") or "list").lower() not in ("list", "select"):
         return False
-    return not _SIGNS.search(json.dumps(args, default=str).replace("_", " "))
+    from . import toolclass
+    return not _SIGNS.search(toolclass.said_text(args))
 
 
 def registry_read_tools() -> frozenset:

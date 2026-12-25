@@ -362,7 +362,8 @@ def test_browser_read_steps():
     assert callclass.browser_read_step("mcp__playwright__browser_tabs", {"action": "list"})
     assert not callclass.browser_read_step("mcp__playwright__browser_tabs", {"action": "close"})
     assert not callclass.browser_read_step("mcp__playwright__browser_click", {"element": "Next"})
-    assert not callclass.browser_read_step("mcp__playwright__browser_navigate", {"url": "https://example.com/delete"})
+    # The words of an address say nothing about the call (2026-12-24).
+    assert callclass.browser_read_step("mcp__playwright__browser_navigate", {"url": "https://example.com/delete"})
 
 
 def test_the_runs_own_browser_output_is_readable_back(tmp_path):

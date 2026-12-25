@@ -302,9 +302,7 @@ def send_key(identity_id: str, target: str, source: str, text: str) -> str:
 
 async def send(gateway, chat_id: str, content: str, meta: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """Send a reply (or a tool's message) on WhatsApp. Returns {"id"} for tool sends."""
-    from .prompts import strip_markdown
-
-    text = content if meta.get("_inkbox_tool") or meta.get("_prepared_exact") else strip_markdown(content)
+    text = content          # already in WhatsApp's own markup (gateway.send_to_contact, gate/channels.py)
     if len(text) > MAX_LENGTH:
         raise ValueError(f"WhatsApp text must be at most {MAX_LENGTH} characters (got {len(text)})")
     conversation_id = str(meta.get("conversation_id") or "").strip()
