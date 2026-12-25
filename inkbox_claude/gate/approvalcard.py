@@ -31,7 +31,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import ownertext
+from . import channels, ownertext
 from .writekinds import WOULD
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ def _bare(headline: str) -> str:
 def actions(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: Any = None) -> List[str]:
     """What the held call does, in the imperative, best first: said by code from the call. The header is the first one
     that keeps the header rule (cardtemplates.task_header)."""
-    from . import askcard, cardtemplates, heldcall
+    from . import askcard, cardtemplates, heldcall, writekinds
     tool, args = str(c.get("tool") or ""), c.get("args") or {}
     d = d or {}
     kind = str(d.get("kind") or "")
@@ -102,15 +102,18 @@ def actions(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: A
             return [_about(f"Reply to {name}", subject), f"Reply to {name}"]
         if how == "forward":
             return [_about(f"Forward the email to {name}", subject), f"Forward the email to {name}"]
-        return [_about(f"Email {name}", subject), f"Email {name}"]
-    said = {"Telegram": "Send a Telegram message to {who}", "WhatsApp": "Send a WhatsApp message to {who}",
-            "iMessage": "Send an iMessage to {who}", "text": "Text {who}", "message": "Message {who}",
-            "call": "Call {who}", "post": "Post to {who}"}.get(kind)
+        new = channels.EMAIL.title.format(who=name)
+        return [_about(new, subject), new]
+    ch = _channel(tool, args, kind)
+    said = "Post to {who}" if kind == "post" else ch.title if ch is not None else ""
     if said:
         return [said.format(who=who), said.format(who="").strip().removesuffix(" to")]
     if kind == "merge":
         repo, number = _pull(args)
         return [f"Merge pull request {number} into {repo}" if number else "", f"Merge the pull request in {repo}"]
+    if not kind and _opens_pull(tool):
+        repo = writekinds.pull_of(args)["repo"]
+        return [f"Open a pull request in {repo}" if repo else "", "Open a pull request"]
     if kind == "agent":
         repo = _one(args.get("repo"))
         first = askcard.first_sentence(str(args.get("brief") or "")).rstrip(".")
@@ -137,10 +140,70 @@ def actions(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: A
     return [x for x in out if x]
 
 
+def _channel(tool: str, args: Dict[str, Any], kind: str) -> Optional[channels.Channel]:
+    """The channel a held message goes out on (the one table, gate/channels.py); None for a call that is no message."""
+    from . import askcard
+    if kind not in askcard._MESSAGE_KINDS - {"email", "post"}:
+        return None
+    return channels.of_call(tool, args, kind) or channels.CHAT
+
+
+def _opens_pull(tool: str) -> bool:
+    from . import readycard
+    return bool(readycard._OPEN_PR_RE.search(str(tool or "").rsplit("__", 1)[-1].lower()))
+
+
 def _pull(args: Dict[str, Any]) -> Tuple[str, str]:
     """(the repository, the pull request's number) of a held merge."""
-    m = re.match(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", str(args.get("pr") or ""))
-    return _one(args.get("repo")) or (m.group(1) if m else "") or "the repository", m.group(2) if m else ""
+    from . import writekinds
+    pull = writekinds.pull_of(args)
+    return _one(pull["repo"]) or "the repository", pull["number"]
+
+
+# A pull request's own title, words and base branch, read once when its merge card is first built and kept on the
+# request, for a connection's merge whose call names only its number (request status).
+PULL_KEY = "pull_read"
+PULL_READ_S = 15.0
+
+
+async def read_pull(manager: Any, req: Any, tool: str, args: Dict[str, Any]) -> None:
+    """Read and keep what a held merge's pull request is, when its call does not say. A card is never held back for it."""
+    from . import askcard, codework, writekinds
+    if tool == codework.MERGE_TOOL or not writekinds.merges_pull(tool) or req is None or askcard._READ_ONLY.get():
+        return
+    pull, key = writekinds.pull_of(args), askcard.held_hash(tool, args)
+    if not pull["number"] or pull["repo"].count("/") != 1 or (_status(req).get(PULL_KEY) or {}).get("call") == key:
+        return
+    import json
+    try:
+        code, out = await codework._gh(["pr", "view", pull["number"], "--repo", pull["repo"], "--json",
+                                        "title,body,baseRefName"], timeout=PULL_READ_S)
+        got = json.loads(out) if code == 0 else None
+    except Exception as exc:  # noqa: BLE001 - the call's own values are still shown
+        code, got = type(exc).__name__, None
+    if not isinstance(got, dict):
+        logger.info("[cards] #%s its pull request could not be read (%s)", getattr(req, "id", 0), code)
+        return
+    kept = {"call": key, "title": _one(got.get("title")), "body": str(got.get("body") or "")[:4000],
+            "base": _one(got.get("baseRefName"))}
+    if isinstance(getattr(req, "status", None), dict):
+        req.status[PULL_KEY] = kept
+    store = getattr(manager, "store", None)
+    if store is not None and hasattr(store, "put_status"):
+        try:
+            store.put_status(int(req.id), PULL_KEY, kept)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[cards] #%s its pull request could not be kept (%s)", getattr(req, "id", 0), type(exc).__name__)
+
+
+def _pull_said(text: str) -> str:
+    """The first sentence of a pull request's own description, past its headings and marks."""
+    from . import askcard
+    for line in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines():
+        line = re.sub(r"[*_`]+", "", re.sub(r"^\s*(?:[-*+>]|\d+[.)])\s+", "", line)).strip()
+        if line and not line.startswith(("#", "|", "---", "![", "```")) and len(line.split()) > 2:
+            return askcard.first_sentence(line)
+    return ""
 
 
 def _school(req: Any, d: Dict[str, Any]) -> Tuple[str, str]:
@@ -312,9 +375,6 @@ def _email_work(req: Any, c: Dict[str, Any], d: Dict[str, Any], manager: Any) ->
             "body": body or "(no text)"}
 
 
-_ON = {"Telegram": "Telegram", "WhatsApp": "WhatsApp", "iMessage": "iMessage", "text": "text message", "call": "phone call"}
-
-
 def work(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: Any = None, *, phrase: str = ""
          ) -> Dict[str, Any]:
     """The held call as the card's work block: {"heading": the write's own phrase, "lines": its header lines, "body":
@@ -330,16 +390,15 @@ def work(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: Any 
     if kind == "email":
         return _email_work(req, c, d, manager)
     if kind == "post":
-        lines = [("To", who), ("Subject", next(iter(fields), ""))]
+        lines = [("To", who or "the discussion"), ("Subject", next(iter(fields), ""))]
         return {"heading": WOULD["post"], "lines": lines, "body": askcard.email_body(content) or "(no text)"}
     if kind in askcard._MESSAGE_KINDS or kind == "reaction":
-        return {"heading": WOULD["message"], "lines": [("To", who), ("On", _ON.get(kind, ""))],
+        ch = _channel(tool, args, kind)
+        return {"heading": WOULD["message"], "lines": [("To", who or "not named"), (
+            "On", ch.shown_on if ch is not None else "")],
                 "body": askcard.email_body(content) or "(no text)"}
     if kind == "merge":
-        repo, number = _pull(args)
-        said, does = _merge_words(req, args)
-        return {"heading": WOULD["merge"], "lines": [("Repository", repo), ("Pull request", number)], "body": said,
-                "items": [f"Merging it: {does}"], "link": str(args.get("pr") or "") if number else ""}
+        return _merge(req, tool, args)
     if kind == "agent":
         model = agentmodel.mark(args.get("model")).strip(" ·")
         return {"heading": WOULD["start"], "lines": [("Repository", _one(args.get("repo"))), ("Model", model)],
@@ -368,7 +427,7 @@ def work(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: Any 
         # A change told by its own describer (a group's photo): what it changes, then the file it puts there.
         items = [f"What: Change {who}"] + [f"Detail: {f[:1].upper() + f[1:]}" for f in fields]
         return {"heading": heading, "lines": [], "items": items}
-    return _listed(req, c, heading, manager)
+    return _by_phrase(req, c, heading, manager)
 
 
 def _asked(req: Any) -> str:
@@ -393,6 +452,84 @@ def _merge_words(req: Any, args: Dict[str, Any]) -> Tuple[str, str]:
                                                    else ". Nothing is deployed by it.")
 
 
+def _merge(req: Any, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """A held merge: the repository, the pull request by its number and title, how it is merged and what it changes."""
+    from . import askcard, codework, writekinds
+    repo, number = _pull(args)
+    said, does = _merge_words(req, args)
+    out = {"heading": WOULD["merge"], "lines": [("Repository", repo), ("Pull request", number)], "body": said,
+           "items": [f"Merging it: {does}"], "link": str(args.get("pr") or "") if number else ""}
+    if tool == codework.MERGE_TOOL:
+        return out
+    pull = writekinds.pull_of(args)
+    kept = _status(req).get(PULL_KEY) or {}
+    kept = kept if kept.get("call") == askcard.held_hash(tool, args) else {}
+    title = kept.get("title") or _one(args.get("commit_title"))
+    what = _one(_pull_said(str(kept.get("body") or "")) or args.get("commit_message")) or title or said
+    what = what[:1].upper() + what[1:] or "Not said by the pull request"
+    into = f"puts this on the {kept['base']} branch." if kept.get("base") else "puts this on the branch it was opened against."
+    return {**out, "lines": [("Repository", repo), ("Pull request", number), ("Title", title), ("Method", pull["method"])],
+            "body": what if what[-1] in ".!?" else what + ".", "items": [f"Merging it: {into}"], "link": pull["url"]}
+
+
+# The names a send's or a post's arguments give who it goes to and its words, for a tool no layout knows.
+_TO_KEYS = ("to", "recipients", "recipient", "to_email", "emails", "email", "phone", "phone_number", "to_number", "chat",
+            "channel", "conversation", "person", "name")
+_WORDS_KEYS = ("text", "message", "body", "content", "comment", "comment_content", "caption", "commentary", "question",
+               "reply")
+
+
+def _said_to_someone(tool: str, args: Dict[str, Any], heading: str) -> Optional[Dict[str, Any]]:
+    """A send or a post by a tool no layout knows, from its own arguments; None when they do not say who it goes to (a
+    post: the site it goes on) or its words."""
+    from . import askcard, cardids, cardtemplates
+    words = next((str(args[k]) for k in _WORDS_KEYS if isinstance(args.get(k), str) and args[k].strip()), "")
+    ch = channels.of_call(tool, args) if heading == WOULD["message"] else None
+    place = (ch.shown_on if ch is not None else "") or cardtemplates.connection_title(tool)
+    to = ""
+    for key in _TO_KEYS:
+        value = args.get(key)
+        if value and isinstance(value, (str, list)) and not cardids.opaque(value, key):
+            to = _one(askcard._names(value))
+            if to and not cardids.find(to):
+                break
+            to = ""
+    if heading == WOULD["post"]:
+        to = to or place
+    if not to or not words:
+        return None
+    lines = [("To", to), ("On", place if place != to else ""), ("Subject", _one(args.get("subject") or args.get("title")))]
+    return {"heading": heading, "lines": lines, "body": askcard.email_body(words)}
+
+
+def _by_phrase(req: Any, c: Dict[str, Any], heading: str, manager: Any) -> Dict[str, Any]:
+    """A call no layout knows, under its write's phrase when its arguments carry what that phrase's block always shows
+    (cardspec.PRODUCTS), else as a change said in labelled lines: never a block without its own lines."""
+    from . import agentmodel, askcard, cardspec, cardtemplates, writekinds
+    tool, args = str(c.get("tool") or ""), c.get("args") or {}
+    spec = cardspec.PRODUCTS.get(heading) or {}
+    if _opens_pull(tool):
+        repo = writekinds.pull_of(args)["repo"]
+        branch, base = _one(args.get("head")), _one(args.get("base"))
+        pairs = [("What", f"Open a pull request in {repo}" if repo else "Open a pull request"), ("Title", _one(args.get("title"))),
+                 ("Branch", f"{branch} → {base}" if branch and base else branch), ("Description", _one(args.get("body")))]
+        return {"heading": WOULD["change"], "lines": [], "items": [f"{n}: {v}" for n, v in pairs if v]}
+    if heading in (WOULD["message"], WOULD["post"]):
+        made = _said_to_someone(tool, args, heading)
+        if made is not None:
+            return made
+    if heading == WOULD["start"]:
+        brief = next((str(args[k]) for k in ("brief", "task", "prompt", "instructions", "work", "description")
+                      if isinstance(args.get(k), str) and args[k].strip()), "")
+        if brief:
+            return {"heading": heading, "lines": [("Repository", _one(args.get("repo"))),
+                                                  ("Model", agentmodel.mark(args.get("model")).strip(" ·"))],
+                    "body": askcard.email_body(brief), "outline": args.get("outline")}
+    if heading == WOULD["submit"]:
+        return {**_listed(req, c, heading, manager), "lines": [("On", cardtemplates.connection_title(tool) or "the site")]}
+    return _listed(req, c, WOULD["change"] if spec.get("must") or spec.get("words") else heading, manager)
+
+
 def _event(req: Any, args: Dict[str, Any], d: Dict[str, Any], tool: str) -> Dict[str, Any]:
     from . import askcard, cardtemplates
     title = _one(d.get("title"))
@@ -406,7 +543,8 @@ def _event(req: Any, args: Dict[str, Any], d: Dict[str, Any], tool: str) -> Dict
         items = [f"Event: {title or 'the invite'}", f"Your answer: {word}"]
         return {"heading": WOULD["change"], "lines": [], "items": items + ([f"From: {_one(d['person'])}"] if d.get("person")
                                                                            else [])}
-    when = askcard._span(args.get("start_time") or args.get("start"), args.get("end_time") or args.get("end")) or known
+    when = askcard._span(args.get("start_time") or args.get("startTime") or args.get("start"),
+                         args.get("end_time") or args.get("endTime") or args.get("end")) or known
     meet = next((f.partition(": ")[2] for f in d.get("fields") or [] if str(f).startswith("Meet: ")), "")
     guests = ", ".join(f"{n} <{a}>" if n and a and n != a else n or a for n, a in askcard._addresses(
         args.get("attendees") or args.get("attendee_emails")))
@@ -430,11 +568,22 @@ def _submission(req: Any, args: Dict[str, Any], d: Dict[str, Any], content: str)
     rest = [f[:1].upper() + f[1:] for f in fields[1:] if not re.match(r"^(?:due |files?:)", f)]
     items = [f"Detail: {_one(f)}" for f in rest] if d.get("kind") == "school" else []
     words = "Answers" if args.get("answers") else "Comment"
+    if not items and not content and not _files(req, {"args": args}):
+        items = ["Files: none named by the call"]
     out = {"heading": WOULD["submit"], "lines": [("Course", course), ("Assignment", work_), ("Due", _one(due)),
                                                  ("On", "the course site")], "items": items}
     if content:
         out.update(words=words, text=content)
     return out
+
+
+def _words_left_out(args: Dict[str, Any], lines: List[str]) -> List[str]:
+    """The words of a call that its plain inputs leave out because an identifier stands inside them, as labelled lines
+    (the identifier is said in words where the card is made): he never approves words the card does not show."""
+    from . import cardids, heldcall
+    return [f"{heldcall.arg_label(k)}: {_one(v)}" for k, v in args.items() if isinstance(v, str) and " " in v.strip()
+            and k not in heldcall._HIDDEN_ARGS and cardids.find(_one(v))
+            and not any(x.startswith(f"{heldcall.arg_label(k)}: ") for x in lines)]
 
 
 def _listed(req: Any, c: Dict[str, Any], heading: str, manager: Any) -> Dict[str, Any]:
@@ -456,6 +605,7 @@ def _listed(req: Any, c: Dict[str, Any], heading: str, manager: Any) -> Dict[str
                 items.append(f"{section}: {_one(x)}" if x != "Changes nothing" else "Changes: nothing")
     else:
         items = cardspec.write_lines([_one(x) for x in lines])
+        items += _words_left_out(args, items)
     then = heldcall.then_line(req)
     why = askcard.first_sentence(_one(c.get("why")))
     why = re.sub(r"\s*Nothing has happened yet\.?\s*$", "", why).strip()
@@ -473,6 +623,59 @@ def _product(req: Any, made: Dict[str, Any]) -> Dict[str, Any]:
         if made.get(key):
             out[key] = made[key]
     return out
+
+
+def product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: Any = None) -> Dict[str, Any]:
+    return _product(req, work(req, c, d, manager))
+
+
+# -- the call itself, when no layout of it keeps the rules ---------------------------------------------------------
+
+def plain_call(req: Any, c: Dict[str, Any], manager: Any = None) -> Dict[str, Any]:
+    """What a held call does, read from the call alone: {"actions": what names it, best first, "lines": what it does and
+    its arguments as labelled lines (never an identifier, a hash or JSON), "files": the names of the files it carries}.
+    Each part is worked out on its own, so one that cannot be read never takes the others with it."""
+    from . import askcard, cardspec, heldcall, prepare, writekinds
+    tool, args = str(c.get("tool") or ""), c.get("args") or {}
+    said: Dict[str, Any] = {}
+    try:
+        said = heldcall.call_said(tool, args, req, whole=True)
+    except Exception:  # noqa: BLE001 - the tool's own name is still said
+        logger.warning("[cards] #%s its held call could not be read", getattr(req, "id", 0), exc_info=True)
+    try:
+        title = heldcall.title_of(tool)
+    except Exception:  # noqa: BLE001
+        title = ""
+    does = _one(said.get("sentence")) or _one(title) or "Make the change this request asked for"
+    try:
+        named = [a for a in actions(req, c, askcard.describe(req, tool, args, manager=manager, about=c.get("about")),
+                                    manager) if a]
+    except Exception:  # noqa: BLE001 - the tool's own name says it
+        named = []
+    does = next(iter(named), does)
+    lines, actions_ = [f"What: {does}"], named + [does]
+    ch = channels.of_call(tool, args) if writekinds.of_call(tool, args, str(c.get("kind") or "")) == "send" else None
+    if ch is not None and ch.shown_on:
+        lines.append(f"On: {ch.shown_on}")
+        args = {k: v for k, v in args.items() if k != "surface"}
+        said = {**said, "inputs": [x for x in said.get("inputs") or [] if not str(x).startswith("Surface: ")]}
+    if writekinds.merges_pull(tool):
+        pull = writekinds.pull_of(args)
+        actions_ = [f"Merge pull request {pull['number']} into {pull['repo']}"] * bool(pull["number"] and pull["repo"]) + \
+            actions_
+        lines = [f"{n}: {v}" for n, v in (("What", "Merge a pull request"), ("Repository", pull["repo"]),
+                                          ("Pull request", f"Number {pull['number']}" if pull["number"] else ""),
+                                          ("Method", pull["method"]), ("Summary", _one(args.get("commit_title") or args.get(
+                                              "summary")))) if v]
+    else:
+        lines += [f"Item: {_one(x)}" for x in said.get("things") or []]
+        lines += [x if cardspec._LABELLED_RE.match(x) else f"Detail: {x}" for x in map(_one, said.get("inputs") or []) if x]
+        lines += _words_left_out(args, lines)
+    try:
+        files = [ownertext.one_line(n) for n in prepare.attachment_names(args)]
+    except Exception:  # noqa: BLE001
+        files = []
+    return {"actions": actions_, "lines": lines, "files": files}
 
 
 # -- the card ----------------------------------------------------------------------------------------------------

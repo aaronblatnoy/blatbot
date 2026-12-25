@@ -391,6 +391,13 @@ def whole_sentences(text: Any, limit: int) -> str:
     return joined if joined[-1:] in ".!?…)\"'”" else joined.rstrip(",;: ") + "."
 
 
+def _said_name(value: Any) -> str:
+    """A name an argument gives, "" when it is an identifier (a course by its number)."""
+    from . import cardids
+    said = ownertext.one_line(value) if isinstance(value, str) else ""
+    return "" if not said or said.isdigit() or cardids.opaque(said) else said
+
+
 def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
              about: Any = None) -> Optional[Dict[str, Any]]:
     """The card's head for one held call: {"kind", "who", "fields", "content"}, or None when the
@@ -448,6 +455,14 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         fields += merge_lines(req)
         return {"kind": "merge", "who": who, "fields": fields, "content": url,
                 "words": merge_words(req, summary, url, bool(args.get("deploy")))}
+    from . import writekinds
+    if writekinds.merges_pull(tool):
+        # A connection's own merge of a pull request, its repository and number under that tool's argument names.
+        pull = writekinds.pull_of(args)
+        summary = ownertext.one_line(args.get("commit_title") or args.get("commit_message") or args.get("summary"))
+        return {"kind": "merge", "who": (pull["repo"] or "the repo") + (f", PR #{pull['number']}" if pull["number"] else ""),
+                "fields": [summary] if summary else [], "content": pull["url"],
+                "words": merge_words(req, summary, pull["url"], False)}
     if tool == "mcp__host__start_agent":
         brief = str(args.get("brief") or "").strip()
         from . import wording
@@ -524,8 +539,11 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         return out
 
     # --- calendar --------------------------------------------------------------------------
-    if "event" in short or "rsvp" in short:
-        action = str(args.get("action") or ("respond" if "respond" in short else "create")).lower()
+    if ("event" in short or "rsvp" in short) and "key_event" not in short:
+        from . import cardtemplates
+        # What it does is its action argument, else its own verb ("delete_event" adds nothing to a calendar).
+        action = str(args.get("action") or ("respond" if "respond" in short else {
+            "cancel": "delete", "change": "update"}.get(cardtemplates.calendar_action({}, None, tool), "create"))).lower()
         known = re.sub(r"\s*\bID:\s*\S+", "", str((about or [""])[0] or "")).strip()
         quoted = re.match(r'^"([^"]+)"\s*(.*)$', known)
         known_when = ""
@@ -551,6 +569,8 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
                     "title": title, "when": [ownertext.one_line(known_when)] if known_when else []}
         who = _names(args.get("attendees") or args.get("attendee_emails"), limit=5) or "your calendar"
         people = [n or a for n, a in _addresses(args.get("attendees") or args.get("attendee_emails"))][:5]
+        args = {**args, "start_time": args.get("start_time") or args.get("startTime"),
+                "end_time": args.get("end_time") or args.get("endTime")}
         start = args.get("start_time") or args.get("start")
         starts = when_text(start) if start else ""
         when = [starts, starts.rsplit(" ", 2)[0] if starts.count(" ") >= 2 else ""] if starts else []
@@ -578,16 +598,16 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         # "school → <course>", the assignment, when it is due, the file; the run's two lines are the Why.
         return schoolwork.describe_assignment(item, args)
     if short == "bs_submit_assignment":
-        course = item.get("course_name") or args.get("course_name") or "the course"
-        name = item.get("title") or args.get("assignment_name") or "the assignment"
+        course = item.get("course_name") or args.get("course_name") or _said_name(args.get("course")) or "the course"
+        name = item.get("title") or args.get("assignment_name") or _said_name(args.get("assignment")) or "the assignment"
         files = prepare.attachment_names(args)
         if files:
             fields.append("files: " + ", ".join(files))
         return {"kind": "submit", "who": ownertext.one_line(f"{course}, {name}"), "fields": fields,
                 "content": text_of("comment", "text")}
     if short == "bs_post_discussion" or short == "bs_reply_discussion":
-        course = item.get("course_name") or "the course"
-        topic = ownertext.one_line(item.get("title") or "")
+        course = item.get("course_name") or _said_name(args.get("course")) or "the course"
+        topic = ownertext.one_line(args.get("subject") or item.get("title") or "")
         if topic:
             fields.append(topic)
         return {"kind": "post", "who": f"{course} discussion", "fields": fields,
@@ -1857,6 +1877,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     phrase = ""
     if cardtemplates.is_web(tool) and describe(req, tool, args, manager=manager, about=confirm.get("about")) is None:
         phrase = await _step_phrase(manager, req, tool, args, confirm.get("about") or [])
+    await approvalcard.read_pull(manager, req, tool, args)
     data = approvalcard.data(req, confirm, manager, phrase=phrase, extra_why=extra_why)
     rest, _buttons, full = cardspec.task_card(data, "telegram", req=req)
     rest = cardids.guard(no_ids(rest), req, tool=tool, args=args, where="held card")

@@ -587,6 +587,10 @@ def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: s
     if kind in askcard._MESSAGE_KINDS:
         return {"heading": would["message"], "lines": [("To", who), ("On", kind if kind != "message" else "")],
                 "body": content}
+    from . import approvalcard, cardtemplates, codework
+    if (kind == "merge" and str(c.get("tool") or "") != codework.MERGE_TOOL) or (kind == "calendar" and (
+            cardtemplates.calendar_action(args, d, str(c.get("tool") or "")) in ("cancel", "change", "answer"))):
+        return approvalcard.product(req, c, d)      # as an approval says it (gate/approvalcard.py)
     if kind == "merge":
         fields_ = [ownertext.one_line(str(x)) for x in (d or {}).get("fields") or [] if str(x).strip()]
         return {"heading": would["merge"], "lines": [("Repository", who), ("Pull request", content)],

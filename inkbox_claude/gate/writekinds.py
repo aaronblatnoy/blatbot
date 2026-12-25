@@ -20,6 +20,8 @@ import re
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from . import channels
+
 logger = logging.getLogger(__name__)
 
 # kind: (label, soft). Order is the order buttons come in.
@@ -144,6 +146,54 @@ def can_open_draft_pr() -> bool:
 _DELETE_RE = re.compile(r"(?:^|_)(?:delete|remove|trash|destroy|purge|cancel)(?:_|$)")
 _PAY_RE = re.compile(r"(?:^|_)(?:pay|charge|transfer|refund|payment)(?:_|$)")
 _DRAFT_RE = re.compile(r"(?:^|_)(?:draft|create_draft|save_draft)(?:_|$)")
+# A name whose own verb is a deletion ("li_delete_post", "crm_delete_email_draft"): what it deletes is never its write.
+_DELETES_RE = re.compile(r"^(?:[a-z0-9]+_)?(?:delete|remove|trash|destroy|purge)_")
+
+
+# -- a pull request, by whatever names a tool's arguments give it ------------------------------------------------
+#
+# The owner, 2026-12-24, of a card for a held merge that named no repository: "legitimately what am i supposed to do with
+# this?" The assistant's own merge tool takes a pull request's link; a GitHub connection takes its owner, its repository's
+# name and its number, each under its own name. Read here once, for every card.
+
+_PULL_MERGE_RE = re.compile(r"(?:^|_)merge_(?:pull_request|pr|pull)(?:_|$)|(?:^|_)(?:pull_request|pr|pull)_merge(?:_|$)")
+_PULL_URL_RE = re.compile(r"^https?://[\w.-]+/([\w.-]+/[\w.-]+)/pull/(\d+)")
+_PULL_KEYS = ("pr", "url", "pr_url", "pull_request_url", "html_url", "pullNumber", "pull_number", "pr_number",
+              "pull_request_number", "pull_request", "number")
+_REPO_KEYS = ("repo", "repository", "repo_name", "repository_name", "full_name", "slug")
+_OWNER_KEYS = ("owner", "org", "organization", "repo_owner")
+_METHOD_KEYS = ("merge_method", "mergeMethod", "method", "strategy")
+MERGE_METHODS = {"merge": "Merge commit", "squash": "Squash", "rebase": "Rebase"}
+
+
+def merges_pull(tool: str) -> bool:
+    """Whether a tool merges a pull request (never one that merges records or contacts)."""
+    return bool(_PULL_MERGE_RE.search(str(tool or "").rsplit("__", 1)[-1].lower()))
+
+
+def pull_of(args: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """The pull request a call names: {"repo": "owner/name", "number", "url", "method"}, each "" when it is not given."""
+    args = args or {}
+
+    def first(keys: Tuple[str, ...]) -> str:
+        return next((" ".join(str(args[k]).split()) for k in keys if isinstance(args.get(k), (str, int, float))
+                     and not isinstance(args.get(k), bool) and str(args[k]).strip()), "")
+    repo = number = url = ""
+    for key in _PULL_KEYS:
+        value = first((key,))
+        m = _PULL_URL_RE.match(value)
+        if m:
+            repo, number, url = repo or m.group(1), number or m.group(2), url or value
+        elif not number and re.fullmatch(r"#?\d+(?:\.0)?", value):
+            number = value.lstrip("#").split(".")[0]
+    named = re.sub(r"^https?://[\w.-]+/|\.git$", "", first(_REPO_KEYS)).strip("/")
+    owner = first(_OWNER_KEYS)
+    if named:
+        repo = f"{owner}/{named}" if owner and "/" not in named else named
+    if not url and number and repo.count("/") == 1:
+        url = f"https://github.com/{repo}/pull/{number}"
+    method = first(_METHOD_KEYS).lower()
+    return {"repo": repo, "number": number, "url": url, "method": MERGE_METHODS.get(method, "")}
 
 
 # -- a change to one email in its mailbox -----------------------------------------------------------------------
@@ -215,6 +265,11 @@ def mailbox_sentence(kind: str, what: str) -> str:
     return MAILBOX_SAID.get(kind, "Change {what}").format(what=what or "the email")
 
 
+def _own_tool(tool: str) -> bool:
+    from . import hosttools
+    return bool(hosttools.own_tool(tool))
+
+
 def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") -> str:
     """The write kind a held call IS ("" when the table has none for it)."""
     from . import readycard, workactions
@@ -223,6 +278,8 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
     short = tool.rsplit("__", 1)[-1].lower()
     if tool in (workactions.START_AGENT, workactions.START_WORK):
         return "start"
+    if _DELETES_RE.search(short) and not mailbox_kind(tool, args) and not _own_tool(tool):
+        return "delete"                 # its own verb, before any word of what it deletes ("post", "draft")
     if _DRAFT_RE.search(short):
         return "draft"
     mail = mailbox_kind(tool, args)
@@ -255,8 +312,7 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
 # The assistant's own send (outcomes.SEND_TOOL) on a card about an email is the work's write, never the reply's Send:
 # its button says the channel it goes on. An email it would send to someone else still goes out only on his press of
 # Send on that button (gate/sendpress.py).
-SEND_LABELS = {"imessage": "Send on iMessage", "sms": "Send text", "telegram": "Send on Telegram",
-               "whatsapp": "Send on WhatsApp", "email": "Send email", "voice": "Call"}
+SEND_LABELS = {k: channels.CHANNELS[k].send for k in ("imessage", "sms", "telegram", "whatsapp", "email", "voice")}
 CALL_TOOL = "mcp__inkbox__inkbox_place_call"      # the assistant's own phone call: its button is Call
 
 

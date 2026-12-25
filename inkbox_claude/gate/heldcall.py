@@ -141,6 +141,11 @@ def value_text(value: Any, whole: bool = False) -> str:
     return cardrules.shorten(text, VALUE_MAX)[0]
 
 
+def arg_label(key: str) -> str:
+    """An argument's name in words ("merge_method", "mergeMethod": "Merge method")."""
+    return re.sub(r"[_\W]+", " ", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(key))).strip().capitalize() or "Detail"
+
+
 def arg_lines(args: Dict[str, Any]) -> List[str]:
     return [f"{k.replace('_', ' ')}: {value_text(v)}" for k, v in (args or {}).items()
             if k not in _HIDDEN_ARGS and v not in (None, "", [], {})]
@@ -308,6 +313,8 @@ def call_said(tool: str, args: Optional[Dict[str, Any]], req: Any = None, *, who
         used.add(k)
     total = len(found) + missing
     noun = cardids.noun_for(id_key, kinds, tool, req) if total else ""
+    if noun == "urn":
+        noun = obj_noun or "item"               # "post_urn" names a post, never "an urn"
     if missing or id_key:
         verb = _AGAIN.get(verb, verb)
     if total >= 2:
@@ -333,7 +340,7 @@ def call_said(tool: str, args: Optional[Dict[str, Any]], req: Any = None, *, who
             continue
         text = value_text(v, whole)
         if text and not cardids.find(text):
-            inputs.append(f"{k.replace('_', ' ').capitalize()}: {text}")
+            inputs.append(f"{arg_label(k)}: {text}")
     short = _SHORT.get(noun, noun)
     if is_command(tool):
         button = "Run"
