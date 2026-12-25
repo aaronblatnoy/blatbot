@@ -49,6 +49,8 @@ class Channel:
     signoff: str = ""
     kind: str = ""                         # what a held message on it is called (askcard.describe), when not `word`
     reply: str = ""                        # "this is a <reply>" in the form of the response
+    title: str = "Message {who}"           # what sending on it is, as an approval's header says it
+    send: str = "Send message"             # the button that sends on it, where the card must say the channel
 
     @property
     def shown_on(self) -> str:
@@ -64,15 +66,19 @@ _MAIL = dict(original_must=("From", "To"), talk=False, draft=("From", "To", "Cc"
 
 CHANNELS: Dict[str, Channel] = {c.key: c for c in (
     Channel("email", "email", "email", original=("From", "To", "Cc", "Date", "Subject"),
-            reply="an email", **_MAIL),
+            reply="an email", title="Email {who}", send="Send email", **_MAIL),
     # A message through a website's contact form: read as a message, answered by email.
     Channel("form", "contact form", "message", original=("From", "To", "Date"),
-            reply="an email answering a contact-form message", **_MAIL),
-    Channel("telegram", "Telegram", reply="a Telegram chat reply"),
-    Channel("whatsapp", "WhatsApp", reply="a WhatsApp chat reply"),
-    Channel("imessage", "iMessage", reply="an iMessage chat reply", kind="text"),
-    Channel("sms", "text", "text", on="text message", reply="a text message"),
-    Channel("voice", "phone call", reply="something said on a phone call", kind="call"),
+            reply="an email answering a contact-form message",
+            title="Email {who}", send="Send email", **_MAIL),
+    Channel("telegram", "Telegram", reply="a Telegram chat reply", title="Send a Telegram message to {who}",
+            send="Send on Telegram"),
+    Channel("whatsapp", "WhatsApp", reply="a WhatsApp chat reply", title="Send a WhatsApp message to {who}",
+            send="Send on WhatsApp"),
+    Channel("imessage", "iMessage", reply="an iMessage chat reply", kind="text", title="Send an iMessage to {who}",
+            send="Send on iMessage"),
+    Channel("sms", "text", "text", on="text message", reply="a text message", title="Text {who}", send="Send text"),
+    Channel("voice", "phone call", reply="something said on a phone call", kind="call", title="Call {who}", send="Call"),
     Channel("console", "the console", reply="a message in the console chat"),
     # A chat inside an application (a comment, a question on a deal): no name of its own beyond where it is.
     Channel("chat", "message", on="", reply="a chat reply"),
@@ -143,6 +149,19 @@ def by_on(value: Any) -> Optional[Channel]:
     said = " ".join(str(value or "").split()).casefold()
     return next((c for c in CHANNELS.values() if c.talk and said and said in (
         c.shown_on.casefold(), c.word.casefold())), None)
+
+
+def of_call(tool: Any, args: Any = None, kind: Any = "") -> Optional[Channel]:
+    """The channel a held call sends on: its own `surface`, else what the message is called (askcard.describe: the Mac's
+    Messages app sends a "text"), else the channel its tool is named for ("inkbox_send_imessage")."""
+    from . import outcomes
+    surface = str((args or {}).get("surface") or "").strip().lower() if isinstance(args, dict) else ""
+    got = get(outcomes._SURFACE_ALIASES.get(surface, surface))
+    named = re.split(r"[^a-z]+", str(tool or "").rsplit("__", 1)[-1].lower())
+    every = list(CHANNELS.values())
+    return got or next((c for c in every if kind and c.word == str(kind)), None) or next(
+        (c for c in every if c.key in named and c.key != "form"), None) or next(
+        (c for c in every if kind and c.kind == str(kind)), None)
 
 
 # -- the original as a run of messages ---------------------------------------------------------------------------

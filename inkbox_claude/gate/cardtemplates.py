@@ -492,6 +492,8 @@ def action_and_object(tool: str) -> Tuple[str, str]:
     words = name_words(tool)
     if not words:
         return _ACTIONLESS, ""
+    if len(words) > 1 and words[-1] == "merge":
+        return VERBS["merge"], " ".join(words[:-1])     # "duplicate_contacts_merge": it merges, it copies nothing
     if words[0] in VERBS:
         return VERBS[words[0]], " ".join(words[1:])
     if len(words) > 1 and words[-1] in VERBS:

@@ -530,7 +530,9 @@ def test_a_card_the_builder_cannot_make_keep_the_rules_goes_as_the_card_of_what_
     with caplog.at_level(logging.WARNING):
         text, markup, _ = cardspec.checked(m, req, "hand made", [], [])
     assert cardspec.validate("email ready", text, markup, []) == []
-    assert "Could not be shown:" in telegram.visible(text)
+    # What the check found wrong is in the log only (the owner, 2026-12-24), and the reply keeps its own buttons.
+    assert cardspec.check_words(text) == [] and "Could not be shown:" not in telegram.visible(text)
+    assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert any(f"#{req.id}: card refused: " in r.message and "a 📎 line" in r.message for r in caplog.records)
 
 

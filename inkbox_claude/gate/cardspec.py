@@ -71,11 +71,13 @@ nothing said what the card is. So:
   where it runs, at the one place cards go out (manager.send_to_approver, and the in-place
   re-layout askcard.rerender): a card that fails is never sent as it is; it is built again by the builder from the
   request's stored data and checked again; if that fails too, the failure is logged with the rules broken
-  ("[cards] #<request>: card refused: <rules>") and he gets the card built from what data there is, with one line
-  saying what could not be shown. He is never sent a card the check rejected, and never nothing.
+  ("[cards] #<request>: card refused: <rules>") and he gets the held call itself said in plain words, with its own
+  buttons (last_resort). He is never sent a card the check rejected, never nothing, never the check's own words
+  (check_words), and never an approval he cannot approve (the owner, 2026-12-24).
 """
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -147,7 +149,7 @@ NO_WRITE_WHY = (
     "Left blank:",                         # replydraft.BLANK_LINE
     "This reply cannot go out from here:",  # readycard.no_write_line
     "Nothing to send yet:",                # an offer that needs his words first
-    "Could not be shown:",                 # the card built from what data there is (its own line, not a note)
+    "Could not be shown:",                 # a part that could not be read (its own line, not a note)
 )
 # Every note line a card about an email may carry under its steps (at most NOTES_MAX of them).
 NOTE_STARTS = NO_WRITE_WHY + (
@@ -595,7 +597,7 @@ PRODUCTS: Dict[str, Dict[str, Any]] = {
                        "words": MESSAGE, "body": True},
     WOULD["post"]: {"headers": ("To", "On", "Subject"), "must": ("To",), "words": MESSAGE, "body": True},
     WOULD["submit"]: {"headers": ("Course", "Assignment", "Due", "On"), "must": ("On",), "words": "", "body": True},
-    WOULD["merge"]: {"headers": ("Repository", "Branch", "Pull request"), "must": ("Repository",),
+    WOULD["merge"]: {"headers": ("Repository", "Branch", "Pull request", "Title", "Method"), "must": ("Repository",),
                      "words": "Summary", "body": False},
     # An agent's work: a short list at rest, its whole brief behind More (rested).
     WOULD["start"]: {"headers": ("Repository", "Model"), "must": (), "words": WILL_DO, "body": True},
@@ -1261,6 +1263,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
             out.append(task_rule("missing file", n=shown, of=len(task["files"])))
     if cardids.find(vis):
         out.append("an identifier")
+    if check_words(raw):
+        out.append(SHOWN_CHECK)
     if _size(raw) > _tg().CARD_FIT:
         out.append(TOO_LONG)
     out.extend(channel_problems(lines, task=task, reply=reply))
@@ -2141,12 +2145,97 @@ def _plain_parts(text: str) -> str:
     return "\n".join(ln for ln in s.split("\n") if not t.visible(ln).lstrip().startswith(CLIP))
 
 
-def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[str]) -> Tuple[str, Optional[list]]:
-    """The card built from what data there is when no built card keeps the rules: its header, its source, the parts
-    that can be shown, and one line saying what could not be shown. It keeps every rule by construction."""
-    from . import askcard, cardids, ownertext
+# -- the card when no built card keeps the rules -------------------------------------------------------------------
+#
+# The owner, 2026-12-24, of an approval whose body was the check's own sentence, with Edit and Skip and no way to approve
+# it: "legitimately what am i supposed to do with this?" So what the check says goes to the log only. The card that
+# stands in is built by code from the held call itself (approvalcard.plain_call): what would be done in plain words and its
+# arguments as labelled lines, with the write's own button, Edit and Skip.
+
+# What the check says that is not in a table of rules (TASK_RULES, REPLY_RULES, RECORD_RULES), "{}" for a value.
+# tests/test_refused_card_usable.py holds this to every sentence the check's functions can say.
+CHECK_SAYS = (
+    "no header", "a quoted block", "a text file attached ({})", "an identifier", "more than one message long", "no button",
+    "a write requested for an unconfirmed item without {}", "a write requested for an unconfirmed sender's email without {}",
+    "header not bold", "a Yes, No, Approve, Reject or Allow button", "a 📎 line",
+    "no {} block though an approved write was carried out", "no source line", "no {} label",
+    "no {} heading over the steps", "the response labelled {}, not {}", "a section said twice", "the {} label not bold",
+    "sections out of order", "more than {} note lines", "the {} section is not numbered steps",
+    "no words under the {} heading", "no words under the {} label", "'Sent' used in the {} block",
+    "an unknown header line {} in the {} block", "the {} header not bold in the {} block", "no {} line in the {} block",
+    "header lines out of order in the {} block", "header lines not consecutive in the {} block", "no body in the {} block",
+    "buttons not ending in Edit, Skip", "Send not before Draft", "a More button on a card that shows everything",
+    "no write among the buttons and no line saying why", "a Draft reply with no Send or Draft and no line saying why",
+    "a write button with nothing saying what it does ({})", "what a write would do, with no button for it",
+)
+SHOWN_CHECK = "the check's own words on the card"
+
+
+@functools.lru_cache(maxsize=1)
+def _check_says_re() -> "re.Pattern[str]":
+    says = CHECK_SAYS + (SHOWN_CHECK,) + tuple(TASK_RULES.values()) + tuple(REPLY_RULES.values()) + tuple(
+        RECORD_RULES.values())
+    return re.compile("(?:task \\d+: )?(?:" + "|".join(
+        ".+?".join(re.escape(p) for p in re.split(r"\{[^{}]*\}", x)) for x in says) + ")")
+
+
+def check_words(text: Any) -> List[str]:
+    """The lines of a card that are the check's own words ("no 'Repository' line in the 'I would merge' block"), alone,
+    as a note or after "Could not be shown:". A person's words that quote one mid-line are not."""
+    out = []
+    for line in _visible(str(text or "")).split("\n"):
+        said = re.sub(r"^(?:Could not be shown|Note):\s*", "", line.strip())
+        if said and _check_says_re().fullmatch(said.split("; ")[0].strip()):
+            out.append(line.strip())
+    return out
+
+
+def _writes_of(data: Dict[str, Any], buttons: Any, req: Any, rid: int, call: Dict[str, Any], kind: str
+               ) -> List[Dict[str, str]]:
+    """The buttons that carry out what a card asks: its record's, else the ones it came with, else its held call's own,
+    else its offer's. Never a fold (More), Edit or Skip."""
+    from . import askcard, writekinds
+    got = [{"text": str(w["label"]), "callback_data": str(w["data"])} for w in data.get("writes") or []
+           if isinstance(w, dict) and w.get("label") and w.get("data")]
+    if not got or kind == OFFERS:           # several offers: each one's own button, as the card came
+        got = [b for row in buttons or [] if isinstance(row, list) for b in row if isinstance(b, dict) and b.get("text")
+               and str(b["text"]) not in (EDIT, SKIP) and not str(b["text"]).startswith(("More", "Hide"))
+               and (kind in ("access", "question", "start") or str(b["text"]) not in writekinds.BANNED)] or got
+    if not got and call:
+        try:
+            label = askcard.action_verb(req, held=True, call=call)
+        except Exception:  # noqa: BLE001 - the write's own name, else Run
+            label = writekinds.label(writekinds.of_call(str(call.get("tool") or ""), call.get("args") or {}))
+        got = [{"text": label if label and label not in writekinds.BANNED else "Run", "callback_data": f"ask:{rid}:yes"}]
+    if not got and SPECS.get(kind, {}).get("buttons") != "none" and kind != "question":
+        offer = (getattr(req, "status", None) or {}).get("offer") or {}
+        kinds = askcard.offer_actions(offer) if offer else []
+        got = writekinds.action_buttons(rid, kinds) or [{"text": writekinds.LABELS["start"],
+                                                         "callback_data": f"ask:{rid}:yes"}]
+    return got
+
+
+def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[str], *, text: str = "",
+                buttons: Any = None) -> Tuple[str, Optional[list]]:
+    """The card when no built card keeps the rules, so he can always tell what he is asked and answer it: for a held call,
+    what it would do in plain words and its arguments as labelled lines (approvalcard.plain_call); for any other card, its
+    own words with what may not be shown left out. Its own write buttons, then Edit and Skip. What the check found wrong is
+    in the log only, never here. `text`, `buttons`: the card that was refused."""
+    from . import approvalcard, askcard, cardids, cardrules, cardtemplates, ownertext
     rid = int(getattr(req, "id", 0) or 0)
-    what = ownertext.one_line("; ".join(problems), 200) or "the card"
+
+    def guard(value: Any) -> str:
+        return cardids.guard(str(value or ""), req, where="card") if req is not None else str(value or "")
+
+    def masked(value: Any) -> str:
+        # Never a line gone without a word: an identifier no name stands for is said as one.
+        out_ = guard(value)
+        for at, stop, _id in reversed(cardids.find(out_)):
+            out_ = out_[:at] + "(an internal reference)" + out_[stop:]
+        return out_
+
+    def clean(value: str) -> bool:
+        return bool(_visible(value).strip()) and not cardids.find(_visible(value)) and not check_words(value)
     data: Dict[str, Any] = {}
     if is_email_kind(kind):
         try:
@@ -2158,40 +2247,85 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
         except Exception:  # noqa: BLE001
             data = {}
         data = dict(data or {"kind": kind, "rid": rid})
-        # The line saying the sender could not be confirmed stays with it (gate/blockedwrites.py).
-        data["notes"] = [COULD_NOT_SHOW.format(what=what)] + [n for n in data.get("notes") or [] if n == SENDER_UNKNOWN]
-        text, buttons = email_card(data, where, req=req)
-        if not validate(kind, text, buttons, done=_carried_out(req), unconfirmed=_unconfirmed(req)):
-            return text, buttons
-        # Even that broke a rule (an identifier in the email, a body too long): the parts that cannot be shown go.
-        data["original"] = None
-        data["response"] = None
-        data["missing"] = ""
-        data["steps"] = []
-        data["earlier"] = []
-        text, buttons = email_card(data, where, req=req)
-        if not validate(kind, text, buttons, done=_carried_out(req), unconfirmed=_unconfirmed(req)):
-            return text, buttons
-    head = ownertext.one_line(cardids.guard(getattr(req, "summary", "") or "", req, where="card") or "") or "A card"
-    head = re.sub(r"#\d+", "", head).strip() or "A card"
-    parts = [_bold(head, where), COULD_NOT_SHOW.format(what=what)]
-    if is_task_kind(kind):
-        # A suggested task keeps its header and its source line: what it is, and what set it off.
+        for change in ({}, {"original": None, "response": None, "missing": "", "steps": [], "earlier": []}):
+            data.update(change)
+            try:
+                made, row = email_card(data, where, req=req)
+            except Exception:  # noqa: BLE001 - the held call still says what it is
+                break
+            writes = [b for r in row or [] for b in r if b.get("text") not in (EDIT, SKIP)]
+            if not validate(kind, made, row, done=_carried_out(req), unconfirmed=_unconfirmed(req)) and (
+                    writes or where != "telegram" or SPECS[kind]["buttons"] == "none"):
+                return made, row
+    elif is_task_kind(kind):
         data = task_data(manager, req, kind if kind != OFFERS else "suggestion", where) or {}
-        from . import cardtemplates
-        head = cardids.guard(task_header(data, req) if data else cardtemplates.task_header(
-            (getattr(req, "status", None) or {}).get("offer_title") or "", head, req=req,
-            kind="approval" if kind == HELD else "suggested task"), req, where="card")
-        source = cardids.guard(ownertext.one_line(str(data.get("source") or "")), req, where="card")
-        line = f"↩ {source}" if source else ""
-        parts = [_bold(head, where)] + ([(ownertext.TRIGGER + _italic(line, where)) if where == "telegram" else line]
-                                        if line else []) + [COULD_NOT_SHOW.format(what=what)]
-    text = "\n\n".join(parts)
-    buttons = None
-    if where == "telegram":
-        buttons = [[{"text": EDIT, "callback_data": f"ask:{rid}:edit"},
-                    {"text": SKIP, "callback_data": f"ask:{rid}:no"}]]
-    return text, buttons
+    call: Dict[str, Any] = {}
+    said: Dict[str, Any] = {}
+    if req is not None and kind not in ("card", "result", "notice", "question", "start", "access"):
+        call = approvalcard.call_of(req)
+        said = approvalcard.plain_call(req, call, manager) if call else {}
+    summary = re.sub(r"#\d+", "", ownertext.one_line(guard(getattr(req, "summary", "")))).strip()
+    parts: List[str] = []
+    if said or is_task_kind(kind) or kind in SUGGESTED_EMAIL_KINDS:
+        named = [a for a in (said.get("actions") or []) + list(data.get("actions") or []) + [
+            (getattr(req, "status", None) or {}).get("offer_title") or "", summary] if clean(guard(a))]
+        head = guard(cardtemplates.task_header(*named, req=req, kind="approval" if kind == HELD else "suggested task"))
+        if cardrules.header_problem(head) or not clean(head):
+            head = opening_for(kind) + "Review this change"
+        action = head[len(opening_for(kind)):]
+        head = action if kind in OWN_KINDS else head         # a card about his own email: no opening of its own
+        parts = [_bold(head, where)]
+        source = guard(ownertext.one_line(str(data.get("source") or "")))
+        if not source and call:
+            try:
+                source = guard(approvalcard.came_from(req, call, manager)["source"])
+            except Exception:  # noqa: BLE001 - what set it off is left out
+                source = ""
+        line = f"↩ {source if source and clean(source) else approvalcard.FALLBACK_SOURCE}"
+        parts.append((ownertext.TRIGGER + _italic(line, where)) if where == "telegram" else line)
+        lines = said.get("lines") or write_lines([ownertext.one_line(str(x)) for b in data.get("will_do") or []
+                                                  for x in (b if isinstance(b, (list, tuple)) else [b])]) or [
+            f"{WHAT}: {ownertext.one_line(str(named[0] if named else action))}"]
+        phrase = ""
+        try:
+            from . import writekinds
+            phrase = phrase_of(writekinds.of_call(str(call.get("tool") or ""), call.get("args") or {},
+                                                  str(call.get("kind") or ""))) if call else ""
+        except Exception:  # noqa: BLE001
+            logger.debug("[cards] #%s no phrase", rid, exc_info=True)
+        phrase = phrase or WOULD["change"]
+        body = []
+        for x in (masked(x) for x in lines):
+            if not clean(x):
+                continue
+            label, _, words = x.partition(": ")
+            if _too_long(x):
+                from . import outline
+                body += [_bold(f"{label}:", where)] + [outline.BULLET + s for s in _short_lines(words)]
+            else:
+                body.append(_bold(f"{label}:", where) + " " + words)
+        parts.append(_bold(phrase, where) + "\n\n" + "\n".join(body or [_bold(f"{WHAT}:", where) + " " + action]))
+        files = [f for f in map(masked, said.get("files") or list(data.get("files") or [])) if clean(f)]
+        if files:
+            parts.append("\n".join(_bold(f"{FILE}:", where) + " " + f for f in files))
+        if _unconfirmed(req):
+            parts.append(_italic(note_line(SENDER_UNKNOWN), where))
+    else:
+        # A question, an access ask, a result: its own words, without the lines that may not be shown.
+        rows = [masked(ln) for ln in _plain_parts(text).split("\n")]
+        kept = re.sub(r"\n{3,}", "\n\n", "\n".join(ln for ln in rows if not _visible(ln).strip() or clean(ln))).strip("\n")
+        asked = ownertext.one_line(masked(askcard.asked_question(req))) if kind == "question" and req is not None else ""
+        head = next((x for x in (asked, summary) if x and clean(x)), "A card")
+        parts = [kept] if _visible(kept).strip() else [_bold(head, where)]
+    out = "\n\n".join(parts)
+    if where != "telegram":
+        return out, None
+    if SPECS.get(kind, SPECS["card"])["buttons"] == "none":
+        return out, [list(r) for r in buttons] if buttons else None
+    row = _writes_of(data, buttons, req, rid, call, kind)
+    row += [{"text": EDIT, "callback_data": f"ask:{rid}:edit"}] if data.get("edit", True) else []
+    row += [{"text": SKIP, "callback_data": f"ask:{rid}:no"}]
+    return out, _tg().fit_rows([row])
 
 
 def _record_of(manager: Any, req: Any, kind: str) -> Tuple[Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
@@ -2272,7 +2406,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     """THE check every card passes before it is sent: (the card to send, its buttons, its files). A card that keeps
     every rule of its kind goes as it is. One that breaks any is never sent as it is: it is built again by the
     builder from the request's stored data and checked again; if that fails too, the failure is logged with the
-    rules broken and the card built from what data there is goes, with one line saying what could not be shown.
+    rules broken and what the card asks is said from the held call itself, with its own buttons (last_resort).
     Text files never go."""
     kind = kind or kind_of(req)
     rid = int(getattr(req, "id", 0) or 0)
@@ -2312,7 +2446,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second
     logger.warning("[cards] #%s: card refused: %s", rid, "; ".join(problems))
-    text2, buttons2 = last_resort(manager, req, kind, where, problems)
+    text2, buttons2 = last_resort(manager, req, kind, where, problems, text=text, buttons=buttons)
     if reply is not None:
         # A card that suggests a reply goes with its draft and its original, or not at all: the card built from what
         # data there is goes only when it still shows both and keeps every reply rule (never the plan to write it
