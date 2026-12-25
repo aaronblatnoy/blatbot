@@ -67,7 +67,7 @@ def item_file(req: Any) -> str:
 
 
 async def _telegram(chat: str, message: str) -> Tuple[str, bool]:
-    """(path of the file on this message, whether the message holds no file). The path is "" when it could not be got."""
+    """(path of the file on this message, whether it is not known to hold one). The path is "" when it could not be got."""
     from .. import chatfiles, filestore
     hit = chatfiles._kept_files(chat).get(message)
     if hit:
@@ -93,7 +93,7 @@ async def _telegram(chat: str, message: str) -> Tuple[str, bool]:
         return (path, False) if os.path.isfile(path) else ("", False)
     except Exception as exc:  # noqa: BLE001 - a file that cannot be got is said, never raised
         logger.warning("[work files] chat %s message %s could not be fetched: %s", chat, message, type(exc).__name__)
-        return "", False
+        return "", True         # not known to hold a file: only one the launch named is missing for it
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

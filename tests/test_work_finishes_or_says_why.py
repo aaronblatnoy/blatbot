@@ -225,6 +225,11 @@ def test_the_file_on_the_message_the_work_rests_on_goes_along(manager, monkeypat
     assert [Path(p).name for p in paths] == ['kept-12-accounts.xlsx'] and not missing
     req.status['prepare']['item']['key'] = '5550001:13'         # a message with no file: nothing is missing
     assert asyncio.run(workfiles.gather({}, manager, req)) == ([], [])
+    telegram_files[(5550001, 13)] = 'TimeoutError'                # it holds one that did not come: that is said
+    assert asyncio.run(workfiles.gather({}, manager, req)) == ([], ['telegram:5550001:13'])
+    monkeypatch.setattr(chatfiles, '_run_account', AsyncMock(side_effect=RuntimeError('down')))
+    assert asyncio.run(workfiles.gather({}, manager, req)) == ([], [])
+    assert asyncio.run(workfiles.gather({'inputs': ['telegram:5550001:13']}, manager, req))[1] == ['telegram:5550001:13']
 
 
 def test_a_launch_about_files_is_sent_back_until_it_hands_them_over(manager, telegram_files):
