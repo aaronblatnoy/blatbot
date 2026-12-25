@@ -781,12 +781,30 @@ def deploy_line(text: str) -> str:
     return ""
 
 
+CLOUDFLARE_TOKEN = "CLOUDFLARE_API_TOKEN"
+NO_CLOUDFLARE = f"no Cloudflare token on this server ({CLOUDFLARE_TOKEN} in ~/blatbot/.env), so it was not deployed"
+
+
+def _cloudflare_env(command: str, wt: Path) -> tuple:
+    """(env, why not) for a project that publishes to Cloudflare: its command runs wrangler, or the checkout has a
+    wrangler config (a publish script of its own). The miss (2026-12-25): a merge he approved went through, wrangler
+    was refused because the server held no token, and the site kept its old words until he noticed."""
+    from . import goals
+    named = "wrangler" in command
+    if not named and not any((wt / f"wrangler.{ext}").exists() for ext in ("jsonc", "json", "toml")):
+        return {}, ""
+    token = goals.env_value(CLOUDFLARE_TOKEN)
+    if not token:
+        return {}, (NO_CLOUDFLARE if named else "")
+    return {CLOUDFLARE_TOKEN: token}, ""
+
+
 async def _deploy_env(ask: DevAsk, command: str, wt: Path) -> tuple:
     """Only the deploy step gets a deploy credential (never the coding agent). A Vercel deploy from a
     clean checkout is pointed at the existing project named like the repo, so it can never create a
     new one: VERCEL_TOKEN from Blatbot's env, the team from the command's --scope."""
     if "vercel" not in command:
-        return {}, ""
+        return _cloudflare_env(command, wt)
     token = (os.getenv("VERCEL_TOKEN") or "").strip()
     if not token:
         return {}, "no Vercel token on this server (VERCEL_TOKEN in ~/blatbot/.env), so it was not deployed"

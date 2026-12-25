@@ -289,6 +289,28 @@ def test_a_vercel_deploy_needs_its_own_token_and_never_creates_a_project(monkeyp
     assert 'VERCEL_TOKEN' not in devwork._env()   # the coding agent never gets a deploy credential
 
 
+def test_a_cloudflare_deploy_gets_its_token_and_nothing_else_does(monkeypatch, tmp_path):
+    """2026-12-25: the merge went through, wrangler was refused for want of a token, the site stayed old."""
+    from inkbox_claude.gate import deployfail
+    ask = devwork.DevAsk(owner='club-org', name='tail-site', task='', text='')
+    env_file = tmp_path / 'env'
+    env_file.write_text('')
+    monkeypatch.setenv('INKBOX_CLAUDE_ENV_FILE', str(env_file))
+    monkeypatch.delenv(devwork.CLOUDFLARE_TOKEN, raising=False)
+    env, why = asyncio.run(devwork._deploy_env(ask, 'npx wrangler deploy', tmp_path))
+    assert env == {} and 'no Cloudflare token' in why
+    assert 'Cloudflare token' in codework.deploy_blocker('npx wrangler deploy')
+    assert deployfail.classify('set a CLOUDFLARE_API_TOKEN environment variable').cls == deployfail.SIGN_IN
+    env_file.write_text('CLOUDFLARE_API_TOKEN=example-token\n')       # added without a restart
+    token = {devwork.CLOUDFLARE_TOKEN: 'example-token'}
+    assert codework.deploy_blocker('npx wrangler deploy') == ''
+    assert asyncio.run(devwork._deploy_env(ask, 'npx wrangler deploy', tmp_path)) == (token, '')
+    assert asyncio.run(devwork._deploy_env(ask, 'python3 publish.py', tmp_path)) == ({}, '')
+    (tmp_path / 'wrangler.jsonc').write_text('{}')
+    assert asyncio.run(devwork._deploy_env(ask, 'python3 publish.py', tmp_path)) == (token, '')
+    assert devwork.CLOUDFLARE_TOKEN not in devwork._env()   # the coding agent never gets a deploy credential
+
+
 def test_a_restart_mid_change_picks_it_up_again(manager, monkeypatch, tmp_path):
     owner_is(manager, OWNER)
     req = group_request(manager)
