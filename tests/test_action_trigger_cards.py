@@ -5,7 +5,7 @@ On Telegram (parse_mode=HTML) a card is:
 
     <b>Approval needed: Send a Telegram message to Example Team Chat</b>
     <i>↩ Dana Whitfield · Example Team Chat · 3:08 PM</i>
-    <b>Original message</b>, its From / In / Date lines, then her own words, whole
+    <b>Original message</b>, who wrote it and when, then her own words, whole
     <b>I would send</b>, its To / On lines, then the exact message, whole
     [Send] [Edit] [Skip]
 
@@ -58,7 +58,7 @@ def test_message_card_is_header_source_their_words_and_the_message(manager):
     html = telegram.to_html(rest)
     assert html.startswith('<b>Approval needed: Send a Telegram message to Example Team Chat</b>\n\n'
                            '<i>↩ Dana Whitfield · Example Team Chat · ')
-    assert '<b>Message:</b> can you move the &lt;b&gt;3:30&lt;/b&gt;' in html and '<blockquote' not in html
+    assert re.search(r'<b>Original message</b>\n<b>Dana Whitfield, [^<]*\d:\d\d [AP]M:</b> can you move the &lt;b&gt;3:30&lt;/b&gt;', html) and '<blockquote' not in html
     shown = telegram.visible(rest)
     assert 'I would send\nTo: Example Team Chat\nOn: Telegram\n\nMessage: ' + words in shown
     for gone in ('Why', 'from your Telegram', 'reply to their message', '→', '…'):
@@ -275,7 +275,7 @@ def test_group_trigger_names_chat_unless_headline_already_does(manager):
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': 'Report on outbound movers.', 'repo': 'outbound'})
     rest, _ = askcard.deliverable(card, req.id, 'telegram', req=req, manager=manager)
     assert '↩ Luke Ashworth · Cobalt HQ Team Chat · ' in telegram.visible(rest)
-    assert 'Message: who has moved the needle most for outbound' in telegram.visible(rest)
+    assert re.search(r'Original message\nLuke Ashworth, [^\n]*\d:\d\d [AP]M: who has moved the needle most for outbound', telegram.visible(rest))
     assert '…' not in telegram.visible(rest)
 
 

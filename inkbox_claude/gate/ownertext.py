@@ -31,6 +31,8 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Iterable, Optional, Sequence, Tuple
 
+from . import channels as _channels
+
 # The kinds of structured text. The owner, 2026-11-18: no decorative symbols. No kind carries a symbol any more; the
 # headline's own words say what the text is.
 DONE = FAILED = ASK = HELD = FYI = TIMER = PEOPLE = WORKING = ""
@@ -40,10 +42,7 @@ MARKS = {
     "timer": TIMER, "people": PEOPLE, "working": WORKING,
 }
 
-SURFACE = {
-    "imessage": "iMessage", "sms": "text", "email": "email", "voice": "phone call",
-    "telegram": "Telegram", "whatsapp": "WhatsApp", "console": "the console",
-}
+SURFACE = _channels.words()          # each surface's word, from the one table of channels
 
 _GROUP_TAG_RE = re.compile(r"^\s*\[(telegram|imessage|sms|whatsapp) group:([^\]]*)\]\s*", re.I)
 # The Inkbox-native group marker ("[inkbox:group_whatsapp conversation_id=... from=...

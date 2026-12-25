@@ -48,7 +48,8 @@ def _cards(o: Dict[str, Any]) -> List[Dict[str, Any]]:
 WORK_FRAME = ("From", "To", "Cc", "Bcc", "In", "On", "Subject")
 _QUOTED = re.compile("[\ue000\ue001]|<blockquote", re.I)
 _HEADING = re.compile("\ue003([^\ue003\ue004]+)\ue004")
-_LABELLED = re.compile("\ue003([^\ue003\ue004:]+):\ue004 ?(.*)")
+# A label, or who wrote a chat message and when ("Dana Reyes, 7:15 PM:"), which has a colon of its own.
+_LABELLED = re.compile("\ue003([^\ue003\ue004]+):\ue004 ?(.*)")
 
 
 @functools.lru_cache(maxsize=None)

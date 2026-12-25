@@ -241,7 +241,7 @@ def test_their_words_are_on_a_card_once(tmp_path, monkeypatch, form, said):
         assert shown.count(probe) + shown.count(summary) == 1, shown       # once, never twice
     if form == 'held build reminder':
         assert shown.startswith('Waiting — Approval needed: Start a coding agent on acme/tracker')
-        assert 'Message:' in shown and words(said) in words(shown)         # a held write: whole, under Original
+        assert 'Original message\nSam Lee, ' in shown and words(said) in words(shown)         # a held write: whole, under Original
     elif said == LONG_SAID:
         assert 'THE LAST WORDS' not in shown                               # long: never dumped at rest
         assert 'THE LAST WORDS' in telegram.visible(sent_[-1][3].get('card_more') or '')

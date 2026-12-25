@@ -44,6 +44,7 @@ CLIP = "📎"
 COULD_NOT_READ = "Original email could not be read"
 
 DEAL_SOURCE = "deal_tasks"
+from . import channels  # noqa: E402
 from .cardspec import DRAFT as _DRAFT, ORIGINAL as _ORIGINAL  # noqa: E402 - the labels, defined once
 
 NAMES = {"email": _ORIGINAL, "chat": "Original message", "note": "Meeting note", "assignment": "Assignment",
@@ -369,15 +370,17 @@ def chat_original(source: str, item: Dict[str, Any]) -> Dict[str, Any]:
         who = prepare.item_who(item, source)
         if not said:
             return missing("chat", "the message carries no words")
-        return original("chat", f"{who}: {said}", head=_head(who, str(item.get("when") or "")))
-    shown = msgs[-(CHAT_BEFORE + 1):]
-    lines = []
-    for m in shown:
-        when = str(m.get("when") or m.get("at") or "")
-        lines.append(f"{m.get('sender') or 'someone'}" + (f" ({when})" if when else "") + f": {m.get('text') or ''}")
+        msgs = [{"sender": who, "text": said, "when": item.get("when")}]
+    shown = [{"sender": str(m.get("sender") or "someone"), "when": m.get("when") or m.get("at") or "",
+              "text": str(m.get("text") or "")} for m in msgs[-(CHAT_BEFORE + 1):]]
     last = shown[-1]
-    return original("chat", "\n".join(lines), head=_head(str(last.get("sender") or ""),
-                                                         str(last.get("when") or item.get("when") or "")))
+    ch = channels.of(source, item) or channels.CHAT
+    att = original("chat", "\n".join(channels.talk_line(*x) for x in channels.talk(shown)), head=_head(
+        last["sender"], str(last["when"] or item.get("when") or "")))
+    # Each message as it was said, for the card (cardspec.chat_original), and the channel and the group it was said in.
+    group = _chat_sent_to(source, item)
+    return {**att, "name": f"Original {ch.thing}", "channel": ch.key, "messages": shown,
+            **({"place": group} if group and group != _owner_name()[:120] else {})}
 
 
 def note_original(store: Any, source: str, item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None

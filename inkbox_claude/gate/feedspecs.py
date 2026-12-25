@@ -182,21 +182,22 @@ class Meta:
     icon: str
     connection: str
     interval: float = 300
+    channel: str = ""       # the channel its messages are on (gate/channels.py), when its items are messages
 
 
 LEGACY = (
-    Meta("mail", "Mail", "Mail", "mail", ", ".join(a["server"] for a in MAIL_ACCOUNTS) or "google"),
+    Meta("mail", "Mail", "Mail", "mail", ", ".join(a["server"] for a in MAIL_ACCOUNTS) or "google", channel="email"),
     Meta("calendar", "Calendar", "Calendar", "calendar", ", ".join(a["server"] for a in MAIL_ACCOUNTS) or "google"),
     Meta("coursework", "Brightspace", "School", "school", "brightspace"),
     Meta("code", "Work repos", "Code", "code", WORK_GITHUB_SERVER),
-    Meta(WORK_MAIL, "Work mail", "Mail", "mail", WORK_GOOGLE_SERVER),
-    Meta(WORK_CHAT, "Work chats", "Chats", "chat", "telegram"),
+    Meta(WORK_MAIL, "Work mail", "Mail", "mail", WORK_GOOGLE_SERVER, channel="email"),
+    Meta(WORK_CHAT, "Work chats", "Chats", "chat", "telegram", channel="telegram"),
 )
 
 # Sources that are code, not a single tool call, but are still new: shown like the rest.
 CUSTOM = (
-    Meta("telegram", "Telegram", "Chats", "chat", "telegram", interval=300),
-    Meta("mac_messages", "Messages on the Mac", "Chats", "chat", "Mac link", interval=600),
+    Meta("telegram", "Telegram", "Chats", "chat", "telegram", interval=300, channel="telegram"),
+    Meta("mac_messages", "Messages on the Mac", "Chats", "chat", "Mac link", interval=600, channel="imessage"),
 )
 
 # What the owner himself sends from each watched mailbox (gate/outside.py): not something to do, but what settles it.
