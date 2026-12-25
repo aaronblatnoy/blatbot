@@ -302,3 +302,16 @@ def real_tool_table(monkeypatch):
     yield
     toolclass.bind(None)
     toolclass.invalidate()
+
+
+@_pytest.fixture(autouse=True)
+def _no_stops_left_from_another_test():
+    """A stop is remembered in memory by request number (gate/runguard.py). Each test's store numbers its requests
+    from one again, so a stop left by one test, in memory or in that test's store, would silence another test's request of the same number
+    (2026-12-24: a card test got no card after the stop tests ran)."""
+    from inkbox_claude.gate import runguard
+    runguard.reset()
+    runguard.set_store_check(None)      # nor another test's store asked whether this request was stopped
+    yield
+    runguard.reset()
+    runguard.set_store_check(None)
