@@ -228,6 +228,10 @@ async def on_event(manager: Any, meta: Dict[str, Any], *, raise_errors: bool = F
     carries his answer to the goal's question (answered) only wakes the goal: nothing runs from it here. An event
     that carries his press in the console (goaldrive.press: work on the goal, or one step, now) is carried out
     once by goaldrive.fired, whose runs enter this inbox again as the goal's own events."""
+    if goals.is_dropped(manager.store, meta.get("goal_id")) and ("fire" in meta or "answer" in meta):
+        # Still queued when he dropped the goal: discarded. (A run's event is closed by the Decide step below.)
+        logger.info("[goals] goal %s is dropped: its queued event is discarded", meta.get("goal_id"))
+        return {"run": False, "why": "the goal was dropped", "request": None}
     if "fire" in meta:
         from . import goaldrive
         return await goaldrive.fired(manager, meta)
@@ -276,7 +280,7 @@ async def interrupted(manager: Any, req: Any) -> None:
                                                    "error": "interrupted by a restart"})
         ev = (req.status or {}).get("goal_event") or {}
         g = goals.get(store, int(ev.get("goal_id") or 0))
-        if g is None:
+        if g is None or g["status"] == "dropped":
             return
         acts = goalplan.normalize(g["checklist"])
         aid = str((ev.get("activity") or {}).get("id") or "")
@@ -418,8 +422,8 @@ async def _finished(manager: Any, req: Any, status: Dict[str, Any]) -> Optional[
     store = manager.store
     ev = (req.status or {}).get("goal_event") or {}
     g = goals.get(store, int(ev.get("goal_id") or 0))
-    if g is None:
-        return
+    if g is None or g["status"] == "dropped":
+        return                  # a step that ended after he dropped the goal changes nothing and says nothing
     fresh = store.get_request(req.id) or req
     st = fresh.status or {}
     report = goalbeat._report_of({**st, **(status or {})})

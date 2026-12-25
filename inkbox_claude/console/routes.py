@@ -724,7 +724,7 @@ async def post_goals_update(request: web.Request) -> web.StreamResponse:
     if not str(data.get("id") or "").isdigit():
         raise api.ValidationError("give the goal id")
     try:
-        return web.json_response(goals.update(_manager(request).store, int(data["id"]), data.get("changes") or {}))
+        return web.json_response(await goals.change(_manager(request), int(data["id"]), data.get("changes") or {}))
     except ValueError as exc:
         raise api.ValidationError(str(exc)) from exc
 

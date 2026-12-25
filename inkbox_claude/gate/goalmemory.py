@@ -288,6 +288,8 @@ def arrived(store: Any, gid: int, reason: str, origin: Dict[str, Any]) -> None:
     """A memory follow-up came back through the event inbox (deps.on_ready): the reason and its facts go in the
     goal's log, where its next run reads them under "recent", and the goal is woken with kind "memory"."""
     from . import goalbeat
+    if goals.is_dropped(store, int(gid)):
+        return
     facts = [ownertext.one_line(t, 200) for t in origin.get("facts") or [] if str(t).strip()]
     reason = ownertext.one_line(reason or origin.get("reason") or "", 300)
     text = reason + (f" New in memory: {'; '.join(facts)}" if facts else "")
