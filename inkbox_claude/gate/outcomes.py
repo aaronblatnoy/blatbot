@@ -66,6 +66,7 @@ def ask_enabled() -> bool:
         return False
 
 
+from . import channels  # noqa: E402 - the markup of what is kept
 from . import cardspec as _cardspec  # noqa: E402 - the email in an answer is laid out by the card code
 
 SEND_MESSAGE_DESCRIPTION = (
@@ -773,6 +774,13 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         logger.warning("[outcomes] #%s send to %s failed: %s", request.id, describe(dest), exc)
         return (f"Could not send to {describe(dest)}: {exc}. Try another surface, "
                 "or say plainly in your final status that it could not be sent.")
+    if isinstance(result, dict) and result.get("second_ack"):
+        return "Not sent: this was already acknowledged there. Send only the answer, when you have it."
+    if isinstance(result, dict) and result.get("suppressed") and destination.quiet_for_him(
+            manager, dest["target"], dest["mode"], {**dest["meta"], "_request_id": request.id}, talk=True, to_him=""):
+        if log is not None:
+            log["quiet"] = f"{_OWNER_FIRST} reads it in the group"
+        return f"Not sent: {_OWNER_FIRST} reads it in the group. Nothing more is needed here. Stop now."
     from .manager import HELD_FOR_OWNER
     if result is HELD_FOR_OWNER:
         # Not sent: shown to the owner word for word with its own "#id yes / no". Nothing is
@@ -795,6 +803,8 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
     answered = bool(request.inbound_id) and "answer" in manager.store.responses_to(request.inbound_id)
     role = "answer" if (dest["requester"] and request.inbound_id and not answered
                         and not request.schedule_id) else "notice"
+    if dest["requester"] and request.inbound_id and not request.schedule_id and destination.is_ack(text):
+        role = "ack"            # it only says the work is taken on: the answer is still to come
     went = "imessage" if isinstance(result, dict) and result.get("_fell_back") else dest["mode"]
     try:
         if laid is not None:
@@ -805,6 +815,8 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         elif card_meta is not None:
             from . import replystyle
             text = replystyle.plain(text)
+        elif went != "telegram":
+            text = channels.render(went, text, exact=bool(meta.get("_prepared_exact")))     # kept as it was read
         manager.store.add_message(dest["record"], "outbound", text, went,
                                   reply_to=request.inbound_id if dest["requester"] else None, role=role)
         tid = _task_id(manager, request)

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from .gate import channels
 from .gate.wording import plain_dashes as _plain_dashes
 
 try:
@@ -409,7 +410,7 @@ def build_inkbox_mcp_server(
             return stopped
         target = str(args["to"])
         subject = _plain_dashes(str(args.get("subject") or ""))
-        body = _plain_dashes(str(args.get("body") or ""))
+        body = channels.render("email", _plain_dashes(str(args.get("body") or "")))
 
         def _run():
             paths = args.get("attachment_paths") or []
@@ -454,7 +455,7 @@ def build_inkbox_mcp_server(
         stopped = _stopped_error()
         if stopped is not None:
             return stopped
-        text = _plain_dashes(str(args.get("text") or ""))
+        text = channels.render("sms", _plain_dashes(str(args.get("text") or "")))
         target = str(args.get("to") or "").strip()
         blocked = _hosted_sms_preflight(target)
         if blocked:
@@ -531,7 +532,7 @@ def build_inkbox_mcp_server(
         stopped = _stopped_error()
         if stopped is not None:
             return stopped
-        text = _plain_dashes(str(args.get("text") or ""))
+        text = channels.render("imessage", _plain_dashes(str(args.get("text") or "")))
         conversation_id = str(args.get("conversation_id") or "").strip()
         to_list = _normalize_imessage_recipients(args.get("to"))
         if bool(to_list) == bool(conversation_id):
@@ -608,7 +609,7 @@ def build_inkbox_mcp_server(
         if stopped is not None:
             return stopped
         from . import whatsapp as _wa
-        text = _plain_dashes(str(args.get("text") or ""))
+        text = channels.render("whatsapp", _plain_dashes(str(args.get("text") or "")))
         conversation_id = str(args.get("conversation_id") or "").strip()
         to = str(args.get("to") or "").strip()
         if bool(to) == bool(conversation_id):

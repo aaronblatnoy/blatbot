@@ -107,7 +107,8 @@ def actions(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], manager: A
     ch = _channel(tool, args, kind)
     said = "Post to {who}" if kind == "post" else ch.title if ch is not None else ""
     if said:
-        return [said.format(who=who), said.format(who="").strip().removesuffix(" to")]
+        # The second is what a send is always headed by when its recipient cannot be: never "Review this change".
+        return [said.format(who=who), said.format(who="the chat it names"), said.format(who="").strip().removesuffix(" to")]
     if kind == "merge":
         repo, number = _pull(args)
         return [f"Merge pull request {number} into {repo}" if number else "", f"Merge the pull request in {repo}"]

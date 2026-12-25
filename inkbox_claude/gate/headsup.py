@@ -15,6 +15,10 @@ One message, not two:
 * The watched-chat feed that sees the same room does not tell him again: covers_feed() says the
   feed's heads-up about a message addressed to Blatbot is already covered.
 
+It tells him what SOMEBODY ELSE asked. When he is the one who asked, on any surface, it is never sent (the owner,
+2026-12-24: "if I asked, regardless of the surface this kind of text is not needed"): decided here and held again at the
+send path (destination.ruling).
+
 Nothing is posted in the group by any of this.
 """
 from __future__ import annotations
@@ -128,6 +132,9 @@ async def tell(manager: Any, session: Any, req: Any, body: str) -> None:
     try:
         if session.is_approver() or not session.in_group() or getattr(req, "schedule_id", None):
             return
+        from . import destination
+        if destination.his_ask(manager, req):
+            return      # he asked it himself, on whatever surface: he is never told what he asked (2026-12-24)
         if not addressed(body, session.reply_meta):
             return
         history = [m for m in manager.store.history(session.record_id, limit=30)

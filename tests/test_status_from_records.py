@@ -42,7 +42,10 @@ def status_answer(manager, sent, question="status?"):
 
 
 def header(text):
-    return text.split("\n", 1)[0].strip()
+    """The header line, in iMessage's own bold (gate/channels.py: one asterisk on each side)."""
+    line = text.split("\n", 1)[0].strip()
+    assert line.startswith("*") and line.endswith("*"), line
+    return line[1:-1]
 
 
 def bullets(text):
@@ -201,6 +204,6 @@ def test_it_never_opens_with_yes_or_no_and_its_header_says_the_state(owner, ques
 def test_with_nothing_at_all_it_is_one_plain_statement_written_down_once(owner):
     manager, sent = owner
     text, buttons = status_answer(manager, sent)
-    assert text.strip() == "Nothing is running and nothing is waiting on you" and buttons == []
+    assert header(text) == "Nothing is running and nothing is waiting on you" and buttons == []
     rows = manager.store._db.execute("SELECT role FROM messages WHERE chat_id='owner' AND kind='outbound'").fetchall()
     assert [r["role"] for r in rows] == ["answer"]

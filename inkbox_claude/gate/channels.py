@@ -14,6 +14,8 @@ or a prompt; they all read this table:
 * the check of every card (cardspec.validate): a field the channel needs and the card lacks, and a field it does not
   have and the card shows, are each refused;
 * the check of every drafted response (gate/replydraft.py problems);
+* the markup of every message that goes out (`markup`, render): how bold, italic, links and lists are written there. The
+  owner, 2026-12-24, of a group that read "<b>" on iMessage: "for imessage it's * that bolds not <b>";
 * the system prompt of whatever writes a response (gate/arrive.py system_for, gate/replydraft.py direct_system): form().
 
 Which channel a thing is on is read from its record, never guessed from its words: the request's mode, the item's or
@@ -22,11 +24,34 @@ one new entry; tests/test_channels.py fails when a channel the system knows has 
 """
 from __future__ import annotations
 
+import html as _html
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
+
+
+@dataclass(frozen=True)
+class Markup:
+    """How formatting is written on one channel. A message is written inside the system in one form (the tags <b>, <i>,
+    <a>, or Markdown); render() turns it into this one, at the send path, for every message. bold and italic are what
+    goes before and after the words ("" is none: the words stay, plain). `link` is a pattern of {words} and {url}."""
+    bold: str = ""
+    italic: str = ""
+    strike: str = ""
+    link: str = "{words} ({url})"
+    bullet: Optional[str] = "• "           # what a list's line starts with; None: as its writer wrote it
+    line: str = "\n"                       # a line break
+    native: bool = False                   # the channel's sender reads the internal form itself (Telegram, tgformat.py)
+    said: str = "plain text only: no tags, no asterisks, no Markdown"      # what a writer is told
+
+    @property
+    def plain(self) -> bool:
+        return not (self.native or self.bold or self.italic)
+
+
+PLAIN = Markup()
 
 
 @dataclass(frozen=True)
@@ -51,6 +76,7 @@ class Channel:
     reply: str = ""                        # "this is a <reply>" in the form of the response
     title: str = "Message {who}"           # what sending on it is, as an approval's header says it
     send: str = "Send message"             # the button that sends on it, where the card must say the channel
+    markup: Optional[Markup] = None        # how formatting is written there; every entry says (tests/test_channel_markup.py)
 
     @property
     def shown_on(self) -> str:
@@ -62,7 +88,9 @@ class Channel:
 
 
 _MAIL = dict(original_must=("From", "To"), talk=False, draft=("From", "To", "Cc", "Bcc", "Subject"),
-             draft_must=("To", "Subject"), draft_never=("On",), answer="reply", greeting=True, signoff="Best,")
+             draft_must=("To", "Subject"), draft_never=("On",), answer="reply", greeting=True, signoff="Best,",
+             # Sent as body_text alone (gateway.send_to_contact, tools.inkbox_send_email): a mail program shows it as typed.
+             markup=Markup(bullet=None))
 
 CHANNELS: Dict[str, Channel] = {c.key: c for c in (
     Channel("email", "email", "email", original=("From", "To", "Cc", "Date", "Subject"),
@@ -72,16 +100,22 @@ CHANNELS: Dict[str, Channel] = {c.key: c for c in (
             reply="an email answering a contact-form message",
             title="Email {who}", send="Send email", **_MAIL),
     Channel("telegram", "Telegram", reply="a Telegram chat reply", title="Send a Telegram message to {who}",
-            send="Send on Telegram"),
+            send="Send on Telegram", markup=Markup(
+                "<b>", "<i>", link='<a href="{url}">{words}</a>', native=True,
+                said="<b>bold</b> and <i>italic</i> tags, and \"• \" at the start of a list's lines")),
     Channel("whatsapp", "WhatsApp", reply="a WhatsApp chat reply", title="Send a WhatsApp message to {who}",
-            send="Send on WhatsApp"),
+            send="Send on WhatsApp", markup=Markup(
+                "*", "_", "~", said="*bold* with one asterisk on each side, _italic_, \"• \" for a list; no tags")),
     Channel("imessage", "iMessage", reply="an iMessage chat reply", kind="text", title="Send an iMessage to {who}",
-            send="Send on iMessage"),
-    Channel("sms", "text", "text", on="text message", reply="a text message", title="Text {who}", send="Send text"),
-    Channel("voice", "phone call", reply="something said on a phone call", kind="call", title="Call {who}", send="Call"),
-    Channel("console", "the console", reply="a message in the console chat"),
+            send="Send on iMessage", markup=Markup(
+                "*", said="*bold* with one asterisk on each side, \"• \" for a list; no tags and no other marks")),
+    Channel("sms", "text", "text", on="text message", reply="a text message", title="Text {who}", send="Send text",
+            markup=PLAIN),
+    Channel("voice", "phone call", reply="something said on a phone call", kind="call", title="Call {who}", send="Call",
+            markup=Markup(link="{words}", bullet="", said="plain spoken words: no tags, marks or links")),
+    Channel("console", "the console", reply="a message in the console chat", markup=PLAIN),
     # A chat inside an application (a comment, a question on a deal): no name of its own beyond where it is.
-    Channel("chat", "message", on="", reply="a chat reply"),
+    Channel("chat", "message", on="", reply="a chat reply", markup=PLAIN),
 )}
 EMAIL, FORM, CHAT = CHANNELS["email"], CHANNELS["form"], CHANNELS["chat"]
 # Every header line a draft or an original can have on any channel, in the order a card shows them.
@@ -197,16 +231,116 @@ def talk_line(who: str, when: str, text: str) -> str:
     return ", ".join(x for x in (who, when) if x) + f": {text}"
 
 
+# -- markup --------------------------------------------------------------------------------------------------------
+
+_FORMAT_TAGS = "b|strong|i|em|u|s|strike|del|code|pre|tt|blockquote|a|p|br|hr|ul|ol|li|div|span|h[1-6]"
+_TAG = re.compile(rf"</?(?:{_FORMAT_TAGS})(?:\s[^<>]*)?/?\s*>", re.I)
+_ESCAPED_TAG = re.compile(rf"&lt;(/?(?:{_FORMAT_TAGS})(?:\s(?:(?!&gt;).)*)?/?\s*)&gt;", re.I)
+_A = re.compile(r"<a\s[^<>]*?href\s*=\s*[\"']?([^\"'\s<>]+)[\"']?[^<>]*>(.*?)</a\s*>", re.I | re.S)
+_MD_LINK = re.compile(r"\[([^\]\n]+)\]\(((?:https?://|mailto:|tg://)[^)\s]+)\)")
+_WHOLE_LINK = re.compile(r"(?:https?://|mailto:)\S+")
+
+
+def _wrap(mark: str, words: str) -> str:
+    """The words between a mark, line by line, the mark against the words; none round nothing, or round itself."""
+    if not mark:
+        return words
+    out = []
+    for line in words.split("\n"):
+        inner = line.strip()
+        if not inner or (inner.startswith(mark) and inner.endswith(mark) and len(inner) > 1):
+            out.append(line)
+            continue
+        at = line.index(inner)
+        out.append(line[:at] + mark + inner + mark + line[at + len(inner):])
+    return "\n".join(out)
+
+
+def has_tags(text: Any) -> bool:
+    """A formatting tag, or one written escaped, that somebody would read as such."""
+    return bool(_TAG.search(str(text or "")) or _ESCAPED_TAG.search(str(text or "")))
+
+
+def render(ch: Any, text: Any, *, exact: bool = False) -> str:
+    """THE conversion of a message into the markup of the channel it goes out on, called at the send path for every
+    message (manager._send, and once more where the channel itself is handed it, gateway.send_to_contact). Running it
+    twice changes nothing. A channel that reads the internal form itself (Telegram) gets the text as it is. Elsewhere:
+    tags and Markdown become the channel's own marks or go, their words staying; entities become the characters they
+    stand for; no formatting tag is ever left. Asterisks that mark nothing are left alone. `exact`: words he approved
+    as they are, where only what nobody should ever read (a tag, an entity) is turned."""
+    text = str(text or "")
+    ch = ch if isinstance(ch, Channel) else get(ch)
+    m = (ch.markup if ch is not None else None) or PLAIN
+    if m.native or not text:
+        return text
+
+    def link(url: str, words: str) -> str:
+        words = " ".join(_TAG.sub("", words).split())
+        url = _html.unescape(url)
+        bare = re.sub(r"^(?:https?://|mailto:)|/$", "", url)
+        if not words or words == url or re.sub(r"^https?://|/$", "", words) == bare:
+            return url
+        return m.link.format(words=words, url=url)
+    links: List[str] = []
+
+    def keep(made: str) -> str:
+        links.append(made)
+        return f"\x02{len(links) - 1}\x03"      # an address is never read for marks
+    out = _ESCAPED_TAG.sub(lambda t: f"<{t.group(1)}>", text)
+    out = _A.sub(lambda t: keep(link(t.group(1), t.group(2))), out)
+    if not exact:
+        out = _MD_LINK.sub(lambda t: keep(link(t.group(2), t.group(1))), out)
+    out = _WHOLE_LINK.sub(lambda t: keep(t.group(0)) if not has_tags(t.group(0)) else t.group(0), out)
+    out = re.sub(r"<\s*br\s*/?\s*>\n?|</\s*(?:p|div|h[1-6])\s*>\n?", m.line, out, flags=re.I)
+    out = re.sub(r"\s*<\s*li(?:\s[^<>]*)?>\s*", m.line + ("- " if m.bullet is None else m.bullet), out,
+                 flags=re.I)
+    for tags, mark in (("b|strong", m.bold), ("i|em", m.italic), ("s|strike|del", m.strike)):
+        out = re.sub(rf"<\s*({tags})(?:\s[^<>]*)?>(.*?)<\s*/\s*\1\s*>", lambda t, k=mark: _wrap(k, t.group(2)), out,
+                     flags=re.I | re.S)
+    out = _TAG.sub("", out)
+    if not exact:
+        out = re.sub(r"^[ \t]*(?:```|~~~)[\w+#.-]*[ \t]*\n?", "", out, flags=re.M)
+        out = re.sub(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$", lambda t: _wrap(m.bold, re.sub(r"\*\*|__", "", t.group(1))), out,
+                     flags=re.M)
+        out = re.sub(r"\*\*(?=\S)([^\n]+?)(?<=\S)\*\*|(?<!\w)__(?=\S)([^\n]+?)(?<=\S)__(?!\w)",
+                     lambda t: _wrap(m.bold, t.group(1) or t.group(2)), out)
+        out = re.sub(r"~~(?=\S)([^\n]+?)(?<=\S)~~", lambda t: _wrap(m.strike, t.group(1)), out)
+        out = re.sub(r"`([^`\n]+)`", r"\1", out)
+        if not m.bold:
+            out = re.sub(r"(?<![\w*])\*(?=[^\s*])([^\n*]+?)(?<=[^\s*])\*(?![\w*])", r"\1", out)
+        if not m.italic:
+            out = re.sub(r"(?<!\w)_(?=[^\s_])([^\n_]+?)(?<=[^\s_])_(?!\w)", r"\1", out)
+        out = re.sub(r"^([ \t]*)[-*+•][ \t]+(?=\S)", lambda t: t.group(1) + m.bullet, out,
+                     flags=re.M) if m.bullet is not None else out
+    out = _html.unescape(out)
+    while has_tags(out):            # written escaped twice: still never shown
+        out = _TAG.sub("", _ESCAPED_TAG.sub(lambda t: f"<{t.group(1)}>", out))
+    out = re.sub(r"\x02(\d+)\x03", lambda t: links[int(t.group(1))], out)
+    out = re.sub(r"\x02(\d+)\x03", lambda t: links[int(t.group(1))], out)
+    # A tag that broke a line at either end adds none there; the message's own ends stay as written.
+    out = out if text.startswith("\n") else out.lstrip("\n")
+    return out if text.endswith("\n") else out.rstrip("\n")
+
+
 # -- the form of a response --------------------------------------------------------------------------------------
 
 def form(ch: Optional[Channel]) -> str:
     """What the writer of a response on this channel is told of its form, for its system prompt."""
     ch = ch or EMAIL
+    marks = f" Formatting on it is {(ch.markup or PLAIN).said}."
     if ch.has_subject:
         return (f"FORM OF THE RESPONSE: this is {ch.reply}. It has a subject (Re: and the original's subject), a "
-                f"greeting, the reply, and the sign-off \"{ch.signoff}\" with {_OWNER_FIRST} on the line under it.")
+                f"greeting, the reply, and the sign-off \"{ch.signoff}\" with {_OWNER_FIRST} on the line under it.{marks}")
     return (f"FORM OF THE RESPONSE: this is {ch.reply}. It is short, the way a chat message is written: no subject "
-            "(subject is \"\"), no cc (cc is []), no greeting, no sign-off and no name at the end.")
+            "(subject is \"\"), no cc (cc is []), no greeting, no sign-off and no name at the end." + marks)
+
+
+def markup_line(mode: Any) -> str:
+    """What a run is told of the formatting of the chat its request was asked in. The send path converts either way."""
+    ch = get(mode)
+    if ch is None or ch.markup is None:
+        return ""
+    return f"Formatting on {ch.word}: {ch.markup.said}."
 
 
 _NAME = r"[A-Z][\w.'’-]*"

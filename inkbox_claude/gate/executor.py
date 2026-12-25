@@ -1394,6 +1394,10 @@ class Executor:
                 if buildreq.is_build_request(getattr(req, "original_message", "") or "", bool(from_owner)):
                     system_append += "\n" + buildreq.RUN_RULE
             prompt_text = continuation or req.prompt
+            if not continuation:
+                from . import channels
+                marks = channels.markup_line(getattr(req, "mode", ""))
+                prompt_text += f"\n\n({marks})" if marks else ""      # how formatting is written in the chat it came from
         if code_offered:
             system_append += "\n" + codework.guidance(getattr(self.manager, "store", None))
         if pages_ok:

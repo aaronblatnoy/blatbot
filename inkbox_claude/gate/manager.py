@@ -49,7 +49,7 @@ from . import stalebuttons
 from . import draftcopy
 from . import sendpress
 from . import closingline
-from . import destination
+from . import channels, destination
 from . import ignoretask
 from . import workactions
 from . import yescheck
@@ -704,7 +704,9 @@ class GateSession:
         about the owner. Returns its task."""
         from .router import RouterRequest
         free = set(scopes_mod.free_for_anyone())
-        out.needs_owner, out.reply, out.confirm_start = False, None, False
+        # What the writer promised the owner about it is not said; a plain "looking now" is, where it was asked.
+        taken = out.reply if out.request is not None and destination.is_ack(out.reply) else None
+        out.needs_owner, out.reply, out.confirm_start = False, taken, False
         task = task or self.m.resolve_task(self, out, message=body)
         asked = out.request
         out.request = RouterRequest(
@@ -3874,9 +3876,13 @@ class GateSession:
                 # once, and is written down as what went out there (ownerroute.request_channel).
                 target, mode, base = moved
                 meta = {**base, **(extra_meta or {}), destination.TALK: True}
+            if role == "ack" and self.inbound_id:
+                meta["_for_inbound"] = int(self.inbound_id)
             result = await self.m.send(target, text, mode, meta, record=False,
                                        kind=getattr(self, "_outbox_kind", "reply"),
                                        hold_exempt=(role == "ack"))
+            if role == "ack" and isinstance(result, dict) and result.get("suppressed"):
+                return True             # it was said already, or he reads it in the group: nothing to write down
             if result is HELD_FOR_OWNER:
                 # Not sent: held for the owner's yes on the exact words (manager.hold_message).
                 self.m.store.add_message(self.record_id, "system",
@@ -4599,12 +4605,29 @@ class GateSessionManager:
         """The one way into the Outbox. Where it goes is checked first, against the chat the request was asked in and the
         places the owner named (gate/destination.py): talk about the work addressed elsewhere is re-addressed, a thing
         to a place nobody named raises destination.Refused, one only his yes can settle is held for it."""
+        if (meta or {}).get("_role") == destination.ACK and not (meta or {}).get(destination.FOR):
+            asked_by = self.store.request_for_inbound(meta.get("_for_inbound"))
+            meta = {**meta, **({destination.FOR: asked_by} if asked_by else {})}
         rule = destination.ruling(self, target, mode, meta)
+        if rule.act == "quiet":
+            logger.info("[outbox] #%s not said in the owner's private chat: he asked for it himself in a group", rule.rid)
+            return {"suppressed": True}
         if rule.act == "corrected":
             kwargs["chat_id"] = ""          # written down where it goes, not where it was addressed
         elif rule.act == "hold":
             kwargs["ask_first"] = rule.rid
-        target, mode, meta = rule.target, rule.mode, rule.meta
+        target, mode, meta = rule.target, rule.mode, dict(rule.meta or {})
+        meta.pop("_for_inbound", None)
+        about = meta.get(destination.FOR) or rule.rid
+        if about and mode not in ("voice", "session", "quiet"):
+            origin = self.store.get_request(int(about))
+            if destination.second_ack(self, origin, target, mode, meta, text):
+                logger.info("[outbox] #%s a second acknowledgement was not said", about)
+                return {"suppressed": True, "second_ack": True}
+            if origin is not None and destination.asked(origin):
+                meta[destination.FOR] = int(about)
+                if destination.is_ack(text):
+                    meta.setdefault("_role", destination.ACK)
         if not self._is_owner_target(target, meta or {}):
             return await self._send(target, text, mode, meta, **kwargs)
         import uuid
@@ -4765,8 +4788,6 @@ class GateSessionManager:
         if is_owner and not exact and not meta.get("ask_request_id"):
             from . import replystyle, ownerdelivery
             text = replystyle.spaced(text)
-            if mode not in ("telegram", "email"):
-                text = replystyle.plain(text)
             if owner_reply and not meta.get("generated_images") and not meta.get("generated_files"):
                 origin_id = meta.get("_request_id") or runguard.current()
                 origin = self.store.get_request(origin_id) if origin_id else None
@@ -4775,6 +4796,8 @@ class GateSessionManager:
                     logger.warning("[gate] suppressed a near-duplicate %s to the owner (same answer within 5 min): %r",
                                    kind, text[:160])
                     return {"suppressed": True}
+        # In the markup of the channel it goes out on (gate/channels.py): what is held, kept and sent is one text.
+        text = channels.render(mode, text, exact=bool(meta.get("_prepared_exact")))
         running_for = runguard.current()
         if running_for is not None and runguard.is_cancelled(running_for):
             # A send made on behalf of a request the owner has stopped: refused, right here,
@@ -4811,6 +4834,7 @@ class GateSessionManager:
             origin = self.store.get_request(running_for)
             from . import approvedcall
             if (origin is not None and (not origin.schedule_id or carryon.late(origin))
+                    and not destination.origin_reply(self, origin, target, mode, meta)
                     and not self._answers_owner_in_place(origin, target, chat_id)
                     and not approvedcall.pass_send(self.store, origin)
                     and not sendpress.passes_hold(self.store, origin.id, mode)):
@@ -5825,7 +5849,12 @@ class GateSessionManager:
             except Exception:
                 name = ""
         if name:
-            return " ".join(name.split())
+            from . import cardids
+            if not cardids.find(name):
+                return " ".join(name.split())
+        if knowledge.meta_is_group(meta) or name:
+            from . import askcard
+            return askcard.unnamed_group(target)        # a group nobody named: said as that, never by its id
         address = str(meta.get("to") or meta.get("conversation_id") or target).strip()
         address = address.split(":", 1)[-1] if re.match(r"^[a-z_]+:", address) else address
         if chatreply.UUID_RE.search(address) or chatreply.HEX_ID_RE.search(address):
@@ -9428,11 +9457,12 @@ class GateSessionManager:
         except asyncio.CancelledError:
             return
         own = self._owner_private(session, req)
+        in_place = own or (destination.asked(req) and destination.his_ask(self, req))    # his, in a group or anywhere
         fresh = self.store.get_request(req.id)
         if fresh is None or fresh.state != "running":
             return
         line, session.deferred_ack = session.deferred_ack, None
-        if not line and own and not (fresh.status or {}).get("asked_first"):
+        if not line and in_place and not (fresh.status or {}).get("asked_first"):
             # Work that began with a question to him is named for the question ("Clarify the ..."), not for what will
             # be done now that he answered: nothing is said rather than that (2026-12-23).
             name = wording.work_name(req.summary or "", 10)

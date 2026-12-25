@@ -142,7 +142,7 @@ def test_reply_goes_to_the_conversation_with_a_stable_key():
     asyncio.run(gw.send_to_contact("contact-1", "**Done.**", "whatsapp", meta))
     asyncio.run(gw.send_to_contact("contact-1", "**Done.**", "whatsapp", meta))
     assert gw.sent[0]["conversation_id"] == CONV
-    assert gw.sent[0]["text"] == "Done."
+    assert gw.sent[0]["text"] == "*Done.*"        # WhatsApp's own bold (gate/channels.py)
     assert gw.sent[0]["idempotency_key"] == gw.sent[1]["idempotency_key"]
 
 

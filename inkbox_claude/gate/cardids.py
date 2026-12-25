@@ -421,10 +421,15 @@ def counted(n: int, noun: str) -> str:
     return f"{n} {plural(noun)}"
 
 
+_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc", "recipient", "recipients", "conversation", "target", "from"})
+
+
 def key_kind(key: str) -> str:
     """The thing an identifier argument names ("application_uuid" -> "application"; "id" -> "")."""
     k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key or "")).lower()
     words = [w for w in re.split(r"[_\s-]+", k) if w and w not in _ID_WORDS and w not in ("or", "tag", "by")]
+    if words and words[-1] in _RECIPIENT_KEYS:
+        return "chat"           # "to" names no thing: "a to" is what a card once said of a group (2026-12-24)
     return singular(words[-1]) if words else ""
 
 

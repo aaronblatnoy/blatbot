@@ -149,7 +149,8 @@ def public_url(url: str) -> bool:
 
 def url_of(name: str, args: Optional[Dict[str, Any]]) -> str:
     """The address a web tool's call opens, "" when it names none."""
-    return str((args or {}).get("url") or "") if name in WEB_TOOLS else ""
+    from . import toolclass
+    return str((args or {}).get("url") or "") if name in WEB_TOOLS or toolclass.opens_address(name, args) else ""
 
 
 # ---- calls and scopes -------------------------------------------------------------------------------------------
