@@ -411,6 +411,20 @@ def unclassified(tool: str) -> CallClass:
     return CallClass(HARD, UNCLASSIFIED_KIND, f"{short_of(tool)} is not classified yet", tool, "", True, True)
 
 
+# The assistant's own browsers, and the calls that only look after one: closing it, its tabs and size, going back,
+# waiting, looking. None can reach anyone or change anything outside it, whatever its arguments, so none is ever his to
+# approve, in a goal's step or anywhere else (2026-12-24: he was asked for permission to close it). Going to an address
+# is not here: an address can act, so the table's own row and rules decide it.
+OWN_BROWSERS = frozenset({"playwright", "browser-use", "brightspace", "quickbooks"})
+_HOUSEKEEPING = re.compile(r"^(?:[a-z]{2}_)?browser_(?:close|tabs|resize|back|navigate_back|wait_for|snapshot|screenshot|"
+                           r"take_screenshot|emulate_media)$")
+
+
+def own_browser_housekeeping(tool: str) -> bool:
+    parts = str(tool or "").split("__")
+    return len(parts) == 3 and parts[0] == "mcp" and parts[1] in OWN_BROWSERS and bool(_HOUSEKEEPING.match(parts[2]))
+
+
 def class_of(tool: str, args: Optional[Dict[str, Any]] = None, *,
              owner_only: Optional[Callable[[List[str]], bool]] = None, store: Any = None) -> CallClass:
     """The class of one call, from the table only: the first of the tool's argument rules that holds, else the
@@ -418,6 +432,8 @@ def class_of(tool: str, args: Optional[Dict[str, Any]] = None, *,
     recipient is the owner himself (for a recipients rule)."""
     tool = str(tool or "")
     args = dict(args or {})
+    if own_browser_housekeeping(tool):
+        return CallClass(READ, "browser", f"{short_of(tool)} only looks after the assistant's own browser", tool)
     row = entry_for(tool, store)
     if row is None:
         return unclassified(tool)
@@ -463,6 +479,8 @@ def is_hard(tool: str, args: Optional[Dict[str, Any]] = None, **kw: Any) -> bool
 def can_change(tool: str, store: Any = None) -> bool:
     """Whether any call of this tool can be more than a read: its own class, or any of its argument rules', is not a
     read (a tool with no row can be anything)."""
+    if own_browser_housekeeping(tool):
+        return False
     row = entry_for(tool, store)
     if row is None:
         return True

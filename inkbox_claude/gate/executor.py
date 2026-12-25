@@ -1258,6 +1258,14 @@ class Executor:
                         run_output_dirs.append(path)
                 decision_record = {} if prepare_run else (req.status or {}).get("deferred_decision") or {}
                 pending_record = (req.status or {}).get("deferred") or {}
+                if name == workactions.START_AGENT and name in allowed_set:
+                    # The files its work opens are got before it is held or started, or it is sent back
+                    # (gate/workfiles.py): no card ever offers work that cannot be done.
+                    from . import workfiles
+                    wrong = await workfiles.check(self.manager, req, args, allowed_set,
+                                                  run_output_dirs + workactions.read_dirs(req))
+                    if wrong:
+                        return permhook.hook_result("deny", "Not held yet: " + wrong)
                 # The held call as his card shows it: the run's own, or the one his words after Edit made of it.
                 approved_args = heldedit.resumed(pending_record, args)
                 if (name != workactions.START_AGENT and tool_use_id == decision_record.get("id") and tool_use_id not in consumed_decisions
