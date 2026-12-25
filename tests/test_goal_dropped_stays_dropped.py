@@ -355,6 +355,10 @@ def test_a_stopped_run_that_outran_its_live_wait_asks_and_says_nothing(m):
     held = {'ok': True, 'confirm': {'tool': 'x', 'args': {}}}
     asyncio.run(GateSessionManager.deliver_late_result.__wrapped__.__wrapped__(m, req, dict(held)))
     asyncio.run(m.ask_confirmation(req, dict(held)))
+    m.handle_ask = AsyncMock()
+    asked = {'ok': True, 'deferred': {'kind': 'ask', 'id': 'q'}, 'ask': {'question': 'Which hall?'}}
+    asyncio.run(GateSessionManager.deliver_late_result.__wrapped__.__wrapped__(m, req, asked))
+    m.handle_ask.assert_not_called()
     m._ask_confirmation.assert_not_called()
     m.send_to_approver.assert_not_called()
     assert m.store.get_request(req.id).state == 'rejected'
