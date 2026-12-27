@@ -23,6 +23,7 @@ Where entries come from (`plan`, code only, no model):
 * proofs he commented on or disapproved (gate/proofreview.py) until a new proof answers them;
 * items a watched source brings that the one decision on arriving items (gate/arrive.py) says are something to
   do (`log_arrival`): the record of that decision, pointing at the one card it made; no judgment here;
+* what he said he will do in the mail he sent (gate/promises.py), until he does it or checks it off;
 * lines he adds himself, in his own chat or on the console.
 
 Which workstream: the instance's private file (private/todos.yaml) names the owner's to-do workstreams and,
@@ -72,7 +73,7 @@ UNSORTED_NAME = "Unsorted"
 LOOKBACK_S = 14 * 86400            # requests and tasks looked at by a sync
 LAPSE_S = 7 * 86400                # a to-do that did not get done closes as lapsed after this (it stays in the log)
 SYNC_EVERY_S = 300.0                # the safety net; entries change as their sources do (touch)
-SOURCES = ("task", "request", "goal", "school", "proof", "feed", "owner")
+SOURCES = ("task", "request", "goal", "school", "proof", "feed", "owner", "promise")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS todos (
@@ -808,7 +809,7 @@ def _settle_untouched(store: Any, touched: set, now: float, only: Optional[List[
     """Open entries no source named this time: their source moved on. A shared-thread ask was answered (it
     closes by how), a task left the window (done closes it, else it lapses after LAPSE_S), a goal's step left
     its plan, a coursework item or a proof is gone. Lines he added and forwarded items stay until their task
-    ends or he checks them off."""
+    ends or he checks them off, and a promise until it is delivered or checked off."""
     done: List[int] = []
     rows = entries(store, None, limit=5000)
     if only is not None:
@@ -958,6 +959,8 @@ async def loop(manager: Any) -> None:
     while True:
         try:
             await asyncio.to_thread(sync, manager.store)
+            from . import promises
+            await asyncio.to_thread(promises.remember, manager.store)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[todos] sync failed: %s", exc)
         await asyncio.sleep(SYNC_EVERY_S)

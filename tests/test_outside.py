@@ -458,9 +458,14 @@ def source():
 
 
 def handle(m, model):
-    """The inbox hands each event to the manager, which decides it."""
+    """The inbox hands each event to the manager, which decides it. These messages promise nothing (what one takes on is
+    tests/test_promises.py)."""
+    from inkbox_claude.gate import promises
     from inkbox_claude.gate.manager import GateSessionManager
-    was, prepare.ask_model = prepare.ask_model, model
+
+    async def both(system, prompt):
+        return '{"new": [], "repeats": [], "delivered": []}' if system == promises.SYSTEM else await model(system, prompt)
+    was, prepare.ask_model = prepare.ask_model, both
     try:
         while m.events:
             args, _ = m.events.pop(0)

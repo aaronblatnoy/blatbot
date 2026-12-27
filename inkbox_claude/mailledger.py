@@ -252,6 +252,18 @@ def episode(server: str, account: str, msg: dict) -> dict | None:
     }, 'gmail', pointer)]}
 
 
+def promise_episode(server: str, account: str, message_id: str, tag: str, text: str, *, at: float, to: str = '',
+                    subject: str = '') -> dict | None:
+    """One line about an email of the owner's (gate/promises.py: a promise made in it, or kept) as an episode of that
+    mailbox: the same name prefix, access label and pointer to the message as the email's own, with a tag of its own.
+    None when it is one the ledgers leave out."""
+    ep = episode(server, account, {'id': message_id, 'date': datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                                   'from': account, 'to': to, 'subject': subject, 'body': text})
+    if ep is not None:
+        ep['messages'][0]['name'] += f'-promise-{tag}'
+    return ep
+
+
 # The mailbox's own web view of one message: the connection's tools are a Google mailbox's, so its messages open there.
 MAIL_LINK = str(private('mailledger', 'link', 'https://mail.google.com/mail/u/{account}/#all/{message}') or '')
 
