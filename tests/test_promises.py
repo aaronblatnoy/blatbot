@@ -166,6 +166,11 @@ def test_two_things_in_one_message_are_two_entries(m):
     assert sorted(e["title"] for e in on_list(m)) == ["Ask Lee about storage for Dana", "Send Dana the price list"]
 
 
+def test_the_title_asked_for_is_one_the_lists_show_whole():
+    from inkbox_claude.gate import cleantext
+    assert cleantext.TITLE_WORDS == 8 and "at most eight words" in promises.SYSTEM
+
+
 def test_a_due_date_needs_his_own_words(m):
     day = time.strftime("%Y-%m-%d", time.gmtime(T0 + 2 * 86400))
     m.box.sent("s-1", at(10), "I'll price it and send you the cost by Friday.")
