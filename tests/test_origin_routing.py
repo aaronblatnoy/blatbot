@@ -526,3 +526,51 @@ def test_the_structure_test_sees_a_bypass():
 def test_only_code_that_shows_him_a_card_marks_a_message_as_meant_for_his_own_chat():
     users = {rel for rel, src in _tree() if "TO_HIM" in src and rel != "gate/destination.py"}
     assert users == {"gate/manager.py", "gate/settingcard.py"}
+
+
+# --- his yes to a run's own question names the place in that question --------------------------------------------------
+
+def asks_him(m, req, question, options=("Yes", "No")):
+    m.store.set_state(req.id, "pending", status={
+        "deferred": {"kind": "ask", "id": "d1", "input": {"question": question}},
+        "ask": {"question": question, "options": list(options), "kind": "input"}})
+    return m.store.get_request(req.id)
+
+
+@pytest.mark.parametrize("decision,note", [("answer", "Yes"), ("answer", "yes."), ("yes", "")])
+def test_a_yes_to_a_question_that_names_a_group_names_that_group(tmp_path, monkeypatch, decision, note):
+    m, _ = build(tmp_path, monkeypatch)
+    other_group(m)
+    req = asks_him(m, request_in(m, TG, "look at this"), "Should I also post the summary in the Weekend Hikers group?")
+    where = destination.address(OTHER_GROUP, "telegram", {"telegram_chat_id": OTHER_GROUP[3:]})
+    assert destination.standing(m, req, where) == ""
+    destination.on_decision(m, req, decision, note, destination_owner())
+    assert destination.standing(m, m.store.get_request(req.id), where) == "yes"
+
+
+def destination_owner():
+    from inkbox_claude.instance import OWNER_FIRST
+    return OWNER_FIRST
+
+
+@pytest.mark.parametrize("decision,note,actor", [
+    ("answer", "No", None), ("no", "", None), ("answer", "only the first page", None), ("answer", "Yes", "someone else")])
+def test_any_other_answer_names_nothing(tmp_path, monkeypatch, decision, note, actor):
+    m, _ = build(tmp_path, monkeypatch)
+    other_group(m)
+    req = asks_him(m, request_in(m, TG, "look at this"), "Should I also post the summary in the Weekend Hikers group?")
+    destination.on_decision(m, req, decision, note, actor or destination_owner())
+    where = destination.address(OTHER_GROUP, "telegram", {"telegram_chat_id": OTHER_GROUP[3:]})
+    assert destination.standing(m, m.store.get_request(req.id), where) == ""
+
+
+def test_a_yes_to_a_question_naming_two_places_still_needs_the_exact_card(tmp_path, monkeypatch):
+    m, _ = build(tmp_path, monkeypatch)
+    other_group(m)
+    m.store.set_thread("tg:-100888", "idle", mode="telegram", meta={
+        "telegram_chat_id": "-100888", "conversation_kind": "group", "group_title": "Book Circle"})
+    req = asks_him(m, request_in(m, TG, "look at this"),
+                   "Should I post it in the Weekend Hikers group, or send it to Book Circle?")
+    destination.on_decision(m, req, "answer", "Yes", destination_owner())
+    where = destination.address(OTHER_GROUP, "telegram", {"telegram_chat_id": OTHER_GROUP[3:]})
+    assert destination.standing(m, m.store.get_request(req.id), where) == "ask"

@@ -166,7 +166,7 @@ def group_prompt(body: str, *, sender: str, conversation_id: str, participants: 
 
 def mode_blocks(gateway, chat_id: str, text: str, *, mentioned: bool) -> bool:
     """The room's response mode, as for iMessage groups, except that a native
-    WhatsApp @mention of Blatbot counts as being addressed (silent still wins)."""
+    WhatsApp @mention of Blatbot, or a reply to its own message, counts as being addressed (silent still wins)."""
     if not gateway._group_mode_blocks_reply(chat_id, text):
         return False
     if not mentioned:
@@ -177,6 +177,33 @@ def mode_blocks(gateway, chat_id: str, text: str, *, mentioned: bool) -> bool:
         return roommode.effective_mode(store.get_response_mode(chat_id)) == "silent"
     except Exception:
         return True
+
+
+def replies_to_us(gateway, chat_id: str, message: Dict[str, Any]) -> bool:
+    """Whether this message replies to one the assistant sent in this same chat: said to it, named or not."""
+    pointed = str(message.get("reply_to_message_id") or "").strip()
+    find = getattr(getattr(gateway.sessions, "store", None), "sent_outbox_by_provider_id", None)
+    if not pointed or find is None:
+        return False
+    try:
+        row = find(pointed)
+    except Exception:  # noqa: BLE001 - unreadable: judged as any other unnamed message
+        logger.warning("[whatsapp] could not look up the message replied to", exc_info=True)
+        return False
+    if not row:
+        return False
+    # A post asked for from another chat is filed under that chat; where it was sent is its target.
+    try:
+        conversation = str(json.loads(row.get("meta_json") or "{}").get("conversation_id") or "")
+    except (TypeError, ValueError, AttributeError):
+        conversation = ""
+    return chat_id in (str(row.get("chat_id") or ""), str(row.get("target") or ""), f"whatsapp:{conversation}")
+
+
+def heard_text(text: str, media: List[Any]) -> str:
+    """What is kept of a message that was only heard: its words, and each file by its name."""
+    files = [f"[file: {str(field(m, 'filename') or field(m, 'content_type') or 'no name')}]" for m in media or []]
+    return " ".join(part for part in [text, *files] if part)
 
 
 async def receive(gateway, envelope: Dict[str, Any]):
@@ -283,8 +310,9 @@ async def _receive_once(gateway, envelope: Dict[str, Any]):
             # so the brain and the console can name them (gate/heardnames.py).
             gateway._note_group_sender(chat_id, sender, title=group_name,
                                        platform_name=str((contact or {}).get("name") or ""))
-        if mode_blocks(gateway, chat_id, text, mentioned=message.get("agent_mentioned") is True):
-            gateway._overhear_group_text(chat_id, "whatsapp", sender, text)
+        mentioned = message.get("agent_mentioned") is True or replies_to_us(gateway, chat_id, message)
+        if mode_blocks(gateway, chat_id, text, mentioned=mentioned):
+            gateway._overhear_group_text(chat_id, "whatsapp", sender, heard_text(text, media))
             return web.json_response({"ok": True, "mode": "blocked"})
     session = gateway.sessions.get(chat_id)
     gateway._set_room(session, chat_id=chat_id, channel="WhatsApp", is_group=group,
@@ -336,7 +364,8 @@ async def send(gateway, chat_id: str, content: str, meta: Dict[str, Any]) -> Opt
     kwargs["idempotency_key"] = send_key(str(field(identity, "id", "")), conversation_id or recipient,
                                          source, text)
     msg = await asyncio.to_thread(require_method(identity, "send_whatsapp"), **kwargs)
-    return {"id": str(field(msg, "id", ""))} if meta.get("_inkbox_tool") else None
+    # Kept on the outbox row: a later reply to this message points at it by this id (replies_to_us).
+    return {"id": str(field(msg, "id", "") or "")}
 
 
 def record_status(gateway, envelope: Dict[str, Any]) -> None:

@@ -218,3 +218,65 @@ def test_generated_image_is_uploaded_and_attached_dry_run(tmp_path, monkeypatch)
     assert uploads[0]["filename"] == "sheet-1.png" and uploads[0]["content_type"] == "image/png"
     assert uploads[0]["recipient_number"] == "+15551112222"
     assert gw.sent[0]["media_ids"] == ["media-1"] and gw.sent[0]["to"] == "+15551112222"
+
+
+# --- a reply to the assistant's own message is said to the assistant ---------------------------------------------------
+
+class _SentStore(_Store):
+    """Keeps what was sent, by the channel's own id, as the real outbox does."""
+
+    def __init__(self, mode="mention", chat=f"whatsapp:{GROUP}"):
+        super().__init__(mode)
+        self.sent = {"wa-out-1": {"id": 7, "chat_id": chat, "text": "Which document?"}}
+
+    def sent_outbox_by_provider_id(self, provider_message_id):
+        return self.sent.get(provider_message_id)
+
+
+def _group_reply(to, text="", mid="g9"):
+    event = _group(text, mid=mid)
+    event["data"]["message"]["reply_to_message_id"] = to
+    if not text:
+        event["data"]["message"]["content"] = None
+        event["data"]["message"]["media"] = [{"id": "f1", "status": "unavailable", "filename": "plan.pdf"}]
+    return event
+
+
+def test_every_whatsapp_send_returns_its_id_so_a_reply_to_it_is_known():
+    gw = _gw()
+    got = asyncio.run(whatsapp.send(gw, f"whatsapp:{GROUP}", "Which document?", {"message_id": "g1"}))
+    assert got == {"id": "wa-out-1"}
+
+
+@pytest.mark.parametrize("text", ["", "this one"])
+def test_a_reply_to_its_own_message_is_answered_in_a_mention_room(text):
+    gw = _gw(_SentStore())
+    asyncio.run(whatsapp.receive(gw, _group_reply("wa-out-1", text)))
+    assert len(gw.sessions.by_id[f"whatsapp:{GROUP}"].inbound) == 1
+
+
+@pytest.mark.parametrize("where", [{"target": f"whatsapp:{GROUP}"}, {"meta_json": json.dumps({"conversation_id": GROUP})}])
+def test_a_reply_to_a_post_asked_for_from_another_chat_is_answered(where):
+    store = _SentStore(chat="tg:42")
+    store.sent["wa-out-1"].update(where)
+    gw = _gw(store)
+    asyncio.run(whatsapp.receive(gw, _group_reply("wa-out-1", "thanks, and page 2?")))
+    assert len(gw.sessions.by_id[f"whatsapp:{GROUP}"].inbound) == 1
+
+
+@pytest.mark.parametrize("store,to", [
+    (_SentStore(), "somebody-elses-message"),
+    (_SentStore(mode="silent"), "wa-out-1"),
+    (_SentStore(chat="whatsapp:another-chat"), "wa-out-1"),
+])
+def test_other_replies_and_silent_rooms_are_still_only_heard(store, to):
+    gw = _gw(store)
+    response = asyncio.run(whatsapp.receive(gw, _group_reply(to, "ok")))
+    assert json.loads(response.text)["mode"] == "blocked"
+    assert gw.sessions.by_id == {}
+
+
+def test_an_overheard_file_is_kept_by_its_name():
+    store = _SentStore()
+    asyncio.run(whatsapp.receive(_gw(store), _group_reply("somebody-elses-message")))
+    assert store.messages[0][2] == "+15551112222: [file: plan.pdf]"

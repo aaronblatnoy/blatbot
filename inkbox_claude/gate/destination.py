@@ -12,8 +12,8 @@ THE RULE, decided here and applied at the one place every message is written out
    files, "stopped", "done".
 3. The one exception is a place the owner named. It is kept on the request as a field (NAMED), read from his own words
    when the message is understood (`name_places`) and resolved then to a real chat or person; his yes on a card that
-   shows where something goes names that place too (`on_decision`). A run never adds one. Only the thing itself goes
-   there, under the approval it always needed; everything ABOUT the work still goes to the origin.
+   shows where something goes, or to a run's question that names it, names that place too (`on_decision`). A run never
+   adds one. Only the thing itself goes there, under the approval it always needed; everything ABOUT the work still goes to the origin.
 4. `ruling` compares each message with that. Talk addressed elsewhere is re-addressed to the origin. A thing addressed
    to a place nobody named is refused. A place named only in words that did not resolve to a chat, or named by somebody
    other than the owner, is never sent to without his yes on its exact card ("hold"). Each is logged:
@@ -500,6 +500,22 @@ def _of_call(manager: Any, req: Any, tool: str, args: Dict[str, Any]) -> List[Di
     return [{"who": ", ".join(str(x) for x in to), "addresses": keys}] if keys else []
 
 
+def _asked_places(manager: Any, req: Any, decision: str, note: str) -> List[Dict[str, Any]]:
+    """The place in a run's own question ("Should I also post it in the hikers group?") that he answered with a plain
+    yes. One place: his yes names it. Several: which one he meant is not certain, so each waits for its exact card."""
+    from . import askcard
+    from .manager import _YES
+    status = req.status or {}
+    if (status.get("deferred") or {}).get("kind") != "ask":
+        return []
+    word = str(decision or "").strip().lower()
+    said = str(note or "") if word in ("answer", "edit") else word
+    if " ".join(said.lower().split()).rstrip(".!") not in _YES:
+        return []
+    found = [e for e in places_in(manager, askcard.asked_question(req), BY_YES) if e["addresses"]]
+    return found if len(found) == 1 else [{**e, "by": BY_ASKER} for e in found]
+
+
 def on_decision(manager: Any, req: Any, decision: str, note: str = "", actor: str = "") -> None:
     """His answer on a card. A yes names the exact place the card showed (a held send, a held message), or, for what
     somebody else asked, the places their words named. Words he adds are read as his own."""
@@ -518,9 +534,12 @@ def on_decision(manager: Any, req: Any, decision: str, note: str = "", actor: st
                     add(manager, req, [_entry(p["who"], p["addresses"], BY_YES) for p in _of_call(manager, req, *call)])
                 else:
                     add(manager, req, [{**e, "by": BY_YES} for e in named(req) if e["by"] == BY_ASKER])
+        from inkbox_claude.instance import OWNER_FIRST
+        his = str(actor).strip().lower() == OWNER_FIRST.lower()
+        if his:
+            add(manager, req, _asked_places(manager, req, decision, note))
         if str(note or "").strip():
-            from inkbox_claude.instance import OWNER_FIRST
-            name_places(manager, req, note, by_owner=str(actor).strip().lower() == OWNER_FIRST.lower())
+            name_places(manager, req, note, by_owner=his)
     except ValueError:
         pass            # its address does not resolve: the send itself says so
     except Exception:  # noqa: BLE001
