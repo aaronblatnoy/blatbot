@@ -65,14 +65,15 @@ def _run(store, tid, state="running"):
     ("Add task order the shirts.", ("create", "order the shirts")),
     ("task: renew the booking", ("create", "renew the booking")),
     ("close the figures task", ("close", "figures")),
-    ("close out the hall booking", ("close", "hall booking")),
+    ("close out the hall booking task", ("close", "hall booking")),
+    ("close task hall booking", ("close", "hall booking")),
     ("finish the figures task", ("close", "figures")),
     ("the hall booking is done", ("close", "hall booking")),
     ("done with the shirts", ("close", "shirts")),
     ("drop the figures task", ("drop", "figures")),
     ("cancel task hall booking", ("drop", "hall booking")),
     ("reopen the figures task", ("reopen", "figures")),
-    ("open the hall booking again", ("reopen", "hall booking")),
+    ("open the hall booking task again", ("reopen", "hall booking")),
     ("status of the figures task?", ("status", "figures")),
     ("what's the status on the hall booking", ("status", "hall booking")),
     ("where are we with the shirts?", ("status", "shirts")),
@@ -83,7 +84,8 @@ def test_his_words_for_each_command(text, want):
 
 
 @pytest.mark.parametrize("text", ["finish the deck", "complete the form for me", "task force meeting notes", "drop this",
-                                  "cancel my 3pm", "can you close the figures task?", "open the figures file", "status?", ""])
+                                  "cancel my 3pm", "close the lakeside form pls", "close out the hall booking", "reopen the support ticket",
+                                  "drop the figures", "can you close the figures task?", "open the figures file", "status?", ""])
 def test_what_is_not_a_task_command(text):
     assert taskcmd.parse(text) is None
 
@@ -141,7 +143,7 @@ def test_closing_ends_its_runs_and_timers_and_reopening_brings_it_back(tmp_path,
     assert (t.state, t.meta["state_by"]) == ("done", "owner") and stopped == [([live.id], "Closed.")]
     assert m.store.pending_followups(tid) == []
     assert _say(m, "close the board figures task")[0] is False          # it is no longer open: an ordinary message
-    assert _say(m, "reopen the board figures") == (True, "Reopened: Send Sam the board figures")
+    assert _say(m, "reopen the board figures task") == (True, "Reopened: Send Sam the board figures")
     t = m.store.get_task(tid)
     assert (t.state, t.meta["state_by"], t.meta["reopened"]) == ("open", "owner", 1)
     assert _say(m, "drop the board figures task") == (True, "Dropped: Send Sam the board figures")
@@ -166,7 +168,7 @@ def test_two_that_fit_are_named_and_nothing_changes(tmp_path, monkeypatch):
     m, _ = build(tmp_path, monkeypatch)
     m.store.create_task("Book the hall for the dinner")
     m.store.create_task("Book the hall for the seminar")
-    took, said = _say(m, "close book the hall")
+    took, said = _say(m, "close the book the hall task")
     assert took and said.split("\n")[0] == "Which one?" and said.count("•") == 2
     assert len(m.store.open_tasks()) == 2
 
@@ -174,7 +176,7 @@ def test_two_that_fit_are_named_and_nothing_changes(tmp_path, monkeypatch):
 def test_words_that_name_no_task_go_on_and_a_group_hears_nothing(tmp_path, monkeypatch):
     m, _ = build(tmp_path, monkeypatch)
     tid = m.store.create_task("Send Sam the board figures")["id"]
-    for text in ("close the tab", "the laundry is done", "status of the weather", "reopen the gym membership", "hello"):
+    for text in ("close the tab", "the laundry is done", "status of the weather", "reopen the gym membership task", "hello"):
         assert _say(m, text) == (False, ""), text
     took, said = _say(m, "close the board figures task", group=True)
     assert took and said == chatreply.GROUP_REFUSAL and m.store.get_task(tid).is_open
@@ -185,7 +187,7 @@ def test_words_that_name_no_task_go_on_and_a_group_hears_nothing(tmp_path, monke
 def test_a_line_on_his_list_with_no_task_closes_too(tmp_path, monkeypatch):
     m, _ = build(tmp_path, monkeypatch)
     e = todos.add(m.store, "Outline the club newsletter", "club")
-    assert _say(m, "close the club newsletter outline") == (True, "Closed: Outline the club newsletter")
+    assert _say(m, "the club newsletter outline is done") == (True, "Closed: Outline the club newsletter")
     assert todos.get(m.store, int(e["id"]))["closed_by"] == "owner"
 
 
@@ -221,3 +223,12 @@ def test_the_understanding_step_leaves_a_task_command_to_code_and_takes_it_back_
     assert "a task command" in understand.HANDED_BACK
     src = __import__("inspect").getsource(understand.protocol)
     assert "taskcmd.parse(text)" in src and '"a task command"' in src
+
+
+def test_asking_for_the_work_a_task_is_named_for_never_closes_it(tmp_path, monkeypatch):
+    m, _ = build(tmp_path, monkeypatch)
+    tid = m.store.create_task("Close the Lakeside application form")["id"]
+    for text in ("close the lakeside form pls", "close the lakeside application form", "finish the lakeside form"):
+        assert _say(m, text) == (False, ""), text
+    assert m.store.get_task(tid).is_open
+    assert _say(m, "close the lakeside application form task")[1] == "Closed: Close the Lakeside application form"

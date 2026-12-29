@@ -8,7 +8,8 @@ all. Now there is one set of operations (`create`, `set_state`, `status`), and e
 
 * any chat app (`handle`, from the owner's own messages wherever he writes: the surface is whatever his session is):
   "new task: send Sam the figures by Friday", "close the figures task", "drop the figures task", "reopen the figures
-  task", "status of the figures task". A task is named by its words, never by a number.
+  task", "status of the figures task". A task is named by its words, never by a number. An order to
+  close, drop or reopen says task, so that "close the lakeside form" stays what it is: work he is asking for.
 * the console (console/api.py): POST /console/api/tasks/create and /console/api/tasks/state; its chat box is a chat
   like any other.
 
@@ -45,13 +46,14 @@ _Q = " \"'“”"
 
 _CREATE = re.compile(r"^(?:(?:new|create|add|make|start)\s+(?:a\s+|an\s+)?(?:new\s+)?task\s*[:,\-]?\s+|open\s+a\s+new\s+task\s*[:,\-]?\s+"
                      r"|task\s*[:\-]\s*)(?:(?:to|for|called|named)\s+)?(?P<what>.+?)\s*[.!]*$", re.I | re.S)
-_REOPEN = re.compile(r"^(?:re-?open|open\s+up|un-?close)\s+(?:the\s+|my\s+)?(?:task\s+)?(?P<what>.+?)(?:\s+task)?(?:\s+again)?\s*[.!]*$"
-                     r"|^open\s+(?:the\s+|my\s+)?(?:task\s+)?(?P<what2>.+?)(?:\s+task)?\s+again\s*[.!]*$", re.I)
-_DROP = re.compile(r"^(?:drop|cancel|scrap|kill|delete|remove)\s+(?:the\s+|my\s+)?(?:task\s+(?P<what>.+?)|(?P<what2>.+?)\s+task)\s*[.!]*$", re.I)
-# "finish the deck" asks for the deck to be finished, so finish, complete and end close a task only when they say task.
-_CLOSE = re.compile(r"^close(?:\s+out)?\s+(?:the\s+|my\s+)?(?:task\s+)?(?P<what>.+?)(?:\s+task)?\s*[.!]*$"
-                    r"|^(?:finish|complete|end)\s+(?:the\s+|my\s+)?(?:task\s+(?P<what4>.+?)|(?P<what5>.+?)\s+task)\s*[.!]*$"
-                    r"|^(?:mark\s+)?(?:the\s+|my\s+)?(?:task\s+)?(?P<what2>.+?)(?:\s+task)?\s+(?:is\s+|as\s+)?(?:done|closed|finished|complete)\s*[.!]*$"
+# An order to close, drop or reopen acts on a task only when it says task: "close the lakeside form" asks for that
+# form to be closed, which is work, and "finish the deck" asks for the deck. Saying that something IS done closes it.
+_THING = r"(?:the\s+|my\s+)?(?:task\s+(?P<a%d>.+?)|(?P<b%d>.+?)\s+task)"
+_REOPEN = re.compile(r"^(?:re-?open|un-?close)\s+" + _THING % (1, 1) + r"(?:\s+again)?\s*[.!]*$"
+                     r"|^open\s+" + _THING % (2, 2) + r"\s+again\s*[.!]*$", re.I)
+_DROP = re.compile(r"^(?:drop|cancel|scrap|kill|delete|remove)\s+" + _THING % (1, 1) + r"\s*[.!]*$", re.I)
+_CLOSE = re.compile(r"^(?:close(?:\s+out)?|finish|complete|end)\s+" + _THING % (1, 1) + r"\s*[.!]*$"
+                    r"|^(?:mark\s+)?(?:the\s+|my\s+)?(?:task\s+)?(?P<what2>.+?)(?:\s+task)?\s+(?:is\s+|are\s+|as\s+)?(?:done|closed|finished|complete)\s*[.!]*$"
                     r"|^(?:done with|finished(?: with)?)\s+(?:the\s+|my\s+)?(?:task\s+)?(?P<what3>.+?)(?:\s+task)?\s*[.!]*$", re.I)
 _STATUS = re.compile(r"^(?:(?:what(?:'|’)?s|what is|whats)\s+the\s+)?(?:status|state)\s+(?:of|on|for|with)\s+(?:the\s+|my\s+)?(?:task\s+)?"
                      r"(?P<what>.+?)(?:\s+task)?\s*[?.!]*$"
@@ -75,10 +77,10 @@ def parse(text: Any) -> Optional[Dict[str, str]]:
         return {"do": "create", "what": m.group("what").strip(_Q)}
     m = _REOPEN.match(t)
     if m:
-        return {"do": "reopen", "what": (m.group("what") or m.group("what2")).strip(_Q)}
+        return {"do": "reopen", "what": next(g for g in m.groups() if g).strip(_Q)}
     m = _DROP.match(t)
     if m:
-        return {"do": "drop", "what": (m.group("what") or m.group("what2")).strip(_Q)}
+        return {"do": "drop", "what": next(g for g in m.groups() if g).strip(_Q)}
     m = _CLOSE.match(t)
     if m:
         return {"do": "close", "what": next(g for g in m.groups() if g).strip(_Q)}
