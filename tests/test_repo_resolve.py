@@ -159,3 +159,27 @@ def test_change_code_gets_the_same_lookup(monkeypatch):
         'Cobalt-HQ/cobalt-hq-crm-frontend', '')
     slug, why = asyncio.run(codework.resolve_repo('cobalt-crm', codework.ALL, 'Update the CRM.'))
     assert not slug and 'ask_owner' in why
+
+
+def test_an_agent_on_a_guarded_repo_starts_once_his_answer_names_the_app(manager, monkeypatch):
+    req, _ = make_request(manager)
+    req.status = {}
+    req.original_message = "we need much better animations on the task manager"
+    run = AsyncMock(return_value=devwork.DevResult(True, pr_url='https://example.org/pr/1', summary='Done.'))
+    monkeypatch.setattr(devwork, 'run', run)
+    monkeypatch.setattr(devwork, 'busy', lambda: False)
+    monkeypatch.setattr(devwork, 'GUARDED_WORD', 'cobalt')
+    monkeypatch.setattr(workactions, 'agent_available', lambda repo=None: True)
+    monkeypatch.setattr(reporesolve, '_listing', listing)
+    out = asyncio.run(workactions.perform_agent(manager, req, {'brief': BUGS, 'repo': 'cobalt-crm'}))
+    assert not out['ok'] and 'not explicitly requested' in out['error']
+    run.assert_not_called()
+    # Work prepared for an arriving item is not his request: an answer changes nothing there.
+    req.status = {'prepare': {'item': {'id': 'x'}}, 'work_answers': [{'question': 'Which app?', 'answer': 'Cobalt CRM'}]}
+    out = asyncio.run(workactions.perform_agent(manager, req, {'brief': BUGS, 'repo': 'cobalt-crm'}))
+    assert not out['ok']
+    run.assert_not_called()
+    # His own request, and his answer to "which app?" names it.
+    req.status = {'work_answers': [{'question': 'Which app?', 'answer': 'Cobalt CRM'}]}
+    asyncio.run(workactions.perform_agent(manager, req, {'brief': BUGS, 'repo': 'cobalt-crm'}))
+    run.assert_awaited_once()

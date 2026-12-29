@@ -186,7 +186,7 @@ def test_every_run_is_told_his_own_request_is_his_yes():
 # the gate rule that sent the 2026-12-15 run to ask: a guarded repo named by the task, not the message
 # ---------------------------------------------------------------------------------------------
 
-def _guarded(manager, monkeypatch, title, message):
+def _guarded(manager, monkeypatch, title, message, notes=()):
     monkeypatch.setattr(codework, "_GUARDED_WORD", "tail")
     monkeypatch.setattr(workactions, "dev_available", lambda: True)
     monkeypatch.setattr(codework, "resolve_repo", AsyncMock(return_value=("club-org/tail-api", "")))
@@ -198,6 +198,8 @@ def _guarded(manager, monkeypatch, title, message):
     req = manager.store.create_request(chat_id="owner", sender="owner", sender_name="", mode="telegram", subject="",
                                        original_message=message, summary=title, scopes=[], prompt=message,
                                        state="running", task_id=tid)
+    for kind, text in notes:
+        manager.store.task_event(tid, kind, text, chat_id="owner", request_id=req.id)
     said = asyncio.run(codework.start({"repo": "tail-api", "change": "Add finer filters to the Orders page."},
                                       manager, req, from_owner=True))
     return said, launched
@@ -214,3 +216,21 @@ def test_work_that_names_the_app_nowhere_asks_which_app_never_whether(manager, m
                               "for the orders page please add finer filters. send update when done")
     assert not launched
     assert "which app he means" in said and "never ask whether to do the work" in said
+
+
+def test_his_answer_to_which_app_names_the_app_and_the_change_starts(manager, monkeypatch):
+    # 2026-12-29: asked which app's task manager, he picked the app on the card; the work was refused again because
+    # his answer is kept as a note on the task and only messages were read.
+    said, launched = _guarded(manager, monkeypatch, "Orders page filters",
+                              "for the orders page please add finer filters. send update when done",
+                              notes=[("approved", codework.ANSWER_NOTE + "Tail")])
+    assert said.startswith("Started:") and launched
+
+
+def test_a_note_that_is_not_his_answer_never_names_the_app(manager, monkeypatch):
+    said, launched = _guarded(manager, monkeypatch, "Orders page filters",
+                              "for the orders page please add finer filters. send update when done",
+                              notes=[("approved", "Granted access to read Tail."),
+                                     ("request", "Asked: which app, Tail or Harbor?"),
+                                     ("outbound", codework.ANSWER_NOTE + "Tail")])
+    assert not launched and "which app he means" in said
