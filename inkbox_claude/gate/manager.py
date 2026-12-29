@@ -4380,8 +4380,9 @@ class GateSessionManager:
         # Every tool's class (read, write, hard write) and its permission are read from this database's tool table.
         from . import toolclass as _toolclass, toolseed as _toolseed
         _toolclass.bind(self.store)
-        # A first start (a new instance, a replay's restored copy) seeds an empty table before anything is decided.
-        _toolseed.seed_if_empty(self.store, where="gate start")
+        # A first start (a new instance, a replay's restored copy) seeds an empty table before anything is decided;
+        # every start gives each of its own tools still without a row the one declared with it.
+        _toolseed.seed_at_start(self.store, where="gate start")
         # Everything this sends is kept in the brain, with its files, after it is sent (gate/sentbrain.py).
         from . import sentbrain
         sentbrain.install(self.store)
