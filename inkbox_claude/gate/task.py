@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 PRIORITIES = ("low", "normal", "high", "urgent")
 FIELDS = ("priority", "due_at", "tags", "parent_id", "links")
 PROGRESS = "progress"           # the key of a task's progress note in its metadata (gate/taskprogress.py)
+GRAPH = "graph"                 # where its card is in the graph memory, and the end it was written for (gate/taskgraph.py)
 STATE_FIELDS = ("state_from", "state_at", "state_by", "state_event", "state_why", "started_at", "closed_at", "reopened")
 ENDED_STATES = ("done", "failed", "closed")
 

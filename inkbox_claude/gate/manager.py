@@ -4527,6 +4527,8 @@ class GateSessionManager:
             self.schedules.add_code_timer(GOAL_TIMER, self.goal_check)
             from . import todos as _todos
             self._todos_task = _todos.begin(self)
+            from . import taskgraph as _taskgraph
+            _taskgraph.begin(self)          # a task that ends leaves its card in the graph memory
             from . import deps as _deps
             _deps.begin(self)               # a finish settles what waits on it, as it happens
             self._meetlinks_task = asyncio.get_running_loop().create_task(self.meetlinks.loop())
@@ -6499,11 +6501,12 @@ class GateSessionManager:
     def task_note(self, req: Request, kind: str, text: str, state: Optional[str] = None) -> None:
         tid = self.store.task_id_for_request(req.id)
         if tid:
-            self.store.task_event(tid, kind, text, chat_id=req.chat_id, request_id=req.id, state=state)
             if kind in ("done", "failed") and state in ("done", "failed"):
-                # The end of a run: its task's progress note is never older than it (gate/taskprogress.py).
+                # The end of a run: its task's progress note is never older than it (gate/taskprogress.py). Kept before
+                # the state changes, so the card written for that end carries it (gate/taskgraph.py).
                 from . import taskprogress
                 taskprogress.after_run(self, req, text, state == "done")
+            self.store.task_event(tid, kind, text, chat_id=req.chat_id, request_id=req.id, state=state)
 
     async def send_approval_text(self, req: Request, revised: bool = False) -> None:
         await self.send_to_approver(self.format_request(req, revised), kind="approval", ask=req.id)

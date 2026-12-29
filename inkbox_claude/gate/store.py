@@ -6925,6 +6925,18 @@ class Store:
         self.notify_change("task", int(task_id))
         return self.get_task(task_id)
 
+    def set_task_graph(self, task_id: int, mark: Optional[Dict[str, Any]]) -> None:
+        """Keep where a task's card is in the graph memory (gate/taskgraph.py). It changes nothing a reader of the
+        task sees, so no listener is told."""
+        with self._lock:
+            row = self._db.execute("SELECT meta_json FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+            if row is None:
+                return
+            meta = taskmod.merged(taskmod.parse_meta(row["meta_json"]), {taskmod.GRAPH: mark or None})
+            self._db.execute("UPDATE tasks SET meta_json=? WHERE id=?",
+                             (json.dumps(meta, sort_keys=True), int(task_id)))
+            self._db.commit()
+
     def tasks_for_person(self, raw_key: str, *, open_only: bool = True, limit: int = 8) -> List[Dict[str, Any]]:
         """Tasks this person is a participant of, most recently touched first."""
         keys = self.person_keys(raw_key)

@@ -143,6 +143,8 @@ KINDS: Dict[str, Kind] = {k.prefix: k for k in (
     Kind("dream", "a correction the nightly review made to what was learned", "whole", "", "gate/dream.py",
          type="about_him"),
     Kind("memory", "a note the assistant wrote for itself", "whole", "", "", type=UNPLACED),
+    Kind("taskcard", "where one of the owner's tasks stood when it ended: what was done on it and what was left",
+         "whole", "", "gate/taskgraph.py", type="task_progress"),    # as short as a pointer to it would be
 )}
 
 

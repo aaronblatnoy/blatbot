@@ -498,7 +498,7 @@ class ToolBox:
         if name == _outside.OPEN_WORK:
             return await _outside.open_work(args, self._manager, self._request)
         if name == _tasktools.READ:
-            return _tasktools.run_read(args, self._manager, self._request)
+            return await asyncio.to_thread(_tasktools.run_read, args, self._manager, self._request)
         if name == _tasktools.UPDATE:
             return await _tasktools.run_update(args, self._manager, self._request)
         if name == "mcp__host__host_status":
