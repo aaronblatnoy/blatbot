@@ -561,6 +561,8 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         fields.append("from your Telegram")
         if args.get("reply_to"):
             fields.append("reply to their message")
+        if args.get("files"):
+            fields.append("with " + ", ".join(prepare.attachment_names({"files": args["files"]})))
         return {"kind": "Telegram", "who": who, "fields": fields, "content": str(args.get("text") or "")}
     if tool == "mcp__host__imessage_send":
         fields.append("from your Messages")

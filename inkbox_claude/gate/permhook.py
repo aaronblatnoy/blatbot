@@ -359,6 +359,14 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     passed back unchanged, for the caller to judge as for any request. Whatever the rules say, a message goes only
     where it was asked for or where the owner named (gate/destination.py)."""
     from . import destination
+    if name == "mcp__host__telegram_send" and (args or {}).get("files"):
+        # A file his account may not carry is refused before anything is held: he is never asked to approve a send
+        # that cannot go (2026-12-29: an approved email failed on a path its mail server could not read).
+        from . import tgsend
+        try:
+            tgsend.allowed_files(args.get("files"))
+        except ValueError as exc:
+            return "deny", f"{exc} Nothing was held.", "files"
     return destination.at_permission(req, name, args or {}, manager, _by_the_rules(
         req, name, args, allowed, from_owner=from_owner, protected=protected, manager=manager,
         confirm_sends=confirm_sends, owner_handle=owner_handle, read_dirs=read_dirs))

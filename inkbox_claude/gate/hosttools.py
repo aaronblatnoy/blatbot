@@ -999,12 +999,17 @@ TELEGRAM_READ_SCHEMA = {"type": "object", "required": ["chat"], "properties": {
     "limit": {"type": "integer", "description": "how many (default 200)"}}}
 
 TELEGRAM_SEND_DESCRIPTION = (
-    "Send one message from the owner's own Telegram account. Owner-only; requires confirmation of the exact message."
+    "Send one message from the owner's own Telegram account, with any files it carries: this is how his words or a file "
+    "reach another person on Telegram as him. Files go in this same call (files), with the text as their caption. "
+    "Owner-only; requires confirmation of the exact message."
 )
 TELEGRAM_SEND_SCHEMA = {"type": "object", "required": ["chat", "text"], "properties": {
     "chat": {"type": "string", "description": "chat id or exact title, as for telegram_read_chat"},
-    "text": {"type": "string", "description": "complete message text"},
-    "reply_to": {"type": "integer", "description": "optional message id to reply to"}},
+    "text": {"type": "string", "description": "complete message text (\"\" only when files say it all)"},
+    "reply_to": {"type": "integer", "description": "optional message id to reply to"},
+    "files": {"type": "array", "items": {"type": "string"},
+              "description": "every file the message carries, in this one call: the stored paths of files you hold, or "
+                             "the paths a worker's result or change_mac_work gave, exactly as given"}},
     "additionalProperties": False}
 
 
@@ -1013,7 +1018,10 @@ async def telegram_send(args: Dict[str, Any], owner_asked: bool = False) -> str:
     if not owner_asked:
         return "ERROR: Only the verified owner may send from this Telegram account."
     from .tgsend import send
-    result = await send(args.get('chat'), args.get('text'), args.get('reply_to'))
+    files = args.get('files')
+    # A send with no files is exactly the call it always was; files ride as a fourth argument only when there are some.
+    result = await (send(args.get('chat'), args.get('text'), args.get('reply_to'), files) if files else
+                    send(args.get('chat'), args.get('text'), args.get('reply_to')))
     return ('ERROR: ' + result['error']) if result.get('error') else json.dumps(result)
 
 
