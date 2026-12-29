@@ -1235,6 +1235,7 @@ Anything on the Settings page, every `NOTIFY_*` switch and each watched source's
 | `goals` | a new goal | Already: said as a goal in my own words |
 | `goals/update`, `goals/heartbeat`, `goals/proposals/preview` | a goal's status, target, cadence; run a heartbeat; preview proposals | Not yet |
 | `tasks/rename` | a task's title | Not yet |
+| `tasks/read`, `tasks/update` | read a task or the open list, and change a task, as a run does; a coding harness reaches them through `scripts/task_mcp.py --mcp` | Already: "status of the ... task", and any request about one |
 | `workstreams/rename`, `/move`, `/archive` | workstreams | Not yet |
 | `todos/done`, `todos/move`, `todos/add` | check off a to-do; put it in another list; add one | Not yet |
 | `learned`, `learned/edit`, `learned/retire` | learned drafting notes | Not yet |

@@ -101,7 +101,7 @@ def card(store: Any, task: Any) -> str:
         out.append("Done on it: " + " | ".join(done))
     if left:
         out.append("Still left on it: " + " | ".join(left))
-    elif note.get("by") == taskprogress.BY_RUN:
+    elif note.get("by") in (taskprogress.BY_RUN, taskprogress.BY_OWNER):
         out.append("Nothing is left on it.")
     return "\n".join(out)[:MAX_CARD]
 

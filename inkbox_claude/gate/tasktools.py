@@ -219,9 +219,11 @@ def _keep_closed_why(store: Any, todo_id: int, why: str, now: float) -> None:
     todos._write(store, "UPDATE todos SET item_json = ? WHERE id = ?", (json.dumps(item), int(todo_id)))
 
 
-async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
-    """The host tool. Never raises; every refusal says what to do instead."""
+async def run_update(args: Dict[str, Any], manager: Any, request: Any, *, by: str = "") -> str:
+    """The host tool. Never raises; every refusal says what to do instead. `by`: "owner" when the change is the owner's
+    own (console/api.py), kept as who moved the task, who closed the entry and who kept the note; else it is the run's."""
     from . import outside, todos
+    closed_by = by if by else DONE_BY if str((args or {}).get("state") or "").strip().lower() == "done" else DROPPED_BY
     if not _owner(manager, request):
         return f"Only {_OWNER_FIRST}'s own request can change his task list."
     args = args or {}
@@ -282,7 +284,7 @@ async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
         if task_id is None or outside._shared_task(store, task_id):
             return "Not changed: only an item with a task of its own behind it keeps a progress note."
         taskprogress.write(store, int(task_id), done=args.get("done"), left=args.get("left"),
-                           request=getattr(request, "id", None), now=now)
+                           request=getattr(request, "id", None), by=by or taskprogress.BY_RUN, now=now)
         did.append("kept its progress note")
 
     if state in ("done", "dropped"):
@@ -298,8 +300,8 @@ async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
             unit = outside._unit(store, todo=e, req=req, refs=[])
             entry = {"id": f"run:{getattr(request, 'id', 0)}:{int(now * 1000)}", "act": "run", "at": now,
                      "outcome": "settled", "line": line}
-            ok = await outside.settle(manager, unit, entry, closed_by=DONE_BY if state == "done" else DROPPED_BY,
-                                      task_state="done" if state == "done" else "closed")
+            ok = await outside.settle(manager, unit, entry, closed_by=closed_by,
+                                      task_state="done" if state == "done" else "closed", by=by)
             if not ok:
                 return "Not changed: it moved on while this ran (its card was answered, or its work started). Read it again."
             _keep_closed_why(store, int(e["id"]), why, now)
@@ -308,7 +310,8 @@ async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
             others = [r for r in store.requests_for_task(int(task_id)) if r.state in outside.WAITING + todos._WAITING + todos._RUNNING]
             if t is not None and t.is_open and (e is None or not others):
                 store.task_event(int(task_id), "done" if state == "done" else "note", line,
-                                 request_id=getattr(request, "id", None), state="done" if state == "done" else "closed")
+                                 request_id=getattr(request, "id", None), state="done" if state == "done" else "closed",
+                                 by=by)
         did.append("closed it as done" if state == "done" else "dropped it")
         logger.info("[tasktools] %s %s by a run of #%s", args.get("ref"), state, getattr(request, "id", "?"))
 

@@ -525,10 +525,11 @@ def record(store: Any, unit: Dict[str, Any], entry: Dict[str, Any], *, tell: boo
 
 
 async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any], *, closed_by: str = CLOSED_BY,
-                 task_state: str = "done") -> bool:
+                 task_state: str = "done", by: str = "") -> bool:
     """Close one open item as done by him outside the assistant. False when it had already moved on (he tapped its
     card, its run started): then nothing is touched. `closed_by` and `task_state`: how the entry and its task are
-    closed when it is a run that closes it on what it read (gate/tasktools.py): done, or dropped."""
+    closed when it is a run that closes it on what it read (gate/tasktools.py): done, or dropped. `by`: who moved its
+    task, when that is the owner himself."""
     from . import notwanted, prepare, suggestions, todos
     store = manager.store
     rid, was = unit["request_id"], unit["state"]
@@ -557,7 +558,7 @@ async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any], *, c
                       if int(r.id) != rid and r.state in WAITING + todos._WAITING + todos._RUNNING]
             if not others:
                 store.task_event(int(task_id), "done" if task_state == "done" else "note", entry["line"],
-                                 request_id=rid, state=task_state)
+                                 request_id=rid, state=task_state, by=by)
         if was == "suggested":
             suggestions._set_status(store, rid, OUTCOME, from_states=("pending", "expired"))
             notwanted.offer_outcome(store, rid, OUTCOME)

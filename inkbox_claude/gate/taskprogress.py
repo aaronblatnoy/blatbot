@@ -36,7 +36,8 @@ MAX_LINES = 12                  # of each list; the oldest done lines go first
 MAX_CHARS = 240                 # of one line
 SHOWN_DONE = 6                  # done lines a run's prompt shows (task_read shows them all)
 INDEX_MAX = 10                  # other ongoing tasks named at the start of a run
-BY_RUN, BY_CODE = "run", "code"
+BY_RUN, BY_CODE, BY_OWNER = "run", "code", "owner"
+_KEPT = {BY_RUN: "kept by its last run", BY_OWNER: "kept by the owner"}
 
 EVERY_RUN = ("Before you finish, every time: call task_update (leave ref out) with `done`, what this run finished on "
              "this task, and `left`, everything still left on it ([] when nothing is). The next run starts from that note.")
@@ -132,13 +133,13 @@ def lines_of(task: Any, *, shown_done: int = MAX_LINES) -> List[str]:
         return []
     done = [x for x in note.get("done") or [] if isinstance(x, str)]
     left = [x for x in note.get("left") or [] if isinstance(x, str)]
-    who = "kept by its last run" if note.get("by") == BY_RUN else "not kept by its last run"
+    who = _KEPT.get(str(note.get("by") or ""), "not kept by its last run")
     out = [f"progress note ({who}, {_when(note.get('at'))}):"]
     if done:
         more = len(done) - shown_done
         out += ([f"  done earlier: {more} more lines (task_read shows them)"] if more > 0 else [])
         out += [f"  done: {x}" for x in done[-shown_done:]]
-    out += [f"  left: {x}" for x in left] if left else (["  left: nothing"] if note.get("by") == BY_RUN else [])
+    out += [f"  left: {x}" for x in left] if left else (["  left: nothing"] if note.get("by") in _KEPT else [])
     if note.get("unchecked"):
         out.append("  (what is left was not checked by the last run)")
     last = note.get("last") if isinstance(note.get("last"), dict) else {}
