@@ -1023,8 +1023,7 @@ def deploy_blocker(command: str) -> str:
             from inkbox_claude.instance import SERVER_NAME
             return f"the deploy needs a Vercel token on {SERVER_NAME}"
     if "wrangler" in str(command or "").lower():
-        from . import goals
-        if not goals.env_value(devwork.CLOUDFLARE_TOKEN):
+        if not devwork.cloudflare_token():
             from inkbox_claude.instance import SERVER_NAME
             return f"the deploy needs a Cloudflare token on {SERVER_NAME}"
     return ""

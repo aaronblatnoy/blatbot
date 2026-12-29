@@ -783,6 +783,25 @@ def deploy_line(text: str) -> str:
 
 CLOUDFLARE_TOKEN = "CLOUDFLARE_API_TOKEN"
 NO_CLOUDFLARE = f"no Cloudflare token on this server ({CLOUDFLARE_TOKEN} in ~/blatbot/.env), so it was not deployed"
+CLOUDFLARE_TOKEN_FILE = "~/.config/cloudflare/token.env"
+
+
+def cloudflare_token() -> str:
+    """The server's Cloudflare credential, read where it is kept current. Cloudflare lets a command-line login
+    deploy but not create a lasting API token, so the credential may be that login's access token: it lasts an hour
+    and its file is rewritten each time the login renews. The file is therefore read first, on every use; the value
+    this process started with (its environment) can be an hour old and refused. A server with a lasting token and no
+    such file reads it as before."""
+    try:
+        with open(os.path.expanduser(os.getenv("CLOUDFLARE_TOKEN_FILE") or CLOUDFLARE_TOKEN_FILE)) as fh:
+            for line in fh:
+                key, _, val = line.strip().partition("=")
+                if key.strip().removeprefix("export ").strip() == CLOUDFLARE_TOKEN and val.strip().strip("'\""):
+                    return val.strip().strip("'\"")
+    except OSError:
+        pass
+    from . import goals
+    return goals.env_value(CLOUDFLARE_TOKEN)
 
 
 def _cloudflare_env(command: str, wt: Path) -> tuple:
@@ -793,7 +812,7 @@ def _cloudflare_env(command: str, wt: Path) -> tuple:
     named = "wrangler" in command
     if not named and not any((wt / f"wrangler.{ext}").exists() for ext in ("jsonc", "json", "toml")):
         return {}, ""
-    token = goals.env_value(CLOUDFLARE_TOKEN)
+    token = cloudflare_token()
     if not token:
         return {}, (NO_CLOUDFLARE if named else "")
     return {CLOUDFLARE_TOKEN: token}, ""
