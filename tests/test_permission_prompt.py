@@ -58,6 +58,23 @@ def test_the_text_names_the_session_and_the_command_and_carries_yes_and_no(env):
     assert poll(env) == "open"
 
 
+def test_a_prompt_held_for_his_tap_does_not_send_him_to_the_terminal(env):
+    """2026-12-29: a subagent's prompt is not on screen while the machine waits for his tap, so its text is the
+    prompt: it carries Yes and No and never says the terminal has it or the whole command."""
+    long = "echo " + "pineapple " * 80
+    assert ask(env, agent=True, held=True, command=long)["ok"]
+    text, kw = env.texts[0]
+    assert text.split("\n")[0] == "Garden plans is waiting for your yes (asked by one of its agents)."
+    assert "terminal" not in text and [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes", "No"]]
+    assert press(env, "y") == {"result": "yes"} and poll(env) == "yes"
+    assert telegram_words(env.tg.edits[-1].text).startswith("Answered Yes: Garden plans (asked by one of its agents).")
+    # Only the machine's own true marks it: anything else is a prompt that is on screen.
+    for i, value in enumerate(("yes", 1, None)):
+        pid = f"{i + 1}" * 32
+        ask(env, id=pid, agent=True, held=value)
+        assert env.texts[-1][0].startswith("Garden plans is waiting for your yes in the terminal (asked by one of its")
+
+
 @pytest.mark.parametrize("letter,state,word", [("y", "yes", "Yes"), ("n", "no", "No")])
 def test_his_tap_is_the_answer_and_the_message_says_so(env, letter, state, word):
     ask(env)
