@@ -36,8 +36,9 @@ MAX_LINES = 12                  # of each list; the oldest done lines go first
 MAX_CHARS = 240                 # of one line
 SHOWN_DONE = 6                  # done lines a run's prompt shows (task_read shows them all)
 INDEX_MAX = 10                  # other ongoing tasks named at the start of a run
-BY_RUN, BY_CODE, BY_OWNER = "run", "code", "owner"
-_KEPT = {BY_RUN: "kept by its last run", BY_OWNER: "kept by the owner"}
+BY_RUN, BY_CODE, BY_OWNER, BY_SIGNAL = "run", "code", "owner", "signal"
+_KEPT = {BY_RUN: "kept by its last run", BY_OWNER: "kept by the owner",
+         BY_SIGNAL: "kept from what came in"}       # gate/tasksignals.py
 
 EVERY_RUN = ("Before you finish, every time: call task_update (leave ref out) with `done`, what this run finished on "
              "this task, and `left`, everything still left on it ([] when nothing is). The next run starts from that note.")

@@ -1207,6 +1207,10 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         return out
     items = [it for it, _ in fresh]
     refs = {str(it.get("key")): ref for it, ref in fresh}
+    # Every item is also read against his open work, whatever becomes of it here (gate/tasksignals.py): one the
+    # routing ignores has still said something about what is open. Started beside this, never waited for.
+    from . import tasksignals
+    tasksignals.start(manager, source, items, facts)
     # Ignore or suggested, per item, before the decision (its calls concurrent). An ignored item never reaches the
     # decision's model: it is recorded as nothing, as a "nothing" decision is, with the judgment kept beside it.
     routed = await routes(items, facts, jev=jev, source=source)
