@@ -1711,7 +1711,7 @@ def _shared_task(store: Any) -> int:
         return int(rows[0]["id"])
     task = store.create_task(SHARED_TASK_TITLE, [])
     try:
-        _write(store, "UPDATE tasks SET state='done' WHERE id=?", (int(task["id"]),))
+        store.set_task_state(int(task["id"]), "done")
     except Exception:
         pass
     return int(task["id"])

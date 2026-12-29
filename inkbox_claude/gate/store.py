@@ -16,7 +16,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, private as _private
 
 from .pgdb import PGConnection, is_postgres_target
+from . import task as taskmod
 from .peopleindex import same_name as same_name_tokens
+from .task import Task
 from .roommode import MODES as ROOM_MODES, DEFAULT_GROUP_MODE, normalize_mode as _normalize_room_mode
 
 # The two stored states that mean "waiting for the owner": a task's (tasks.state) and a chat thread's
@@ -1326,6 +1328,15 @@ class Store:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN display_title TEXT NOT NULL DEFAULT ''")
             if not self._is_pg and "title_by" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN title_by TEXT NOT NULL DEFAULT ''")
+            # A task's metadata (gate/task.py). Looked for first: ALTER TABLE takes an exclusive lock.
+            if self._is_pg:
+                task_columns = {r["column_name"] for r in self._db.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema=current_schema() AND table_name='tasks'")}
+            else:
+                task_columns = {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}
+            if "meta_json" not in task_columns:
+                self._db.execute("ALTER TABLE tasks ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
             self._db.execute("CREATE INDEX IF NOT EXISTS messages_recent ON messages(created_at DESC, id DESC)")
             self._db.execute("CREATE INDEX IF NOT EXISTS requests_task_latest ON requests(task_id, id DESC)")
             self._db.commit()
@@ -6726,7 +6737,7 @@ class Store:
             self._db.commit()
         self.reindex_task(task_id)
 
-    def get_task(self, task_id: int) -> Optional[Dict[str, Any]]:
+    def get_task(self, task_id: int) -> Optional[Task]:
         with self._lock:
             t = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not t:
@@ -6739,7 +6750,6 @@ class Store:
                 f"SELECT key, display, person_id FROM task_participants WHERE task_id=? ORDER BY {order_col}",
                 (task_id,),
             ).fetchall()
-        d = dict(t)
         # One entry per person: keys sharing a person_id are grouped.
         people: Dict[str, Dict[str, Any]] = {}
         for p in ps:
@@ -6748,8 +6758,7 @@ class Store:
             entry["keys"].append(p["key"])
             if p["display"] and "@" not in p["display"] and not any(ch.isdigit() for ch in p["display"]):
                 entry["display"] = p["display"]
-        d["participants"] = list(people.values())
-        return d
+        return Task.from_row(t, list(people.values()))
 
     def reindex_task(self, task_id: int) -> None:
         """Rebuild the search document for one task from everything on it."""
@@ -6859,12 +6868,48 @@ class Store:
             self._db.commit()
         self.reindex_task(task_id)
 
-    def set_task_state(self, task_id: int, state: str) -> None:
+    def _move_task_locked(self, task_id: int, state: str, now: float, **how: Any) -> bool:
+        """Write a task's new state. The one place that does (gate/task.py `moved` decides it); under the lock."""
+        row = self._db.execute("SELECT id, state, meta_json FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+        cols = taskmod.moved(row, state, now=now, **how) if row else None
+        if not cols:
+            return False
+        self._db.execute("UPDATE tasks SET state=?, meta_json=? WHERE id=?",
+                         (cols["state"], cols["meta_json"], int(task_id)))
+        return True
+
+    def set_task_state(self, task_id: int, state: str, *, by: str = "", why: str = "", touch: bool = True) -> bool:
+        """Move a task to a state. ``touch=False`` keeps its place in time. True when its state changed."""
+        now = time.time()
         with self._lock:
-            self._db.execute("UPDATE tasks SET state=?, updated_at=? WHERE id=?", (state, time.time(), task_id))
+            changed = self._move_task_locked(task_id, state, now, by=by, why=why)
+            if touch:
+                self._db.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, task_id))
             self._db.commit()
         self.reindex_task(task_id)
         self.notify_change("task", int(task_id))
+        return changed
+
+    def set_task_meta(self, task_id: int, **changes: Any) -> Task:
+        """Set metadata on a task (task.FIELDS; None takes a field off). ValueError when a value is not one."""
+        got = taskmod.clean(changes, task_id)
+        task = self.get_task(task_id)
+        if task is None:
+            raise ValueError("no such task")
+        parent = got.get("parent_id")
+        if parent:
+            if self.get_task(parent) is None:
+                raise ValueError("no such parent task")
+            if taskmod.parent_loops(self, task_id, parent):
+                raise ValueError("a task cannot be under its own subtask")
+        with self._lock:
+            row = self._db.execute("SELECT meta_json FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+            meta = taskmod.merged(taskmod.parse_meta(row["meta_json"]), got)
+            self._db.execute("UPDATE tasks SET meta_json=? WHERE id=?",
+                             (json.dumps(meta, sort_keys=True), int(task_id)))
+            self._db.commit()
+        self.notify_change("task", int(task_id))
+        return self.get_task(task_id)  # type: ignore[return-value]
 
     def tasks_for_person(self, raw_key: str, *, open_only: bool = True, limit: int = 8) -> List[Dict[str, Any]]:
         """Tasks this person is a participant of, most recently touched first."""
@@ -7538,12 +7583,16 @@ class Store:
 
     def task_event(self, task_id: int, kind: str, text: str, *, chat_id: str = "",
                    request_id: Optional[int] = None, state: Optional[str] = None,
-                   title: Optional[str] = None, mode: str = "") -> int:
-        """mode: on an inbound, the surface it came in on; the first one a task hears is kept as where it started."""
+                   title: Optional[str] = None, mode: str = "", by: str = "") -> int:
+        """mode: on an inbound, the surface it came in on; the first one a task hears is kept as where it started.
+        by: who moved its state ("owner" for his own word, "message" for what a message did to it); else the run
+        named, or code."""
         # Whole, always. The ledger is the only record of what happened on a task, and a
         # cut here is permanent: no later reader can recover what was removed.
         text = (text or "").strip()
         now = time.time()
+        if state:
+            taskmod.check_state(state)      # before the line is written: a bad state writes nothing at all
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO task_events(task_id,kind,chat_id,request_id,text,created_at) VALUES(?,?,?,?,?,?)",
@@ -7555,7 +7604,7 @@ class Store:
                                  "ON CONFLICT(task_id) DO NOTHING", (task_id, str(mode), now))
             sets, args = ["updated_at=?"], [now]
             if state:
-                sets.append("state=?"); args.append(state)
+                self._move_task_locked(task_id, state, now, by=by, request_id=request_id, event_id=event_id)
             title = _cut_words(_task_text(title), 160) if title else ""
             if title:
                 sets.append("title=?"); args.append(title)
@@ -7570,21 +7619,22 @@ class Store:
             self.notify_change("task_state", int(task_id))
         return event_id
 
-    def rewrite_task_event(self, event_id: int, kind: str, text: str, *, state: Optional[str] = None) -> None:
+    def rewrite_task_event(self, event_id: int, kind: str, text: str, *, state: Optional[str] = None,
+                           by: str = "") -> None:
         """The same turn's ledger line, written again once later messages joined that turn: one
         line for one piece of work, never a second line beside the first."""
         text = (text or "").strip()
         now = time.time()
+        if state:
+            taskmod.check_state(state)
         with self._lock:
             row = self._db.execute("SELECT task_id FROM task_events WHERE id=?", (int(event_id),)).fetchone()
             if row is None:
                 return
             self._db.execute("UPDATE task_events SET kind=?, text=? WHERE id=?", (kind, text, int(event_id)))
-            sets, args = ["updated_at=?"], [now]
             if state:
-                sets.append("state=?"); args.append(state)
-            args.append(row["task_id"])
-            self._db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", args)
+                self._move_task_locked(int(row["task_id"]), state, now, by=by, event_id=int(event_id))
+            self._db.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
             self._db.commit()
         self.reindex_task(int(row["task_id"]))
 

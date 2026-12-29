@@ -771,9 +771,10 @@ class GateSession:
         if earlier:
             # Answered again after later messages joined: the first pass's line on this task is
             # rewritten with the whole message, not written a second time.
-            self.m.store.rewrite_task_event(earlier, kind, line, state=new_state)
+            self.m.store.rewrite_task_event(earlier, kind, line, state=new_state, by="message")
         else:
-            written = self.m.store.task_event(task["id"], kind, line, chat_id=self.record_id, state=new_state)
+            written = self.m.store.task_event(task["id"], kind, line, chat_id=self.record_id, state=new_state,
+                                              by="message")
             if turn_lines is not None and written:
                 turn_lines[int(task["id"])] = int(written)
         waiting = res.get("waiting_on")
@@ -6568,13 +6569,13 @@ class GateSessionManager:
             self.store.task_event(tid, "note", f"{_OWNER_FIRST}: {m.group(3).strip()}", chat_id=session.chat_id)
             await self.send_to_approver(f"Noted on T{tid}.")
         elif verb in ("done",):
-            self.store.task_event(tid, "done", f"{_OWNER_FIRST} marked this done.", chat_id=session.chat_id, state="done")
+            self.store.task_event(tid, "done", f"{_OWNER_FIRST} marked this done.", chat_id=session.chat_id, state="done", by="owner")
             await self.send_to_approver(f"T{tid} marked done: {task['title']}")
         elif verb in ("close", "closed"):
-            self.store.task_event(tid, "note", f"{_OWNER_FIRST} closed this task.", chat_id=session.chat_id, state="closed")
+            self.store.task_event(tid, "note", f"{_OWNER_FIRST} closed this task.", chat_id=session.chat_id, state="closed", by="owner")
             await self.send_to_approver(f"T{tid} closed: {task['title']}")
         else:
-            self.store.task_event(tid, "note", f"{_OWNER_FIRST} reopened this task.", chat_id=session.chat_id, state="open")
+            self.store.task_event(tid, "note", f"{_OWNER_FIRST} reopened this task.", chat_id=session.chat_id, state="open", by="owner")
             await self.send_to_approver(f"T{tid} reopened: {task['title']}")
         return True
 
@@ -10605,6 +10606,11 @@ class GateSessionManager:
                 await self._expire_pending()
             except Exception:
                 logger.exception("expiry loop error")
+            try:
+                from . import task as taskmod       # a task whose last run is dead does not stay open
+                await asyncio.to_thread(taskmod.settle, self.store)
+            except Exception:
+                logger.exception("settling tasks failed")
             try:
                 # Catches up a notice whose timer a restart cut off.
                 await self.flush_people_notices()

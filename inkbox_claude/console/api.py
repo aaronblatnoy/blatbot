@@ -1674,7 +1674,26 @@ def task(store: Store, task_id: int) -> Optional[Dict[str, Any]]:
     out["workstream"] = _ws.task_workstreams(store, [int(task_id)]).get(int(task_id), "")
     from ..gate import deps as _deps
     out.update(_deps.fields(store, f"task:{int(task_id)}"))     # what it waits on, what waits on it
+    from ..gate import task as _task
+    out["facts"] = _task.facts(store, int(task_id))             # its kind, origin, runs, goal, next timer (gate/task.py)
     return out
+
+
+def set_task_meta(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner sets a task's own metadata: {"id": 7, "priority": "high", "due_at": "2027-01-04", "tags": [...],
+    "links": [...], "parent_id": 3}. Only the fields named change; null takes one off."""
+    try:
+        task_id = int(payload.get("id"))
+    except (TypeError, ValueError):
+        raise ValidationError("id must be a number") from None
+    changes = {k: v for k, v in payload.items() if k != "id"}
+    if not changes:
+        raise ValidationError("nothing to set")
+    try:
+        got = store.set_task_meta(task_id, **changes)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "id": task_id, "meta": got.meta}
 
 
 def waits(store: Store, thing: str) -> Dict[str, Any]:
