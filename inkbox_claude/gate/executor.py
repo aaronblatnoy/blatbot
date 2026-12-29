@@ -937,7 +937,9 @@ class Executor:
             from .outside import OPEN_WORK
             if (todos.enabled() and not prepare_run and not feed_run and not req.schedule_id
                     and getattr(self.manager, "_is_owner_request", lambda _: False)(req)):
-                scoped_allowed.append(OPEN_WORK)
+                # ... and each item of them, read whole and changed (gate/tasktools.py).
+                from . import tasktools
+                scoped_allowed += [OPEN_WORK, *tasktools.TOOLS]
         offered_work = workactions.offered_tools(req)
         from . import codework
         code_offered = codework.offered(self.manager, req, bool(from_owner))

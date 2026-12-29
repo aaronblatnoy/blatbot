@@ -524,9 +524,11 @@ def record(store: Any, unit: Dict[str, Any], entry: Dict[str, Any], *, tell: boo
         todos.note_outside(store, unit["todo_id"], NOTE, entry, NOTES_MAX)
 
 
-async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any], *, closed_by: str = CLOSED_BY,
+                 task_state: str = "done") -> bool:
     """Close one open item as done by him outside the assistant. False when it had already moved on (he tapped its
-    card, its run started): then nothing is touched."""
+    card, its run started): then nothing is touched. `closed_by` and `task_state`: how the entry and its task are
+    closed when it is a run that closes it on what it read (gate/tasktools.py): done, or dropped."""
     from . import notwanted, prepare, suggestions, todos
     store = manager.store
     rid, was = unit["request_id"], unit["state"]
@@ -544,7 +546,7 @@ async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any]) -> b
             from . import schoolwork
             schoolwork.mark(store, ref["row"], schoolwork.DONE, reason="already submitted")
     if unit["todo_id"]:
-        todos.close_outside(store, unit["todo_id"], CLOSED_BY)
+        todos.close_outside(store, unit["todo_id"], closed_by)
     if rid:
         for row in store.pending_followups():
             # Timers set for this ask: a reminder about it, a check whether it went out.
@@ -554,7 +556,8 @@ async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any]) -> b
             others = [r for r in store.requests_for_task(int(task_id))
                       if int(r.id) != rid and r.state in WAITING + todos._WAITING + todos._RUNNING]
             if not others:
-                store.task_event(int(task_id), "done", entry["line"], request_id=rid, state="done")
+                store.task_event(int(task_id), "done" if task_state == "done" else "note", entry["line"],
+                                 request_id=rid, state=task_state)
         if was == "suggested":
             suggestions._set_status(store, rid, OUTCOME, from_states=("pending", "expired"))
             notwanted.offer_outcome(store, rid, OUTCOME)
@@ -569,7 +572,7 @@ async def settle(manager: Any, unit: Dict[str, Any], entry: Dict[str, Any]) -> b
                 await manager.card_outcome(rid, entry["line"])
             except Exception as exc:  # noqa: BLE001 - the item is closed; its buttons no longer act
                 logger.warning("[outside] #%s its card could not be updated (%s)", rid, type(exc).__name__)
-    logger.info("[outside] %s settled: he did it himself (%s)", unit["key"], entry["act"])
+    logger.info("[outside] %s settled (%s, %s)", unit["key"], entry["act"], closed_by)
     return True
 
 
@@ -762,7 +765,10 @@ OPEN_WORK_DESCRIPTION = (
     "against the mailbox it came from, with what he already did himself. Call this first for any question about what "
     "is open, left to do, coming up, waiting on him or unsent. Never say that something is unsent, unanswered or open "
     "from an old card, a draft, the conversation or memory: say it only from this, or from the connection itself read "
-    "in this run. He often answers from his own mail app.")
+    "in this run. He often answers from his own mail app. Each line starts with its reference ([E12]): task_read "
+    "opens that item whole and task_update changes it. Answer from this list as a list, item by item: never join two "
+    "items into one story, and never call an item his when its own words show it is another person's, already done or "
+    "overtaken. Read such an item and close it with task_update, saying what shows it.")
 OPEN_WORK_SCHEMA = {"type": "object", "properties": {
     "workstream": {"type": "string", "description": "one of his to-do lists by name; leave out for all of them"}}}
 
@@ -791,21 +797,33 @@ async def open_work(args: Dict[str, Any], manager: Any, request: Any) -> str:
     for name_ in (got or {}).get("failed") or []:
         what = kinds.get(name_) or f"{askcard._mail_account({'key': name_ + ':'}) or name_} mailbox"
         out.append(f"His {what} could not be read: say so for anything about it.")
+    from . import tasktools
+    now = time.time()
     for ws in ([name] if asked else todos.names() + [todos.UNSORTED]):
         lines = []
-        for e in sorted(todos.entries(manager.store, ws), key=todos._order):
-            whose = "" if e["state"] == "waiting" else (", his" if e["path"] == "owner" else ", the assistant's")
-            lines.append(f"- {e['title']} ({todos.STATE_WORDS.get(e['state'], e['state'])}{whose})")
+        rows = {int(e["id"]): e for e in todos.entries(manager.store, ws)}
+        for v in todos.view(manager.store, ws):         # in the list's own order: what cannot wait first
+            e = rows.get(int(v["id"])) or {}
+            whose = "" if v["state"] == "waiting" else (", his" if v["path"] == "owner" else ", the assistant's")
+            age = f" · open {v['open_days']} days" if v["open_days"] >= 3 else ""
+            lines.append(f"- [E{int(v['id'])}] {v['title']} ({todos.STATE_WORDS.get(v['state'], v['state'])}{whose})"
+                         f"{todos.marks(v, now)}{age}")
             himself = said((e.get("item") or {}).get(NOTE))
             if himself:
                 lines.append("  " + himself)
+            lines += ["  noted " + n for n in tasktools.noted(e)[-2:]]
         done = [f"- {e['title']}: {((e.get('item') or {}).get(NOTE) or [{}])[-1].get('line') or 'done outside the assistant'}"
                 for e in todos.entries(manager.store, ws, closed=True, limit=40)
                 if e.get("closed_by") == CLOSED_BY and time.time() - float(e["closed_at"] or 0) < 3 * 86400]
-        if lines or done:
+        closed = [f"- [E{int(e['id'])}] {e['title']}: {tasktools.closed_line(e)}"
+                  for e in todos.entries(manager.store, ws, closed=True, limit=40)
+                  if e.get("closed_by") in tasktools.CLOSED_BY and now - float(e["closed_at"] or 0) < 3 * 86400]
+        if lines or done or closed:
             out.append(f"\n{ws or todos.UNSORTED_NAME}\n" + "\n".join(lines or ["- nothing open"])
                        + ("\nDone outside the assistant in the last days (never list these as open):\n" + "\n".join(done)
-                          if done else ""))
+                          if done else "")
+                       + ("\nClosed by the assistant in the last days, with why (never list these as open; one closed "
+                          "by mistake is put back with task_update state open):\n" + "\n".join(closed) if closed else ""))
     return "\n".join(out)
 
 

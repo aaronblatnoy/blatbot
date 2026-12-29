@@ -1001,6 +1001,20 @@ def check_off(store: Any, todo_id: int, by: str = "owner", now: Optional[float] 
     return get(store, int(e["id"]))
 
 
+def reopen(store: Any, todo_id: int, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """Put back an entry that was closed by mistake (gate/tasktools.py): on the list again, his or the assistant's as
+    it was. The ask it stood on has ended, so the entry stands by itself from here: until it is done or checked off."""
+    e = get(store, todo_id)
+    if e is None or e.get("closed_at") is None:
+        return None
+    state = "waiting" if e["path"] == "owner" and e["source"] in ("feed", "request") else "todo"
+    _write(store, "UPDATE todos SET state = ?, closed_at = NULL, closed_by = '', request_id = NULL, "
+                  "card_request_id = NULL, updated_at = ? WHERE id = ?",
+           (state, time.time() if now is None else now, int(e["id"])))
+    _publish(store, [], [int(e["id"])], [])
+    return get(store, int(e["id"]))
+
+
 def note_outside(store: Any, todo_id: int, key: str, entry: Dict[str, Any], limit: int = 10) -> None:
     """What he did himself about an entry (gate/outside.py), kept on it once; its state is not changed here."""
     e = get(store, todo_id)

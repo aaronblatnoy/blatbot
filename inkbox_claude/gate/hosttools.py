@@ -1164,6 +1164,17 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _open_work(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await _outside.open_work(args or {}, manager, request)}]}
 
+    from . import tasktools as _tasktools
+
+    @tool("task_read", _tasktools.READ_DESCRIPTION, _tasktools.READ_SCHEMA)
+    async def _task_read(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await asyncio.to_thread(_tasktools.run_read, args or {}, manager,
+                                                                             request)}]}
+
+    @tool("task_update", _tasktools.UPDATE_DESCRIPTION, _tasktools.UPDATE_SCHEMA)
+    async def _task_update(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await _tasktools.run_update(args or {}, manager, request)}]}
+
     @tool("claude_sessions", CLAUDE_SESSIONS_DESCRIPTION, CLAUDE_SESSIONS_SCHEMA)
     async def _claude_sessions(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await claude_sessions(
@@ -1497,7 +1508,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
              _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access,
-             _tool_class_lookup, _tool_class_change, _open_work, *_goal_tools]
+             _tool_class_lookup, _tool_class_change, _open_work, _task_read, _task_update, *_goal_tools]
     from . import coderead
 
     def _code_tool(name: str) -> Any:
@@ -2144,7 +2155,7 @@ OWN_READ_ONLY_TOOLS = frozenset({
     "mcp__host__connections_list", "mcp__host__search_stored_files",
     "mcp__host__read_stored_file", "mcp__host__read_course_file", "mcp__host__look_at_made_file",
     "mcp__host__where_to_reach", "mcp__host__code_list", "mcp__host__code_search", "mcp__host__code_read",
-    "mcp__host__code_log", "mcp__host__goal_plan", "mcp__host__open_work",
+    "mcp__host__code_log", "mcp__host__goal_plan", "mcp__host__open_work", "mcp__host__task_read",
     "mcp__inkbox__inkbox_whoami", "mcp__inkbox__inkbox_get_contact", "mcp__inkbox__inkbox_list_contacts",
     "mcp__inkbox__inkbox_lookup_contact", "mcp__inkbox__inkbox_get_email", "mcp__inkbox__inkbox_list_emails",
     "mcp__inkbox__inkbox_list_calls", "mcp__inkbox__inkbox_get_call_transcript",
@@ -2158,7 +2169,10 @@ OWN_READ_ONLY_TOOLS = frozenset({
 # change_schedule (gate/timerguard.py) changes only a schedule question still waiting for him, which is asked again on
 # its card: the same kind of bookkeeping, never a change made without his answer.
 OWN_FOLLOWUP_TOOLS = frozenset({"mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__change_schedule"})
-OWN_BOOKKEEPING_TOOLS = OWN_FOLLOWUP_TOOLS
+# Its own record of his task list (gate/tasktools.py): closing an entry on what a run read, a deadline, a note. It sends
+# nothing, removes nothing (a closed entry stays in the log with why) and is undone by putting the entry back.
+OWN_TASK_TOOLS = frozenset({"mcp__host__task_update"})
+OWN_BOOKKEEPING_TOOLS = OWN_FOLLOWUP_TOOLS | OWN_TASK_TOOLS
 # Tools that deliver a message to someone: the only own tools jevagent.is_outbound_message calls a send.
 OWN_SEND_TOOLS = frozenset({
     "mcp__host__send_message", "mcp__host__telegram_send", "mcp__host__imessage_send", "mcp__host__react_message",
