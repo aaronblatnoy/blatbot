@@ -296,6 +296,7 @@ def test_a_cloudflare_deploy_gets_its_token_and_nothing_else_does(monkeypatch, t
     env_file = tmp_path / 'env'
     env_file.write_text('')
     monkeypatch.setenv('INKBOX_CLAUDE_ENV_FILE', str(env_file))
+    monkeypatch.setenv('CLOUDFLARE_TOKEN_FILE', str(tmp_path / 'no-token-file'))
     monkeypatch.delenv(devwork.CLOUDFLARE_TOKEN, raising=False)
     env, why = asyncio.run(devwork._deploy_env(ask, 'npx wrangler deploy', tmp_path))
     assert env == {} and 'no Cloudflare token' in why
@@ -309,6 +310,25 @@ def test_a_cloudflare_deploy_gets_its_token_and_nothing_else_does(monkeypatch, t
     (tmp_path / 'wrangler.jsonc').write_text('{}')
     assert asyncio.run(devwork._deploy_env(ask, 'python3 publish.py', tmp_path)) == (token, '')
     assert devwork.CLOUDFLARE_TOKEN not in devwork._env()   # the coding agent never gets a deploy credential
+
+
+def test_a_cloudflare_login_token_is_read_fresh_not_from_what_the_process_started_with(monkeypatch, tmp_path):
+    """2026-12-29: the credential may be a command-line login's access token, good for an hour and rewritten as it
+    renews. The value in the environment since start-up is the stale one; the token file is the current one."""
+    ask = devwork.DevAsk(owner='club-org', name='tail-site', task='', text='')
+    kept = tmp_path / 'token.env'
+    monkeypatch.setenv('CLOUDFLARE_TOKEN_FILE', str(kept))
+    monkeypatch.setenv('INKBOX_CLAUDE_ENV_FILE', str(tmp_path / 'env'))
+    monkeypatch.setenv(devwork.CLOUDFLARE_TOKEN, 'token-from-start-up')
+    assert devwork.cloudflare_token() == 'token-from-start-up'          # no file: as before
+    kept.write_text('CLOUDFLARE_API_TOKEN=token-of-this-hour\n')
+    assert devwork.cloudflare_token() == 'token-of-this-hour'
+    kept.write_text('CLOUDFLARE_API_TOKEN=token-of-the-next-hour\n')     # renewed: no restart, no stale value
+    env, why = asyncio.run(devwork._deploy_env(ask, 'npx wrangler deploy', tmp_path))
+    assert (env, why) == ({devwork.CLOUDFLARE_TOKEN: 'token-of-the-next-hour'}, '')
+    assert codework.deploy_blocker('npx wrangler deploy') == ''
+    kept.write_text('CLOUDFLARE_API_TOKEN=\n')                           # an empty file falls back, never an empty token
+    assert devwork.cloudflare_token() == 'token-from-start-up'
 
 
 def test_a_restart_mid_change_picks_it_up_again(manager, monkeypatch, tmp_path):
