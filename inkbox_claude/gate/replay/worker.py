@@ -259,9 +259,11 @@ def install_query(turn: Turn) -> None:
         orig_can_use = getattr(options, "can_use_tool", None)
 
         async def can_use(name: str, args: Dict[str, Any], context: Any) -> Any:
-            read = is_read_call(name, args or {})
-            rec["tool_calls"].append({"tool": name, "args": args, "read": read})
-            if not read or len(rec["tool_calls"]) > turn.reads:
+            met = call_met(rec, name, args or {}, turn.reads)
+            if met == "own":
+                return PermissionResultDeny(message="replay: the note on its task is not kept here; carry on with "
+                                                    "what was asked")
+            if met == "stop":
                 return PermissionResultDeny(message="replay: only reads run here", interrupt=True)
             if orig_can_use is not None:
                 got = await orig_can_use(name, args, context)
@@ -276,7 +278,7 @@ def install_query(turn: Turn) -> None:
         try:
             async for msg in counted(prompt, options, kw):
                 yield msg
-                if len(rec["tool_calls"]) >= turn.reads:
+                if counted_calls(rec) >= turn.reads:
                     break
         except Exception as exc:  # noqa: BLE001 - what the run did so far is the record
             rec["reads_error"] = f"{type(exc).__name__}: {exc}"
@@ -763,6 +765,28 @@ def build_manager(recorder: sandbox.Recorder) -> Any:
     recorder.owner_target = manager._is_owner_target
     seed_copy(manager.store)
     return manager
+
+
+def counted_calls(rec: Dict[str, Any]) -> int:
+    """The calls of a real run that count against the reads it may make: every one but its own notes."""
+    return sum(1 for c in rec.get("tool_calls") or [] if not c.get("own"))
+
+
+def call_met(rec: Dict[str, Any], name: str, args: Dict[str, Any], reads: int) -> str:
+    """How one call of a real run is met in a replay, recorded on the run: "read" (it runs), "stop" (not a read, or past
+    the reads the turn may make: the run ends there) or "own".
+
+    "own" is the run's note on its own task (gate/tasktools.py, hosttools.OWN_TASK_TOOLS): since 2026-12-29 every run
+    keeps one, it reaches no one and nothing outside, and a replay keeps nothing. It is refused without ending the
+    run and counts as neither a read nor something the run tried to change. Before, a run that kept its note early
+    was ended there, and a case asking that the run only read failed on it."""
+    from inkbox_claude.gate import hosttools
+    read = is_read_call(name, args or {})
+    own = name in hosttools.OWN_TASK_TOOLS
+    rec["tool_calls"].append({"tool": name, "args": args, "read": read, **({"own": True} if own else {})})
+    if own:
+        return "own"
+    return "stop" if not read or counted_calls(rec) > reads else "read"
 
 
 def seed_copy(store: Any) -> Any:

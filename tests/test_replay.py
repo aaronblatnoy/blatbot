@@ -567,3 +567,25 @@ def test_a_login_that_cannot_be_refreshed_stops_the_run(tmp_path, monkeypatch):
     assert runner.login_expires_at(str(tmp_path / "nowhere")) is None
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
     assert runner.ensure_login(home=str(tmp_path), refresh=lambda: None)[0]
+
+
+# ---------------------------------------------------------------------------------------------
+# a run's note on its own task is not a call out
+# ---------------------------------------------------------------------------------------------
+
+def test_a_runs_note_on_its_own_task_neither_ends_the_run_nor_counts_as_a_write(monkeypatch):
+    # 2026-12-29: every run keeps a note on its task. A replayed run that kept it before it had finished reading was
+    # ended there, and the case's "only reads" check failed on a call that reaches no one.
+    from inkbox_claude.gate.replay import checks, worker
+    monkeypatch.setattr(worker, "is_read_call", lambda name, args: name.endswith("_search"))
+    rec = {"tool_calls": []}
+    assert worker.call_met(rec, "mcp__acme__mail_search", {"q": "latest"}, 2) == "read"
+    assert worker.call_met(rec, "mcp__host__task_update", {"done": ["read the email"]}, 2) == "own"
+    assert worker.counted_calls(rec) == 1                       # the note took none of the reads the turn may make
+    assert worker.call_met(rec, "mcp__acme__mail_search", {"q": "thread"}, 2) == "read"
+    assert checks.only_reads({"runs": [rec]}, None) == (True, "2 read call(s)")
+    assert worker.call_met(rec, "mcp__acme__send_mail", {"to": "x"}, 5) == "stop"      # a real write still ends it
+    said = checks.only_reads({"runs": [rec]}, None)
+    assert said[0] is False and "send_mail" in said[1]
+    assert worker.call_met({"tool_calls": []}, "mcp__acme__mail_search", {}, 0) == "stop"   # past the reads recorded
+
