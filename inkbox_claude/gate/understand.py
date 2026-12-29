@@ -113,6 +113,9 @@ How to read:
      When his words say the day it must be done by ("by Friday", "before tomorrow", "due 1/4"), copy that day, in
      his words, into "due". When they say how pressing it is ("urgent", "asap", "no rush"), say so in "priority".
      Leave both out when he said neither: never work one out.
+     His messages in one sitting are usually one matter. Work that follows up on a task under HIS TASKS TOUCHED
+     LATELY (its next step, a correction, another question about the same thing, "try again", "show me", "send
+     that to ...") is part of that task: name it in "task". Say "new" there only when it is a different matter.
    - "feedback": his words say what is wrong with, or what to change in, an item sent to him (a proof, a clip, a
      photo, a result, a draft). Name that item in refers_to. "fix it", "not quite there yet", "there should be X" on
      it is a clear ask to change that work: never ask which item or what is off.
@@ -153,6 +156,7 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
  "after": {"ref": "<T78 | R56 | Q34, or reply T78 for a reply on that task>", "what": "<it, in his words>"},
  "due": "<for work: the day it must be done by, in his own words and only the day ('Friday', 'tomorrow', 'Jan 4'); leave out when he names none>",
  "priority": "<for work: urgent | high | low, only when his words say so; leave out otherwise>",
+ "task": "<for work: T78 when it is part of that task; new when it is a different matter>",
  "forward": {"to": "<for forward: the chat's or person's name only>", "items": ["<S12: every file or message to send, by its ref; leave out for the one he replies to>"], "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "send_to": ["<each chat or person his words tell you to send, post or forward something to, by its full name as the
               conversation knows it, the one a draft in it is for when he says to send that; himself never; leave out
@@ -961,6 +965,10 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     prompt = "\n\n".join(x for x in (prompt, _brief(call, verdict), _files_brief(record, d), held_here,
                                      _record_section(record)) if x)
     scopes = list(dict.fromkeys(verdict.reads + verdict.writes)) or ["web"]
+    if task_ref:
+        from . import taskjoin
+        scopes += [x for x in taskjoin.carried_reads(m.store, int(task["id"]), stream=str(d.get("workstream") or ""))
+                   if x not in scopes]
     req, created = m.store.create_request_once(
         chat_id=session.chat_id, sender=session._sender(), sender_name=session._sender_name(), mode=session.mode,
         subject=str((session.reply_meta or {}).get("subject") or ""), original_message=body, summary=verdict.name,
@@ -1118,6 +1126,12 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         task_ref = t
     elif wants == "work" and (live := _live_work_named(session, record, ref)) is not None:
         task_ref = m.store.task_id_for_request(live)        # asked for in another chat, and still at work
+    if task_ref is None and wants == "work":
+        # Not a new task automatically (gate/taskjoin.py): the task the reading names, else this sitting's.
+        from . import taskjoin
+        task_ref, how = taskjoin.choose(session, record, d)
+        if task_ref is not None:
+            logger.info("[understand] his message goes on T%s (%s)", task_ref, how)
     if wants == "feedback":
         kept = await _proof_feedback(session, body, ref, record)
         if kept == "delivered":
