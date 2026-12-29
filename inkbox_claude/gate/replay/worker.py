@@ -767,10 +767,11 @@ def build_manager(recorder: sandbox.Recorder) -> Any:
 
 def seed_copy(store: Any) -> Any:
     """The restored copy gets the tool table the live gateway would have (the same step a first start runs), before
-    any turn: is_read_call and every decision in the replayed gate read the same classes. Nothing when it has rows."""
+    any turn: is_read_call and every decision in the replayed gate read the same classes. When it has rows, only its
+    own tools still without one get theirs."""
     from inkbox_claude.gate import toolclass, toolseed
     toolclass.bind(store)
-    return toolseed.seed_if_empty(store, where="replay copy")
+    return toolseed.seed_at_start(store, where="replay copy")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

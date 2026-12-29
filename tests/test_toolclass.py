@@ -573,10 +573,60 @@ def test_with_no_registry_nothing_is_seeded_and_nothing_raises(tmp_path, real_to
     assert toolseed.seed_if_empty(None) is None
 
 
+TASK_READ, TASK_UPDATE = "mcp__host__task_read", "mcp__host__task_update"
+
+
+def test_a_start_gives_its_own_new_tools_the_class_declared_with_them(empty, caplog):
+    # 2026-12-29: both shipped with their class declared in hosttools; the live table had no row for either, so
+    # reading a task and noting what a run had done each asked for his yes.
+    toolclass.set_class(SEARCH, READ, by="the owner", store=empty)
+    assert toolclass.class_of(TASK_READ).unclassified and toolclass.class_of(TASK_UPDATE).unclassified
+    with caplog.at_level("INFO"):
+        toolseed.seed_at_start(empty, where="gate start")
+    assert toolclass.class_of(TASK_READ).cls == READ and not toolclass.class_of(TASK_READ).unclassified
+    update = toolclass.class_of(TASK_UPDATE, {"done": "checked the build"})
+    assert update.cls == WRITE and toolclass.permission_of(TASK_UPDATE, {}, update).value == ALLOW
+    assert {r["set_by"] for r in empty.tool_classes() if r["tool"] in (TASK_READ, TASK_UPDATE)} == {toolclass.SEEDED}
+    line = next(r.getMessage() for r in caplog.records if "had no row" in r.getMessage())
+    assert "task_read (read)" in line and "task_update (write)" in line
+    for name in (TASK_READ, TASK_UPDATE):
+        assert permhook.decide(_req(), name, {}, [name], **_kw(_Manager(empty)))[0] == "allow"
+
+
+def test_a_start_touches_no_row_that_exists_and_no_tool_that_is_not_its_own(empty):
+    toolclass.set_class(TASK_UPDATE, HARD, by="the owner", store=empty)
+    assert TASK_UPDATE not in toolseed.seed_own_missing(empty)
+    assert toolclass.class_of(TASK_UPDATE).cls == HARD                 # his own setting stays
+    assert toolclass.class_of("mcp__acme__create_widget").unclassified  # someone else's tool stays unclassified
+    assert all(r["tool"].startswith(("mcp__host__", "mcp__inkbox__")) for r in empty.tool_classes())
+    assert toolseed.seed_own_missing(empty) == []                      # a second start has nothing left to write
+
+
+def test_an_own_tool_with_no_declared_class_stays_a_hard_write_and_is_named(empty, monkeypatch, caplog):
+    toolclass.set_class(SEARCH, READ, by="the owner", store=empty)
+    monkeypatch.setattr(toolseed, "own_tools", lambda: ["mcp__host__made_up_thing"])
+    monkeypatch.setattr(toolseed, "propose", lambda t: {"tool": t, "cls": READ, "kind": "", "rules": [], "sure": False})
+    with caplog.at_level("WARNING"):
+        assert toolseed.seed_own_missing(empty) == []
+    assert toolclass.class_of("mcp__host__made_up_thing").unclassified
+    assert any("made_up_thing" in r.getMessage() for r in caplog.records)
+
+
+def test_an_empty_table_is_left_to_the_whole_seed_and_nothing_raises(empty):
+    assert toolseed.seed_own_missing(empty) == [] and empty.tool_classes() == []
+    assert toolseed.seed_own_missing(None) == []
+
+    class Broken:
+        def tool_classes(self):
+            raise RuntimeError("no database")
+    assert toolseed.seed_own_missing(Broken()) == []
+
+
 def test_the_suite_never_seeds_by_itself():
     # Under the suite's stand-in (tests/conftest.py) every gate start would otherwise seed thousands of rows.
     assert toolclass._seeded_stand_in is not None
     assert toolseed.seed_if_empty(object()) is None
+    assert toolseed.seed_own_missing(object()) == []
 
 
 # ---------------------------------------------------------------------------------------------

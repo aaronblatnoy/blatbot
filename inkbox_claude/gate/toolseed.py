@@ -621,7 +621,8 @@ SEEDING_STALE_S = 600.0         # a claim older than this, on a table still empt
 def seed_if_empty(store: Any, *, where: str = "start") -> Optional[Dict[str, Any]]:
     """Fill the tool table with `seed` when it has no rows at all, so a first start (a new instance, the replay's
     restored copy) never treats every read as an unclassified hard write. A table with any row is never touched:
-    his settings and earlier seeds stay, and a tool added later stays unclassified until `tools seed` or he sets it.
+    his settings and earlier seeds stay. A tool added later stays unclassified until `tools seed` or he sets it,
+    except the assistant's own tools, which get their row at the next start (seed_own_missing).
     Only one process seeds one database (a claim in its settings); a start whose registry cannot be read seeds
     nothing and says so. Never raises. Returns the seed's report, or None when nothing was written."""
     import logging
@@ -658,6 +659,61 @@ def seed_if_empty(store: Any, *, where: str = "start") -> Optional[Dict[str, Any
     except Exception as exc:  # noqa: BLE001 - a start never fails on this
         log.warning("[toolclass] %s: could not seed the empty tool table: %s", where, type(exc).__name__)
         return None
+
+
+def seed_own_missing(store: Any, *, where: str = "start") -> List[str]:
+    """Give each of the assistant's own tools that has no row the row `seed` would write for it, at every start.
+
+    The owner, 2026-12-29, shown a card asking his yes to read a task and another to note what a run had done: "any
+    read should always be allowed for me", "this shouldn't ask for permission". Both tools had shipped the night
+    before with their class declared beside them (hosttools.OWN_READ_ONLY_TOOLS, OWN_BOOKKEEPING_TOOLS), and the suite
+    read that declaration (its stand-in for a seeded table); the live table had no row for either, and a tool with no
+    row is a hard write. A start is what ships a new own tool, so a start writes its row.
+
+    Only the assistant's own tools (own_tools), only where there is no row at all, and only a row the declaration
+    makes sure: an own tool whose class would be a guess stays unclassified and is named in the log. Rows that exist,
+    his own or seeded, are never touched, and an empty table is left to seed_if_empty. Never raises. Returns the tools
+    written."""
+    import logging
+    log = logging.getLogger(__name__)
+    if store is None or toolclass._seeded_stand_in is not None:
+        return []               # no database, or the suite answers missing rows itself (tests/conftest.py)
+    try:
+        have = {str(r["tool"]) for r in store.tool_classes()}
+        if not have:
+            return []           # an empty table is seed_if_empty's, whole or not at all
+        written: List[str] = []
+        unsure: List[str] = []
+        for name in own_tools():
+            if name in have:
+                continue
+            row = propose(name)
+            if not row.get("sure"):
+                unsure.append(name)
+                continue
+            store.upsert_tool_class({**row, "set_by": toolclass.SEEDED})
+            written.append(name)
+        if written:
+            toolclass.invalidate()
+            log.info("[toolclass] %s: %s of its own tools had no row and got the one declared with them: %s", where,
+                     len(written), ", ".join(f"{toolclass.short_of(t)} ({toolclass.CLASS_WORDS[propose(t)['cls']]})"
+                                             for t in written))
+        if unsure:
+            log.warning("[toolclass] %s: %s of its own tools have no row and no declared class, so each is a hard write "
+                        "until it is classified: %s", where, len(unsure),
+                        ", ".join(toolclass.short_of(t) for t in unsure))
+        return written
+    except Exception as exc:  # noqa: BLE001 - a start never fails on this
+        log.warning("[toolclass] %s: could not give its own tools their rows: %s", where, type(exc).__name__)
+        return []
+
+
+def seed_at_start(store: Any, *, where: str = "start") -> Optional[Dict[str, Any]]:
+    """What every start does to the tool table before anything is decided: an empty table is seeded whole, and in a
+    table with rows each of the assistant's own tools still without one gets it. Returns seed_if_empty's report."""
+    rep = seed_if_empty(store, where=where)
+    seed_own_missing(store, where=where)
+    return rep
 
 
 def _registry_tools() -> List[str]:
