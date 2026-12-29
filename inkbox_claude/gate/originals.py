@@ -136,6 +136,9 @@ def email_of(row: Dict[str, Any]) -> Dict[str, Any]:
     """One message as {from, from_name, from_address, to, cc, date, subject, body, mailbox}, from whatever names its
     fields have."""
     sender = _people(_first(row, _FROM_KEYS))
+    name = " ".join(str(row.get("from_name") or row.get("sender_name") or "").split())
+    if sender and not sender[0][0] and name and "@" not in name:
+        sender[0] = (name, sender[0][1])        # the name and the address given as two fields
     mailbox = _first(row, _MAILBOX_KEYS)
     if isinstance(mailbox, dict):
         mailbox = mailbox.get("name") or mailbox.get("display_name") or mailbox.get("email") or ""
@@ -321,10 +324,41 @@ def _same_subject(a: str, b: str) -> bool:
     return bool(plain(a)) and plain(a) == plain(b)
 
 
+_LINK_KEYS = ("web_url", "url", "web_link", "webLink", "link", "permalink")
+
+
+def _own_message(item: Dict[str, Any], emails: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The email a task itself points at: the one the task's link to its message leads to. Its own link is that link,
+    or carries the same message id (a mail site's link names its message in a query value or after the #), or its own
+    id is in the task's link."""
+    from urllib.parse import unquote, urlsplit
+    raw = str(item.get("mail_link") or "").strip()
+    if not raw:
+        return None
+    link = unquote(raw)
+    parts = urlsplit(raw)
+    ids = {unquote(p.split("=", 1)[1]) for p in parts.query.split("&") if "=" in p}
+    ids.add(unquote(parts.fragment.rsplit("/", 1)[-1]))
+    ids = {i for i in ids if len(i) >= 16}
+    for e in emails:
+        eid = str(e.get("id") or e.get("message_id") or "").strip()
+        if len(eid) >= 12 and eid in link:
+            return e
+        for k in _LINK_KEYS:
+            theirs = unquote(str(e.get(k) or "").strip())
+            if theirs and (theirs == link or any(i in theirs for i in ids)):
+                return e
+    return None
+
+
 async def deal_email(item: Dict[str, Any], *, reader: Optional[Reader] = None) -> Dict[str, Any]:
-    """A deal-team reply task's email, read by code through the deal-team application's read tools: the deal's emails
-    (newest first), the newest whose subject matches the task's once Re: and Fw: are stripped; else a search of the
-    connected mailbox for the subject."""
+    """A deal-team reply task's email, read by code through the deal-team application's read tools: of the deal's
+    emails (newest first), the one the task's own link points at, else the newest whose subject matches the task's
+    once Re: and Fw: are stripped; else the same two tests on a search of the connected mailbox for the subject.
+
+    Never any other email. On 2026-12-29 a task's subject was the task's own words, no email had them as its subject,
+    and the first hit of the mailbox search (a login-code email, with no sender) went on the card as its original; the
+    email the task was made from was the first of the deal's emails, with the id the task's link carries."""
     call = reader or _feed_call
     server = _deal_server()
     subject = str(item.get("mail_subject") or item.get("title") or "")
@@ -335,9 +369,10 @@ async def deal_email(item: Dict[str, Any], *, reader: Optional[Reader] = None) -
     if slug:
         try:
             emails = _emails_in(_loads(await call(f"mcp__{server}__deal_emails", {"deal": slug, "limit": 20})))
-            found = next((e for e in emails if _same_subject(str(_first(e, _SUBJECT_KEYS) or ""), subject)), None)
+            found = _own_message(item, emails) or next(
+                (e for e in emails if _same_subject(str(_first(e, _SUBJECT_KEYS) or ""), subject)), None)
             if found is None:
-                why = "the deal's emails hold none with its subject"
+                why = "the deal's emails hold neither the one its task points at nor one with its subject"
         except Exception as exc:  # noqa: BLE001
             why = f"the deal's emails could not be read ({type(exc).__name__})"
     if found is None and vendor and subject:
@@ -346,10 +381,10 @@ async def deal_email(item: Dict[str, Any], *, reader: Optional[Reader] = None) -
             emails = _emails_in(_loads(await call(f"mcp__{server}__source_messages",
                                                   {"vendor": vendor, "query": cardrules.bare_subject(subject),
                                                    "limit": 5})))
-            found = next((e for e in emails if _same_subject(str(_first(e, _SUBJECT_KEYS) or ""), subject)),
-                         emails[0] if emails else None)
+            found = _own_message(item, emails) or next(
+                (e for e in emails if _same_subject(str(_first(e, _SUBJECT_KEYS) or ""), subject)), None)
             if found is None:
-                why = why or "a search of the connected mailbox found nothing"
+                why = why or "a search of the connected mailbox found no email with its subject"
         except Exception as exc:  # noqa: BLE001
             why = why or f"the connected mailbox could not be searched ({type(exc).__name__})"
     if found is None:

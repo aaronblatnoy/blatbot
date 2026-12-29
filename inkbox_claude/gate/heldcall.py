@@ -134,7 +134,8 @@ def value_text(value: Any, whole: bool = False) -> str:
     if isinstance(value, (dict, list)):
         text = cardrules.plain_value(value)
     else:
-        text = cardrules.unescape(str(value))
+        from . import askcard
+        text = askcard.html_text(cardrules.unescape(str(value)))     # words given as HTML: the text they read as
     if whole:
         return text.strip()
     text = ownertext.one_line(text)
@@ -142,8 +143,12 @@ def value_text(value: Any, whole: bool = False) -> str:
 
 
 def arg_label(key: str) -> str:
-    """An argument's name in words ("merge_method", "mergeMethod": "Merge method")."""
-    return re.sub(r"[_\W]+", " ", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(key))).strip().capitalize() or "Detail"
+    """An argument's name in words ("merge_method", "mergeMethod": "Merge method"). One that only adds that its words
+    are HTML is named for the words ("body_html", "htmlBody": "Body")."""
+    words = re.sub(r"[_\W]+", " ", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(key))).strip().split()
+    if len(words) > 1:
+        words = [w for w in words if w.lower() != "html"] or words
+    return " ".join(words).capitalize() or "Detail"
 
 
 def arg_lines(args: Dict[str, Any]) -> List[str]:
