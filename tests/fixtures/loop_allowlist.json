@@ -219,7 +219,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_task_command -> <definition>": {
-      "body": "53f50161871767322235b233c1876ccf0ae224ff23ca26093625fc8fcea8c771",
+      "body": "dcfab3b9a32558fb6e4b38ca860a44907e4a579554c6e1885aa43a42089e1a1d",
       "count": 1
     },
     "inkbox_claude/gate/ownerdeferral.py::decide -> <definition>": {
@@ -623,7 +623,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.jev_event -> picker.judge_event": {
-      "body": "d5784c5ed3de71627aeb44a6678de1e3322a688c3eb5a8ab9aa8e0926c9b130d",
+      "body": "499b2606d70a74a6a4f93d01384cb2c98b8c170825b32282335b154fe1dc1fbd",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.jev_knowledge -> picker.judge_vault_tree": {

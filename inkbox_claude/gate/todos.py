@@ -456,7 +456,9 @@ def _task_unit(task: Dict[str, Any], reqs: List[Dict[str, Any]], followups: List
         state = "todo"
     closed_by = ""
     if state == "done":
-        closed_by = "owner" if latest is not None and str(latest.get("state")) in _DECLINED else "work"
+        # A task ended because its last run never got done (gate/task.py settle) lapsed; no work finished it.
+        closed_by = ("owner" if latest is not None and str(latest.get("state")) in _DECLINED else
+                     "lapsed" if latest is not None and str(latest.get("state")) in _NOT_DONE else "work")
     elif state == "todo" and not followups and now - float(task.get("updated_at") or now) > LAPSE_S:
         state, closed_by = "done", "lapsed"
     origin = _origin_of_request(first) if first else {"kind": "followup", "surface": ""}
