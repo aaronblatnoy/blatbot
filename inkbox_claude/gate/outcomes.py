@@ -76,7 +76,9 @@ SEND_MESSAGE_DESCRIPTION = (
     "group chat's name. surface is optional (imessage, telegram, sms, email, whatsapp): without it the surface they "
     f"last used with {_ASSISTANT} is picked. subject is for email only. The answer says where it went. "
     f"Posting in a Telegram group {_ASSISTANT} is in is done here too: to is the group's name. It needs no extra "
-    f"access; the telegram_* tools only read {_OWNER_FIRST}'s personal account and have nothing to do with sending. "
+    f"access. What should come from {_OWNER_FIRST} himself on Telegram (his words or a file, to a person or a chat on "
+    "his own account) is never sent here: mcp__host__telegram_send sends it from his own account, files included; "
+    f"this tool always speaks as {_ASSISTANT}. "
     "SEVERAL FILES FOR ONE PLACE ARE ONE CALL: list every one of them in files; they go together, as one album where the "
     "surface has albums, on one yes. Never one call per file."
 )

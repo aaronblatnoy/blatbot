@@ -720,6 +720,8 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
             "- When the messages are answered by a reply (a question, a fact, a number, a file they "
             "asked HIM for), do that work with read tools first, then the ONE held call is "
             f"mcp__host__telegram_send with chat=\"{chat}\" and text=his reply carrying the result. "
+            "When the reply carries a file (one they asked him for, one the work made), its path goes in files on "
+            "that same call: it reaches them here, from his account, never by email unless they asked for an email. "
             "Never use send_message for this chat; that would come from the assistant, not from him. "
             "Match how he writes in this chat (short, casual if it is casual), no sign-off.\n"
             "- When the work needs research, files built or code first, the one held call is start_agent.\n"
