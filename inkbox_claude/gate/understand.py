@@ -110,6 +110,9 @@ How to read:
      defaults. Ask first only when no reasonable reading exists and a wrong guess would waste real work.
      Only when his words make it wait until something else finishes ("after", "once", "when ... is done", "as soon
      as ... replies"), name that thing in "after".
+     When his words say the day it must be done by ("by Friday", "before tomorrow", "due 1/4"), copy that day, in
+     his words, into "due". When they say how pressing it is ("urgent", "asap", "no rush"), say so in "priority".
+     Leave both out when he said neither: never work one out.
    - "feedback": his words say what is wrong with, or what to change in, an item sent to him (a proof, a clip, a
      photo, a result, a draft). Name that item in refers_to. "fix it", "not quite there yet", "there should be X" on
      it is a clear ask to change that work: never ask which item or what is off.
@@ -148,6 +151,8 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
  "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
  "after": {"ref": "<T78 | R56 | Q34, or reply T78 for a reply on that task>", "what": "<it, in his words>"},
+ "due": "<for work: the day it must be done by, in his own words and only the day ('Friday', 'tomorrow', 'Jan 4'); leave out when he names none>",
+ "priority": "<for work: urgent | high | low, only when his words say so; leave out otherwise>",
  "forward": {"to": "<for forward: the chat's or person's name only>", "items": ["<S12: every file or message to send, by its ref; leave out for the one he replies to>"], "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "send_to": ["<each chat or person his words tell you to send, post or forward something to, by its full name as the
               conversation knows it, the one a draft in it is for when he says to send that; himself never; leave out
@@ -935,6 +940,14 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     out = RouterOutput(task=f"T{task_ref}" if task_ref else "new", task_title=verdict.name)
     task = m.resolve_task(session, out, message=body)
     session._ensure_inbound_on_task(task, body)
+    try:
+        # A deadline or a priority his words state goes on the task (gate/task.py): held to his words in code.
+        from . import task as taskmod
+        said = taskmod.stated(body, d.get("due"), d.get("priority"))
+        if said:
+            m.store.set_task_meta(int(task["id"]), **said)
+    except Exception:  # noqa: BLE001 - the work starts whatever became of its metadata
+        logger.debug("[understand] the stated deadline or priority was not kept", exc_info=True)
     if call.facts_list:
         session._graph_memory = graphmem.block(call.facts_list)
     full, judge, reply = record.sent_views

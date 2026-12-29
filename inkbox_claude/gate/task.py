@@ -13,6 +13,7 @@ Three kinds of metadata, told apart by who keeps them:
 * kept by code when its state changes (STATE_FIELDS): state_from, state_at, state_by, state_event, state_why,
   started_at, closed_at, reopened. Written only by ``moved``. None of them holds a message's words: ``state_event``
   names the ledger line that has them, so a task read in one chat never carries what was said in another.
+  His own message sets the first two when it states them (``stated``): "by Friday", "urgent", "no rush".
 * read back when asked for (``facts``): its kind, where it was asked and by whom, whose it is, its runs, its goal, its
   subtasks, what fires next. Never stored, so it cannot disagree with the record it comes from.
 
@@ -218,6 +219,36 @@ def clean(changes: Dict[str, Any], task_id: int = 0) -> Dict[str, Any]:
 def merged(meta: Dict[str, Any], changes: Dict[str, Any]) -> Dict[str, Any]:
     out = {**meta, **changes}
     return {k: v for k, v in out.items() if v is not None}
+
+
+# -- a deadline and a priority he stated ---------------------------------------------------------------------
+
+_SAID_PRIORITY = {
+    "urgent": re.compile(r"\b(?:urgent(?:ly)?|asap|right away|right now|immediately|top priority|emergency|"
+                         r"drop everything)\b", re.I),
+    "high": re.compile(r"\b(?:important|high priority|priority|first thing|as soon as you can)\b", re.I),
+    "low": re.compile(r"\b(?:no rush|no hurry|whenever|low priority|not urgent|eventually|back ?burner|"
+                      r"when you (?:get|have) (?:a chance|time|a minute))\b", re.I),
+}
+
+
+def stated(message: Any, due: Any = None, priority: Any = None, now: Optional[float] = None) -> Dict[str, Any]:
+    """The deadline and priority a reading of his message named (gate/understand.py), kept only when his own words
+    carry them: the day must stand in his message word for word and be exactly one day (todos.when_day), and the
+    priority must be one his message has the words for. Anything else is dropped: a task's metadata is never a
+    guess."""
+    out: Dict[str, Any] = {}
+    said = " ".join(str(message or "").lower().split())
+    day = " ".join(str(due or "").lower().split()) if isinstance(due, str) else ""
+    if day and re.search(r"(?<![a-z0-9])" + re.escape(day) + r"(?![a-z0-9])", said):
+        from . import todos
+        at = todos.when_day(day, now)
+        if at is not None:
+            out["due_at"] = at
+    level = str(priority or "").strip().lower() if isinstance(priority, str) else ""
+    if level in _SAID_PRIORITY and _SAID_PRIORITY[level].search(said):
+        out["priority"] = level
+    return out
 
 
 # -- the one way a state changes ---------------------------------------------------------------------------
