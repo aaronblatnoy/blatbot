@@ -19,6 +19,8 @@ A fourth, since 2026-12-29 (the owner, shown cards for two tools the table had n
 generally have always allow"): a tool the table does not hold. Its card carries the button, and his tap makes the
 tool's override in the table always allow, so it never asks him twice. Not when its name or its action says it
 sends, merges, deploys, deletes, pays, shares or changes access (_NEVER_UNCLASSIFIED): those stay asked each time.
+The same test is made again on every later call (unclassified_asked_every_time, through toolclass.never_always),
+so the tap never covers a call of that tool whose own action says delete or send.
 
 A rule never covers anything else that is always held, whatever is tapped, said or stored:
 merging or deploying, opening a pull request, starting a code change or an agent, deletes,
@@ -328,24 +330,37 @@ _NEVER_UNCLASSIFIED = (_NEVER | _NEVER_STEP | {
     "send", "sends", "reply", "forward", "message", "messages", "email", "emails", "mail", "sms", "dm", "dms", "text",
     "texts", "notify", "invite", "invites", "share", "shares", "pay", "pays", "payment", "charge", "transfer", "wire",
     "delete", "deletes", "remove", "removes", "destroy", "drop", "purge", "wipe", "revoke", "grant", "restart", "stop",
-    "kill", "run", "exec", "execute", "shell"})
+    "kill", "run", "exec", "execute", "shell", "replace", "replaces", "empty", "archive", "close", "disable"})
+
+
+def unclassified_asked_every_time(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether this call of a tool the table does not hold is asked every time, whatever was tapped, said or stored.
+
+    The one test for both ends: the card (offer, add) and the use (toolclass.never_always, read by permission_of for
+    every call). So an always allow tapped on one call of a tool never lets through a later call of it whose action
+    says delete or send: that call asks again."""
+    from . import hosttools, toolclass
+    if not tool:
+        return True
+    if (tool in toolclass.NEVER_ALWAYS_TOOLS or tool == hosttools.MAC_SHELL_TOOL
+            or tool in hosttools.OWN_CHANGES_ALWAYS_HELD or tool in hosttools.OWN_GOAL_CHANGES
+            or tool in hosttools.OWN_CHANGES_ASKED_WITH_SENDS or tool in hosttools.OWN_SEND_TOOLS):
+        return True
+    args = args or {}
+    if callclass.is_email_send(tool, args):
+        return True
+    toks = set(callclass.tokens(callclass.short_name(tool)))
+    for key in ("action", "operation"):
+        toks |= set(callclass.tokens(str(args.get(key) or "")))
+    return bool(toks & _NEVER_UNCLASSIFIED)
 
 
 def _unclassified_kind(tool: str, verdict: callclass.Verdict, args: Optional[Dict[str, Any]] = None) -> str:
     """"hard" when this held call is of a tool the table has no row for and nothing says it must be asked every time."""
-    from . import hosttools, toolclass
+    from . import toolclass
     if not tool or verdict.kind != toolclass.UNCLASSIFIED_KIND:
         return ""
-    if tool in toolclass.NEVER_ALWAYS_TOOLS or tool == hosttools.MAC_SHELL_TOOL or any(
-            tool in getattr(hosttools, name, ()) for name in (
-                "OWN_CHANGES_ALWAYS_HELD", "OWN_GOAL_CHANGES", "OWN_CHANGES_ASKED_WITH_SENDS", "OWN_SEND_TOOLS")):
-        return ""
-    args = args or {}
-    if callclass.is_email_send(tool, args):
-        return ""
-    toks = set(callclass.tokens(callclass.short_name(tool)))
-    toks |= set(callclass.tokens(str(args.get("action") or args.get("operation") or "")))
-    return "" if toks & _NEVER_UNCLASSIFIED else "hard"
+    return "" if unclassified_asked_every_time(tool, args) else "hard"
 
 
 def _tool_rule_kind(tool: str, verdict: callclass.Verdict, args: Optional[Dict[str, Any]] = None) -> str:

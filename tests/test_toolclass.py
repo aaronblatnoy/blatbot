@@ -328,6 +328,32 @@ def test_a_tool_the_table_does_not_hold_offers_always_allow_and_his_tap_ends_the
     assert permhook.decide(_req(), UNLISTED, {}, [UNLISTED], **_kw(_Manager(table)))[0] == "defer"
 
 
+def test_an_always_allow_tapped_on_one_call_never_covers_a_later_call_that_deletes_or_sends(table):
+    # The tap is on a create; the tool also takes an action that deletes. The stored permission is the tool's, so the
+    # test is made again on each call, with that call's own arguments.
+    from inkbox_claude.gate import alwaysrules
+    tool = "mcp__acme__manage_thing"
+    decide = lambda args: permhook.decide(_req(), tool, args, [tool], **_kw(_Manager(table)))[0]  # noqa: E731
+    assert decide({"action": "create"}) == "defer" and alwaysrules.offer(tool, {"action": "create"})
+    assert alwaysrules.add(table, tool, {"action": "create"}) is not None
+    assert decide({"action": "create"}) == "allow"
+    assert decide({"action": "delete"}) == "defer"
+    assert decide({"operation": "send"}) == "defer"
+    assert decide({"action": "trash"}) == "defer" and decide({"action": "replace"}) == "defer"
+    assert toolclass.permission_of(tool, {"action": "delete"}).value == ASK
+    assert toolclass.permission_of(tool, {"action": "create"}).value == ALWAYS
+    # And one stored by hand for a tool whose name says it removes things lets nothing through.
+    with pytest.raises(ValueError):
+        toolclass.set_override("mcp__acme__delete_record", ALWAYS, by="test", store=table)
+    table.set_setting(toolclass.OVERRIDES_SETTING, '[{"tool": "mcp__acme__delete_record", "rule": "", '
+                                                   '"permission": "always_allow", "set_by": "hand", "set_at": 1}]')
+    settings.invalidate()
+    toolclass.invalidate()
+    assert toolclass.permission_of("mcp__acme__delete_record", {}).value == ASK
+    assert permhook.decide(_req(), "mcp__acme__delete_record", {}, ["mcp__acme__delete_record"],
+                           **_kw(_Manager(table)))[0] == "defer"
+
+
 @pytest.mark.parametrize("tool,args", [
     ("mcp__acme__merge_branch", {}), ("mcp__acme__deploy_site", {}), ("mcp__acme__send_blast_now", {}),
     ("mcp__acme__delete_record", {}), ("mcp__acme__grant_access", {}), ("mcp__acme__pay_invoice", {}),

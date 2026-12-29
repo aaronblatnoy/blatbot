@@ -614,9 +614,16 @@ def class_permission(cls: str) -> str:
     return value if value in CLASS_PERMISSIONS[cls] else DEFAULT_PERMISSION[cls]
 
 
-def never_always(tool: str, c: CallClass) -> bool:
-    """A hard write no permission lets run without his yes (a merge, a deploy, a pull request, an agent)."""
-    return tool in NEVER_ALWAYS_TOOLS or c.kind in NEVER_ALWAYS_KINDS
+def never_always(tool: str, c: CallClass, args: Optional[Dict[str, Any]] = None) -> bool:
+    """A hard write no permission lets run without his yes (a merge, a deploy, a pull request, an agent). For a tool
+    the table does not hold there is no class to go by, so this call's own name and action decide
+    (alwaysrules.unclassified_asked_every_time): one that may send, release, remove, pay or change access asks."""
+    if tool in NEVER_ALWAYS_TOOLS or c.kind in NEVER_ALWAYS_KINDS:
+        return True
+    if c.unclassified:
+        from . import alwaysrules
+        return alwaysrules.unclassified_asked_every_time(tool, args or {})
+    return False
 
 
 def permission_of(tool: str, args: Optional[Dict[str, Any]] = None, c: Optional[CallClass] = None, *,
@@ -632,12 +639,12 @@ def permission_of(tool: str, args: Optional[Dict[str, Any]] = None, c: Optional[
         o = overrides.get(key)
         if o and str(o.get("permission") or "") in CLASS_PERMISSIONS[c.cls]:
             value = str(o["permission"])
-            if value == ALWAYS and never_always(tool, c):
+            if value == ALWAYS and never_always(tool, c, args):
                 value = ASK
             return Permission(value, "override", c.cls, key[1], str(o.get("set_by") or ""),
                               float(o.get("set_at") or 0), "set for this tool" + (" and rule" if key[1] else ""))
     value = class_permission(c.cls)
-    if value == ALWAYS and never_always(tool, c):
+    if value == ALWAYS and never_always(tool, c, args):
         value = ASK
     return Permission(value, "class", c.cls, why=f"the setting for every {CLASS_WORDS[c.cls]}")
 
@@ -793,8 +800,13 @@ def set_override(tool: str, value: Optional[str], *, rule: str = "", by: str, st
     if not any(value in CLASS_PERMISSIONS[c] for c in classes if c in CLASS_PERMISSIONS):
         cls = sorted(classes)[0]
         raise ValueError(f"a {CLASS_WORDS.get(cls, cls)} may be: {', '.join(CLASS_PERMISSIONS.get(cls, ()))}")
-    if value == ALWAYS and never_always(tool, class_of(tool, {}, store=store)):
-        raise ValueError("a merge, a deploy, a pull request or an agent is never always allowed")
+    if value == ALWAYS:
+        whole = class_of(tool, {}, store=store)
+        if never_always(tool, whole):
+            if whole.unclassified and tool not in NEVER_ALWAYS_TOOLS:
+                raise ValueError(f"{short_of(tool)} is not classified yet and its name says it may send, release, "
+                                 "remove, pay or change access, so it is asked each time until it is classified")
+            raise ValueError("a merge, a deploy, a pull request or an agent is never always allowed")
     _save_overrides(store, keep + [{"tool": tool, "rule": rule, "permission": value, "set_by": by,
                                     "set_at": time.time()}])
     return _record(store, by, "override", tool + (f"#{rule}" if rule else ""), before, value, record=record)
