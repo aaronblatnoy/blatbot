@@ -6909,6 +6909,7 @@ class Store:
                              (json.dumps(meta, sort_keys=True), int(task_id)))
             self._db.commit()
         self.notify_change("task", int(task_id))
+        self.notify_change("task_meta", int(task_id))   # its to-do entry is drawn again (gate/todos.py)
         return self.get_task(task_id)  # type: ignore[return-value]
 
     def tasks_for_person(self, raw_key: str, *, open_only: bool = True, limit: int = 8) -> List[Dict[str, Any]]:

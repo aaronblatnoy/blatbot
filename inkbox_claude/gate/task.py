@@ -150,6 +150,7 @@ def _when(value: Any) -> float:
     else:
         from datetime import datetime
         from zoneinfo import ZoneInfo
+        from . import chatreply
         text = str(value).strip()
         try:
             dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
@@ -158,7 +159,7 @@ def _when(value: Any) -> float:
         if dt.tzinfo is None:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
                 dt = dt.replace(hour=23, minute=59)     # a bare day is due by the end of it
-            dt = dt.replace(tzinfo=ZoneInfo("America/New_York"))
+            dt = dt.replace(tzinfo=ZoneInfo(chatreply._default_tz()))
         at = dt.timestamp()
     if not 946684800 <= at <= 4102444800:               # 2000 to 2100: seconds, never milliseconds
         raise ValueError("due_at is not a plausible time")
