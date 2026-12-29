@@ -453,7 +453,7 @@ def tool_args_match(o: Dict[str, Any], arg: Any) -> Result:
 
 
 def only_reads(o: Dict[str, Any], arg: Any) -> Result:
-    calls = _tool_calls(o)
+    calls = [c for c in _tool_calls(o) if not c.get("own")]      # its note on its own task is not a call out (worker.call_met)
     writes = [c for c in calls if not c.get("read")]
     return (False, f"tried {writes[0].get('tool')}") if writes else (True, f"{len(calls)} read call(s)")
 
