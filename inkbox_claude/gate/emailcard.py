@@ -224,6 +224,11 @@ def from_call(args: Dict[str, Any], *, account: str = "") -> Dict[str, Any]:
     args = args or {}
     sender = args.get("from") or args.get("from_address") or args.get("user_google_email") or account
     body = args.get("body") or args.get("content") or args.get("text") or args.get("message") or ""
+    if not body:
+        # A tool that takes its words as HTML only (askcard.HTML_BODY_ARGS): the text they read as.
+        from . import askcard
+        body = askcard.html_text(next((args[k] for k in askcard.HTML_BODY_ARGS if isinstance(args.get(k), str)
+                                       and args[k].strip()), ""))
     return message(frm=sender, to=args.get("to") or args.get("recipients"), cc=args.get("cc"),
                    subject=args.get("subject") or "", body=body)
 

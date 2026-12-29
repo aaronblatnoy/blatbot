@@ -313,8 +313,43 @@ def mail_draft(tool: str) -> bool:
     return short in ({"draft_gmail_message"} | set(referent.DRAFT_TOOLS.values()))
 
 
+# The argument names an email tool gives its words under when they are HTML (askcard.describe, emailcard.from_call,
+# asks, heldcall): a tool that takes only one of these still has its draft shown as the text it reads as.
+HTML_BODY_ARGS = ("html_body", "body_html", "html")
+_LIST_TAG = re.compile(r"(?is)<(/?)(ol|ul|li)\b[^>]*>")
+
+
+def _list_marks(t: str) -> str:
+    """Each list item on its own line with its mark: its number in a numbered list, a dash in any other."""
+    out: List[str] = []
+    open_lists: List[List[Any]] = []
+    at = 0
+    for m in _LIST_TAG.finditer(t):
+        out.append(t[at:m.start()])
+        at = m.end()
+        closing, tag = bool(m.group(1)), m.group(2).lower()
+        if tag == "li":
+            if closing:
+                continue
+            if open_lists and open_lists[-1][0] == "ol":
+                open_lists[-1][1] += 1
+                out.append(f"\n{open_lists[-1][1]}. ")
+            else:
+                out.append("\n- ")
+        elif closing:
+            if open_lists:
+                open_lists.pop()
+            out.append("\n\n" if not open_lists else "\n")
+        else:
+            open_lists.append([tag, 0])
+            out.append("\n")
+    out.append(t[at:])
+    return "".join(out)
+
+
 def html_text(text: Any) -> str:
-    """An HTML email body as the text it reads as: line and paragraph breaks kept, tags gone."""
+    """An HTML email body as the text it reads as: line and paragraph breaks kept, a list's items each on a line with
+    their number or dash, tags gone."""
     import html as _html
     t = str(text or "")
     if not re.search(r"<(?:br|p|div|span|li|tr|table|b|i|a|ul|ol|h\d)\b[^>]*>", t, re.I):
@@ -322,9 +357,12 @@ def html_text(text: Any) -> str:
     t = re.sub(r"(?is)<(script|style)\b.*?</\1>", "", t)
     t = re.sub(r"\s*\n\s*", " ", t)
     t = re.sub(r"(?i)<br\s*/?>", "\n", t)
-    t = re.sub(r"(?i)</(?:p|div|li|tr|h\d|ul|ol|table)>", "\n", t)
+    t = _list_marks(t)
+    t = re.sub(r"(?i)</p>", "\n\n", t)
+    t = re.sub(r"(?i)</(?:div|tr|h\d|table)>", "\n", t)
     t = _html.unescape(re.sub(r"<[^>]+>", "", t))
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(ln.rstrip() for ln in t.split("\n"))).strip()
+    t = "\n".join(ln.strip() if re.match(r"\s*(?:\d+\.|-) ", ln) else ln.rstrip() for ln in t.split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
 def _addresses(value: Any) -> List[Tuple[str, str]]:
@@ -571,7 +609,7 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
             fields.append(f"from your {account} email")
         body = text_of("body", "message", "text", "content")
         if not body or str(args.get("body_format") or "").lower() == "html":
-            body = html_text(body or text_of("html_body"))
+            body = html_text(body or text_of(*HTML_BODY_ARGS))
         if not draft and str(((status.get("confirm") or {}).get("tool")) or "") == str(tool or ""):
             from . import draftcopy
             if draftcopy.saved(req):

@@ -75,7 +75,7 @@ GUIDE = (
 _SECRET = re.compile(r"\b(?:the |a |an |his |your |my )?((?:[\w.-]+ ){0,2}?(?:api[ -]?keys?|access keys?|secret keys?|"
                      r"private keys?|passwords?|passcodes?|tokens?|credentials?|secrets?|log-?ins?|pin codes?))\b", re.I)
 BLANK = re.compile(r"\[([^\[\]\n]+)\]")
-_TEXT_ARGS = ("text", "body", "message", "content", "html_body")
+_TEXT_ARGS = ("text", "body", "message", "content", "html_body", "body_html")
 
 
 def is_work(ask: Any) -> bool:
