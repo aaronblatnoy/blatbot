@@ -253,6 +253,14 @@ async def post_task_rename(request: web.Request) -> web.StreamResponse:
     return _json(api.rename_task(_manager(request).store, await _payload(request)))
 
 
+async def post_task_create(request: web.Request) -> web.StreamResponse:
+    return _json(api.create_task(_manager(request), await _payload(request)))
+
+
+async def post_task_state(request: web.Request) -> web.StreamResponse:
+    return _json(await api.set_task_state(_manager(request), await _payload(request)))
+
+
 async def post_task_meta(request: web.Request) -> web.StreamResponse:
     return _json(api.set_task_meta(_manager(request).store, await _payload(request)))
 
@@ -1259,6 +1267,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/media", _endpoint(get_media))
     app.router.add_post("/console/api/tasks/rename", _endpoint(post_task_rename, mutation=True))
     app.router.add_post("/console/api/tasks/meta", _endpoint(post_task_meta, mutation=True))
+    app.router.add_post("/console/api/tasks/create", _endpoint(post_task_create, mutation=True))
+    app.router.add_post("/console/api/tasks/state", _endpoint(post_task_state, mutation=True))
     app.router.add_get("/console/api/pages/preview/{token}", _endpoint(get_page_preview))
     app.router.add_get("/console/api/people", _endpoint(get_people))
     app.router.add_post("/console/api/people", _endpoint(post_people, mutation=True))
@@ -1452,7 +1462,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/workstreams/move", "/console/api/workstreams/archive", "/console/api/workstreams/create", "/console/api/approvals/ledger",
         "/console/api/proofs/open", "/console/api/proofs/picture", "/console/api/proofs/review",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
-        "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/tasks/meta", "/console/api/followups", "/console/api/suggestions",
+        "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/tasks/meta", "/console/api/tasks/create", "/console/api/tasks/state", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/suggestions/not-wanted/undo", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/fact/history", "/console/api/memory/entity", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/fire", "/console/api/goals/talk",

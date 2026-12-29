@@ -783,6 +783,8 @@ def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, 
             continue
         if e.get("closed_at") is not None:
             continue                        # closed stays closed (in the log); a reopened task makes no second entry
+        if u["state"] == "done" and u.get("closed_by") == "lapsed" and (e.get("item") or {}).get("made_task"):
+            u = {**u, "state": "todo", "closed_by": ""}     # a task he made never lapses
         changes: Dict[str, Any] = {}
         if e["source"] == "owner" and u["source"] == "task":
             changes["task_id"] = u["task_id"]
@@ -838,9 +840,12 @@ def _settle_untouched(store: Any, touched: set, now: float, only: Optional[List[
                 continue                    # a card that lapsed unanswered leaves the item his
             by = "owner" if st in _DECLINED else ("lapsed" if st in _NOT_DONE or not st else "work")
         elif e.get("task_id"):
-            t = _rows(store, "SELECT state, updated_at FROM tasks WHERE id = ?", (int(e["task_id"]),))
+            t = _rows(store, "SELECT state, updated_at, meta_json FROM tasks WHERE id = ?", (int(e["task_id"]),))
             if t and str(t[0]["state"]) in ("done", "closed"):
-                by = "work"
+                from . import task as taskmod
+                by = "owner" if taskmod.parse_meta(t[0].get("meta_json")).get("state_by") == "owner" else "work"
+            elif (e.get("item") or {}).get("made_task") and t:
+                pass                        # a task he made never lapses: he or its work ends it
             elif not t or now - float(t[0]["updated_at"] or 0) > LAPSE_S:
                 by = "lapsed"
         elif e["source"] in ("goal", "school", "proof"):
@@ -988,6 +993,11 @@ def check_off(store: Any, todo_id: int, by: str = "owner", now: Optional[float] 
     if e is None or e.get("closed_at") is not None:
         return None
     _close(store, int(e["id"]), by, time.time() if now is None else now)
+    if (e.get("item") or {}).get("made_task") and e.get("task_id") is not None:
+        # The entry of a task he made: checking it off is closing that task (gate/taskcmd.py), by him.
+        task = store.get_task(int(e["task_id"]))
+        if task is not None and task.is_open:
+            store.task_event(int(e["task_id"]), "done", "Closed by the owner: done.", state="done", by="owner")
     return get(store, int(e["id"]))
 
 
@@ -1043,6 +1053,34 @@ def add(store: Any, text: str, workstream: str, *, by: str = "Console", path: st
            "item_json": json.dumps({"run": words}), "due_at": None, "card_request_id": None, "forwarded": "",
            "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
     return get(store, _insert(store, row))  # type: ignore[return-value]
+
+
+def add_for_task(store: Any, task_id: int, *, by: str = "Chat", now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """A task he made himself (gate/taskcmd.py) is on his list at once: his, in the workstream its task has or its
+    words name. It is the task's one entry (a run started on it later is this same entry), it is never forwarded,
+    and it never lapses: he made it, so only he or its work ends it (`made_task`)."""
+    if not enabled() or not ensure(store):
+        return None
+    found = _rows(store, "SELECT * FROM todos WHERE task_id = ? ORDER BY id", (int(task_id),))
+    if found:
+        return _decode(found[0])
+    task = store.get_task(int(task_id))
+    if task is None:
+        return None
+    ws_name = _task_ws_names(store).get(int(task["workstream_id"])) if task.get("workstream_id") is not None else ""
+    title = _clean_title(task.get("title"), 200) or "Task"
+    ws, how = place(config(), task_ws=ws_name or "", title=title)
+    if ws is None:
+        return None
+    now = time.time() if now is None else now
+    row = {"source": "owner", "source_key": f"owner:task:{int(task_id)}", "task_id": int(task_id), "request_id": None,
+           "goal_id": None, "title": title, "workstream": ws, "placed_by": how, "path": "owner", "state": "todo",
+           "origin_json": json.dumps({"kind": "owner", "surface": by}), "depends_json": "[]",
+           "item_json": json.dumps({"made_task": True}), "due_at": None, "card_request_id": None,
+           "forwarded": "his own", "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
+    tid = _insert(store, row)
+    _publish(store, [tid], [], [])
+    return get(store, tid)
 
 
 # -- done by the assistant itself, or forwarded to him ------------------------------------------------------
