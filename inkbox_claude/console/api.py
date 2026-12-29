@@ -1688,13 +1688,111 @@ def create_task(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
                               priority=payload.get("priority"), due_at=payload.get("due_at"))
     except ValueError as exc:
         raise ValidationError(str(exc)) from None
-    return {"ok": True, "id": task.id, "title": task.title, "state": task.state, "meta": task.meta}
+    from ..gate import todos as _todos
+    marks = _todos.marks({"deadline": task.due_at, "overdue": False, "priority": task.priority})
+    return {"ok": True, "id": task.id, "title": task.title, "state": task.state, "meta": task.meta,
+            "said": f"Added T{task.id}: {taskcmd.name_of(task)}{marks}"}
+
+
+# The owner at a coding harness (scripts/task_mcp.py), 2026-12-29: it "should have access to the tasks and be able to
+# manipulate those as blatbot would". These reads and changes go through the run's own tools (gate/tasktools.py,
+# gate/outside.py open_work) and the owner's own commands (gate/taskcmd.py); each answer is `said`, plain text.
+
+_NO_TASK = "No task goes by that. Read the open list for what there is."
+
+
+def _owner_ask() -> Any:
+    """What the run's tools are handed for a change the owner makes himself: his own thread, and no run behind it."""
+    from types import SimpleNamespace
+    from ..gate.manager import OWNER_THREAD
+    return SimpleNamespace(id=None, chat_id=OWNER_THREAD, mode="console", sender="")
+
+
+def _task_named(store: Store, said: Any, *commands: str) -> Tuple[Optional[int], Optional[Dict[str, Any]], str]:
+    """(the task's id, the list entry, why not) for a reference (T12, E12) or the words of a title, looked up as each
+    command would in turn. An entry comes with its task's id when it has one."""
+    from ..gate import taskcmd, tasktools
+    words = " ".join(str(said or "").split())
+    if not words:
+        raise ValidationError("say which task: its T number or the words of its title")
+    entry, task_id = tasktools.find(store, words)
+    if entry is not None or task_id is not None:
+        return task_id, entry, ""
+    for do in commands:
+        found, several, entry = taskcmd.named(store, words, do)
+        if several:
+            return None, None, "Which one?\n" + "\n".join(f"T{int(r['id'])}: {taskcmd.name_of(r)}" for r in several)
+        if found is not None or entry is not None:
+            return (int(found["id"]) if found is not None else None), entry, ""
+    return None, None, _NO_TASK
+
+
+def _task_ref(task_id: Optional[int], entry: Optional[Dict[str, Any]]) -> str:
+    return f"T{int(task_id)}" if task_id is not None else f"E{int((entry or {})['id'])}"
+
+
+async def read_task(manager: Any, said: Any = "", workstream: Any = "") -> Dict[str, Any]:
+    """One task as a run reads it (tasktools.run_read), or his open list as a run reads it when none is named."""
+    from ..gate import outside, tasktools, todos as _todos
+    if not str(said or "").strip():
+        if not _todos.enabled():            # no to-do log here: the index of ongoing tasks a run starts from
+            from ..gate import taskprogress
+            return {"ok": True, "said": "\n".join(taskprogress.index(manager.store)) or "Nothing is open."}
+        return {"ok": True, "said": await outside.open_work({"workstream": workstream}, manager, _owner_ask())}
+    task_id, entry, why = _task_named(manager.store, said, "close", "reopen")
+    if why:
+        return {"ok": False, "said": why}
+    return {"ok": True, "said": await asyncio.to_thread(
+        tasktools.run_read, {"ref": _task_ref(task_id, entry)}, manager, _owner_ask())}
+
+
+_TASK_UPDATE = ("done", "left", "state", "why", "note", "due", "priority", "tags")
+
+
+async def update_task(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Change one task as a run does (tasktools.run_update), by the owner: {"task": "T12" or its words, and any of
+    done, left, state with why, note, due, priority, tags}."""
+    from ..gate import tasktools
+    task_id, entry, why = _task_named(manager.store, payload.get("task"), "close", "reopen")
+    if why:
+        return {"ok": False, "said": why}
+    args = {k: payload[k] for k in _TASK_UPDATE if payload.get(k) is not None}
+    said = await tasktools.run_update({**args, "ref": _task_ref(task_id, entry)}, manager, _owner_ask(), by="owner")
+    return {"ok": True, "said": said}
+
+
+async def _named_task_state(manager: Any, said: Any, action: str) -> Dict[str, Any]:
+    """Close, drop or reopen what a reference or his words name, as his chat command does."""
+    from ..gate import outside, taskcmd, tasktools, todos as _todos
+    if action not in taskcmd.ACTIONS:
+        raise ValidationError(f"the action is one of {', '.join(taskcmd.ACTIONS)}")
+    store, ask = manager.store, _owner_ask()
+    task_id, entry, why = _task_named(store, said, action)
+    if why:
+        return {"ok": False, "said": why}
+    word = {"close": "Closed", "drop": "Dropped", "reopen": "Reopened"}[action]
+    if task_id is None and entry is not None:       # a line on his list with no task of its own
+        if action == "reopen":
+            return {"ok": True, "said": await tasktools.run_update(
+                {"ref": _task_ref(None, entry), "state": "open"}, manager, ask, by="owner")}
+        done = _todos.check_off(store, int(entry["id"]))
+        return {"ok": done is not None, "said": f"{word}: {entry['title']}" if done else f"{entry['title']} is already closed."}
+    task = store.get_task(int(task_id or 0))
+    if outside._shared_task(store, task_id):
+        return {"ok": False, "said": "Not changed: that is a standing thread many asks share, not a task."}
+    if task.is_open == (action == "reopen"):
+        return {"ok": False, "said": f"{taskcmd.name_of(task)} is already {'open' if task.is_open else 'closed'}."}
+    task = await taskcmd.set_state(manager, int(task.id), action, chat_id="owner")
+    return {"ok": True, "id": task.id, "state": task.state, "said": f"{word}: {taskcmd.name_of(task)}"}
 
 
 async def set_task_state(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """The owner closes, drops or reopens a task on the console: {"id": 7, "action": "close" | "drop" | "reopen"}.
+    """The owner closes, drops or reopens a task on the console: {"id": 7, "action": "close" | "drop" | "reopen"}, or
+    by name: {"task": "T7" or its words, "action": ...}.
     Closing ends its runs, cards and timers first, exactly as in a chat (gate/taskcmd.py)."""
     from ..gate import taskcmd
+    if "id" not in payload and "task" in payload:
+        return await _named_task_state(manager, payload.get("task"), str(payload.get("action") or ""))
     try:
         task_id = int(payload.get("id"))
     except (TypeError, ValueError):

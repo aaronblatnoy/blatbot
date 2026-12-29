@@ -129,6 +129,21 @@ def find(store: Any, said: str, *, ended: bool = False) -> Tuple[Optional[Dict[s
     return top[2], []
 
 
+def named(store: Any, what: str, do: str) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """What his words name for one command: (the task, the tasks that fit equally well, a line on his list with no
+    task of its own). All empty when they name nothing."""
+    if do == "reopen":
+        found, several = find(store, what, ended=True)
+    else:
+        found, several = find(store, what)
+        if found is None and not several and do == "status":
+            found, several = find(store, what, ended=True)
+    entry = None
+    if found is None and not several and do in ("close", "drop") and todos.enabled():
+        entry = todos.find_open(store, what)
+    return found, several, entry
+
+
 # -- the operations: every surface calls these ----------------------------------------------------------------
 
 def _said_priority(text: str) -> Optional[str]:
@@ -251,14 +266,7 @@ async def handle(manager: Any, session: Any, text: str) -> bool:
     several: List[Dict[str, Any]] = []
     entry = None
     if do != "create":
-        if do == "reopen":
-            found, several = find(store, what, ended=True)
-        else:
-            found, several = find(store, what)
-            if found is None and not several and do == "status":
-                found, several = find(store, what, ended=True)
-        if found is None and not several and do in ("close", "drop") and todos.enabled():
-            entry = todos.find_open(store, what)        # a line on his list with no task of its own
+        found, several, entry = named(store, what, do)
         if found is None and not several and entry is None:
             return False                                # his words name no task: an ordinary message
     try:
