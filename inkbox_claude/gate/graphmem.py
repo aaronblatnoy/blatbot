@@ -543,6 +543,24 @@ def record_result(chat_id: str, note: str, *, message_id: int, created_at: Any, 
     return False
 
 
+def queue_payload(payload: Dict[str, Any]) -> bool:
+    """Hand one prepared item to this instance's own graph without waiting for it (the worker posts it). False when
+    the graph is off, is the team brain or the local one, or the item fails its kind's check. Never raises."""
+    try:
+        if _team_brain() or _local() or not enabled() or payload.get("group_id") != SHARED_GROUP:
+            return False
+        if not check_payload(payload):
+            return False
+        _queue.put_nowait(payload)
+        _ensure_worker()
+        return True
+    except queue.Full:
+        _log_error("write", RuntimeError("queue full"))
+    except Exception as exc:  # noqa: BLE001
+        _log_error("write", exc)
+    return False
+
+
 def check_payload(payload: Dict[str, Any]) -> bool:
     """mempointer.check with one log line on a refusal: a pointer-kind payload without its pointer is dropped."""
     ok, why = mempointer.check(payload)

@@ -74,6 +74,13 @@ def _writers(tmp_path, monkeypatch):
         "savedtexts.graph_payload": savedtexts.graph_payload({"id": 5, "title": "My bio", "text": "Sam builds things.",
                                                               "created_at": T0}),
     }
+    from inkbox_claude.gate import taskgraph
+    from inkbox_claude.gate.store import Store
+    store = Store(str(tmp_path / "tasks.db"))
+    tid = int(store.create_task("Send Dana the figures", [])["id"])
+    store.set_task_progress(tid, {"done": ["Found the figures"], "left": ["Send them"], "by": "run", "at": T0})
+    store.set_task_state(tid, "done", by="owner")
+    out["taskgraph.payload"] = taskgraph.payload(store, store.get_task(tid))
     posted = []
     monkeypatch.setattr(graphmem, "backend", lambda: "graphiti")
     monkeypatch.setattr(graphmem, "enabled", lambda: True)
@@ -93,7 +100,7 @@ def test_the_kinds_table_says_what_each_kind_keeps():
             assert not k.system
     assert {p for p, k in mempointer.KINDS.items() if k.keep == "pointer"} == {
         "msg", "task", "gmail", "tgacct", "claude", "wa", "granola"}
-    assert {p for p, k in mempointer.KINDS.items() if k.keep == "whole"} == {"text", "dream", "memory"}
+    assert {p for p, k in mempointer.KINDS.items() if k.keep == "whole"} == {"text", "dream", "memory", "taskcard"}
     # His breakdown of memory types: his four kinds are the keys of TYPES, and every row names one of them, or says
     # it is only a pointer, or that his list has no place for it yet.
     assert set(mempointer.TYPES) == {"instructions", "about_him", "told_him", "task_progress"}
@@ -124,7 +131,7 @@ def test_no_writer_is_left_out_of_the_walk(tmp_path, monkeypatch):
     """A module that builds a graph payload ({"group_id": ..., "messages": [...]}) must be one of the walked writers."""
     walked = {"inkbox_claude/gate/graphmem.py", "inkbox_claude/mailledger.py", "inkbox_claude/accountledger.py",
               "inkbox_claude/whatsappledger.py", "inkbox_claude/gate/claudeledger.py", "inkbox_claude/gate/meetingnotes.py",
-              "inkbox_claude/gate/savedtexts.py", "inkbox_claude/gate/dream.py"}
+              "inkbox_claude/gate/savedtexts.py", "inkbox_claude/gate/dream.py", "inkbox_claude/gate/taskgraph.py"}
     found = set()
     for path in (ROOT / "inkbox_claude").rglob("*.py"):
         if re.search(r"""['"]group_id['"]\s*:[^\n]*['"]messages['"]\s*:""", path.read_text(encoding="utf-8")):

@@ -188,8 +188,15 @@ def run_read(args: Dict[str, Any], manager: Any, request: Any) -> str:
             why = (f.get("state") or {}).get("state_why")
             if why:
                 out.append(f"  its state was set by {(f.get('state') or {}).get('state_by')}: {why}")
-            from . import taskprogress
-            out += ["  " + x for x in taskprogress.lines_of(store.get_task(int(task_id)))]
+            from . import taskgraph, taskprogress
+            whole = store.get_task(int(task_id))
+            out += ["  " + x for x in taskprogress.lines_of(whole)]
+            mark = (whole.meta or {}).get(taskmod.GRAPH) or {}
+            if mark.get("at"):
+                out.append(f"  in memory: its card, as it stood {_day(mark['at'])}")
+            held = taskgraph.related(store, whole)
+            if held:
+                out += ["  what memory holds about it:"] + ["    " + x for x in held]
             out += [f"  - {_day(ev['created_at'])} {ev['kind']}: {str(ev['text'])[:400]}" for ev in t.get("events") or []]
             if f.get("links"):
                 out.append("  links: " + ", ".join(f["links"][:6]))
