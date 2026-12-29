@@ -21,7 +21,7 @@ TAGGED = f'<b>Lunch near Elm Park</b>\n\n• <b>Cafe One:</b> <i>warm</i> &amp; 
 MARKDOWN = f"**Lunch near Elm Park**\n\n- **Cafe One:** _warm_ & open, [menu]({LINK})\n- Two"
 SHOWN = {
     "email": f"Lunch near Elm Park\n\n• Cafe One: warm & open, menu ({LINK})\n• Two",
-    "imessage": f"*Lunch near Elm Park*\n\n• *Cafe One:* warm & open, menu ({LINK})\n• Two",
+    "imessage": f"Lunch near Elm Park\n\n• Cafe One: warm & open, menu ({LINK})\n• Two",
     "whatsapp": f"*Lunch near Elm Park*\n\n• *Cafe One:* _warm_ & open, menu ({LINK})\n• Two",
     "sms": f"Lunch near Elm Park\n\n• Cafe One: warm & open, menu ({LINK})\n• Two",
     "voice": "Lunch near Elm Park\n\nCafe One: warm & open, menu\nTwo",
@@ -119,7 +119,10 @@ def test_the_writer_is_told_its_channels_markup():
     for ch in channels.CHANNELS.values():
         assert ch.markup.said in channels.form(ch)
         assert ch.markup.said in replydraft.direct_system(ch) or channels.form(ch) in replydraft.direct_system(ch)
-    assert "*bold*" in channels.form(channels.get("imessage")) and "<b>" not in channels.form(channels.get("imessage"))
+    # iMessage shows an asterisk as an asterisk (2026-12-29: "i want those gone"): its writer is told to use none.
+    said = channels.form(channels.get("imessage"))
+    assert "no asterisks" in said and "*bold*" not in said and "<b>" not in said
+    assert "*" not in channels.render("imessage", "*Yes, it does*\n\n• *Works with your stack:* it does.")
     assert channels.markup_line("imessage") == f"Formatting on iMessage: {channels.get('imessage').markup.said}."
 
 
@@ -141,4 +144,4 @@ def test_a_run_is_told_the_markup_of_the_chat_it_answers(tmp_path, monkeypatch):
                   scopes=["web"], prompt="m", prompt_sha256=sha256("m"), state="approved", revision=0, status=None,
                   raw_output=None, created_at=0, updated_at=0)
     asyncio.run(executor.Executor(mcp_server=None, cwd=str(tmp_path)).run(req, context="", prior_work=""))
-    assert "Formatting on iMessage: *bold*" in seen["prompt"]
+    assert "Formatting on iMessage: plain words only" in seen["prompt"]

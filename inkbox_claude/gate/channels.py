@@ -15,7 +15,9 @@ or a prompt; they all read this table:
   have and the card shows, are each refused;
 * the check of every drafted response (gate/replydraft.py problems);
 * the markup of every message that goes out (`markup`, render): how bold, italic, links and lists are written there. The
-  owner, 2026-12-24, of a group that read "<b>" on iMessage: "for imessage it's * that bolds not <b>";
+  owner, 2026-12-24, of a group that read "<b>" on iMessage: "for imessage it's * that bolds not <b>". iMessage shows
+  an asterisk as an asterisk, though, so every answer there carried them; 2026-12-29, of one such answer: "you still
+  haven't fixed the embellishments. i want those gone." A message on iMessage is plain words: no mark of any kind;
 * the system prompt of whatever writes a response (gate/arrive.py system_for, gate/replydraft.py direct_system): form().
 
 Which channel a thing is on is read from its record, never guessed from its words: the request's mode, the item's or
@@ -108,7 +110,7 @@ CHANNELS: Dict[str, Channel] = {c.key: c for c in (
                 "*", "_", "~", said="*bold* with one asterisk on each side, _italic_, \"• \" for a list; no tags")),
     Channel("imessage", "iMessage", reply="an iMessage chat reply", kind="text", title="Send an iMessage to {who}",
             send="Send on iMessage", markup=Markup(
-                "*", said="*bold* with one asterisk on each side, \"• \" for a list; no tags and no other marks")),
+                said="plain words only: no asterisks, no tags, no Markdown, nothing marked as bold; \"• \" for a list")),
     Channel("sms", "text", "text", on="text message", reply="a text message", title="Text {who}", send="Send text",
             markup=PLAIN),
     Channel("voice", "phone call", reply="something said on a phone call", kind="call", title="Call {who}", send="Call",

@@ -42,10 +42,10 @@ def status_answer(manager, sent, question="status?"):
 
 
 def header(text):
-    """The header line, in iMessage's own bold (gate/channels.py: one asterisk on each side)."""
+    """The header line: plain on iMessage, which shows an asterisk as an asterisk (gate/channels.py)."""
     line = text.split("\n", 1)[0].strip()
-    assert line.startswith("*") and line.endswith("*"), line
-    return line[1:-1]
+    assert "*" not in line, line
+    return line
 
 
 def bullets(text):
