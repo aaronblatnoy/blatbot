@@ -50,6 +50,13 @@ Siloed: a list, a context and a chat answer hold one workstream's entries only. 
 file marks stealth is never named in a group; the to-do commands answer only in his own chats.
 
 States: todo, doing, waiting (on him), done. A closed entry leaves the list and stays in the log.
+
+Order and what an entry shows (the owner, 2026-12-28: with a task as an object with metadata "we can keep a good
+to do list"). An entry reads its task's metadata (gate/task.py): its deadline, its priority and its tags; an entry
+with no task keeps the same two on itself (`set_meta`). The list is ordered by what cannot wait, in code (`urgency`):
+overdue first, then urgent, then due within two days, then high priority, then the rest as before (waiting on him,
+to do, doing; newest first), low priority last. Each entry also says how many days it has been open. With no
+deadline and no priority set anywhere the order is exactly the old one.
 """
 from __future__ import annotations
 
@@ -911,8 +918,12 @@ def touch(store: Any, kind: str, key: Any, now: Optional[float] = None) -> Dict[
 
 
 def _on_change(store: Any, kind: str, key: Any) -> None:
-    if store in _LIVE_STORES:
-        touch(store, kind, key)
+    if store not in _LIVE_STORES:
+        return
+    if kind == "task_meta":                 # its deadline, priority or tags: the entry's row is the same, its line is not
+        _publish(store, [], _linked(store, "task", key), [])
+        return
+    touch(store, kind, key)
 
 
 def _publish(store: Any, created: List[int], changed: List[int], closed: List[int]) -> None:
@@ -1264,20 +1275,87 @@ async def start(manager: Any, todo_id: int) -> bool:
 # -- one workstream at a time ----------------------------------------------------------------------------
 
 STATE_WORDS = {"todo": "to do", "doing": "doing", "waiting": "waiting on you", "done": "done"}
+PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+SOON_S = 2 * 86400.0                # "due soon": a deadline within two days
+META_FIELDS = ("priority", "due_at")   # what he may set on an entry
 
 
-def _order(e: Dict[str, Any]) -> Tuple[int, float]:
+def _task_meta(store: Any, task_ids: Any) -> Dict[int, Dict[str, Any]]:
+    """Each named task's metadata (gate/task.py), in one read per 400."""
+    from . import task as taskmod
+    ids = sorted({int(t) for t in task_ids if t is not None})
+    out: Dict[int, Dict[str, Any]] = {}
+    for at in range(0, len(ids), 400):
+        part = ids[at:at + 400]
+        for r in _rows(store, f"SELECT id, meta_json FROM tasks WHERE id IN ({_marks(part)})", tuple(part)):
+            out[int(r["id"])] = taskmod.parse_meta(r.get("meta_json"))
+    return out
+
+
+DEADLINE_SOURCES = ("school", "promise", "goal")
+
+
+def _own_deadline(e: Dict[str, Any]) -> Optional[float]:
+    """The deadline an entry's own row holds, or None. Its `due_at` column is one only for an assignment, a promise
+    of his and a goal's step. For an ask it is when its follow-up next looks, and for an item a watched source
+    brought it is when that item arrived or happens (a message's time, a meeting's start): neither is a deadline.
+    A watched item with a due date of its own keeps that."""
+    if e.get("source") in DEADLINE_SOURCES:
+        return float(e["due_at"]) if e.get("due_at") else None
+    raw = (e.get("item") or {}).get("item")
+    if isinstance(raw, dict) and raw.get("due_date"):
+        from .feeds import due_epoch
+        return due_epoch(raw["due_date"]) or None
+    return None
+
+
+def carried(e: Dict[str, Any], meta: Optional[Dict[str, Any]], now: float) -> Dict[str, Any]:
+    """What an entry carries beyond its row: its deadline, whether that has passed, its priority, its tags and how
+    long it has been open. The deadline is its task's, else the one set on the entry, else the entry's own when
+    that is a real one (`_own_deadline`)."""
+    meta, item = meta or {}, e.get("item") or {}
+    deadline = meta.get("due_at") or item.get("due_at") or _own_deadline(e)
+    priority = str(meta.get("priority") or item.get("priority") or "normal")
+    open_ = e.get("closed_at") is None
+    return {"deadline": float(deadline) if deadline else None,
+            "overdue": bool(open_ and deadline and float(deadline) < now),
+            "priority": priority if priority in PRIORITY_RANK else "normal",
+            "tags": list(meta.get("tags") or []),
+            "open_days": int(max(0.0, (e.get("closed_at") or now) - float(e.get("created_at") or now)) // 86400)}
+
+
+def urgency(e: Dict[str, Any], now: float) -> int:
+    """Where an entry stands in the list, by rule: 0 overdue, 1 urgent, 2 due within two days, 3 high priority,
+    4 everything else, 5 low priority."""
+    deadline, rank = e.get("deadline"), PRIORITY_RANK.get(str(e.get("priority")), 2)
+    if deadline and deadline < now:
+        return 0
+    if rank == 0:
+        return 1
+    if deadline and deadline - now <= SOON_S:
+        return 2
+    return {1: 3, 3: 5}.get(rank, 4)
+
+
+def _order(e: Dict[str, Any], now: Optional[float] = None) -> Tuple[int, float, int, float]:
+    now = time.time() if now is None else now
     rank = {"waiting": 0, "todo": 1, "doing": 2}.get(str(e.get("state")), 3)
-    return rank, -float(e.get("created_at") or 0)
+    level = urgency(e, now)
+    by_deadline = float(e.get("deadline") or 0) if level in (0, 2) else 0.0   # soonest first, where a deadline ranks it
+    return level, by_deadline, rank, -float(e.get("created_at") or 0)
 
 
 def view(store: Any, workstream: Optional[str], *, closed: bool = False) -> List[Dict[str, Any]]:
     """One workstream's entries as the console and the chat show them: each with its state, its path, where
     it came from and the titles of what it depends on (from the same workstream only)."""
     from . import deps as _waits
+    now = time.time()
     rows = entries(store, workstream, closed=closed)
+    metas = _task_meta(store, [e.get("task_id") for e in rows])
+    rows = [{**e, **carried(e, metas.get(int(e["task_id"])) if e.get("task_id") is not None else None, now)}
+            for e in rows]
     if not closed:
-        rows.sort(key=_order)
+        rows.sort(key=lambda e: _order(e, now))
     keys = {k for e in rows for k in e.get("depends") or []}
     dep: Dict[str, Dict[str, Any]] = {}
     if keys:
@@ -1292,6 +1370,8 @@ def view(store: Any, workstream: Optional[str], *, closed: bool = False) -> List
                     "due_at": e.get("due_at"), "created_at": e["created_at"], "updated_at": e["updated_at"],
                     "closed_at": e.get("closed_at"), "closed_by": e.get("closed_by") or "",
                     "task_id": e.get("task_id"), "goal_id": e.get("goal_id"),
+                    "deadline": e["deadline"], "overdue": e["overdue"], "priority": e["priority"], "tags": e["tags"],
+                    "open_days": e["open_days"],
                     "comment": (e.get("item") or {}).get("comment") or "",
                     "depends_on": [{"id": int(d["id"]), "title": d["title"],
                                     "state": "done" if d["closed_at"] is not None else d["state"]} for d in deps],
@@ -1315,7 +1395,87 @@ def listing(store: Any) -> Dict[str, Any]:
 
 
 
+# -- a deadline and a priority on an entry ---------------------------------------------------------------------
+
+def set_meta(store: Any, todo_id: int, **changes: Any) -> Dict[str, Any]:
+    """He sets an entry's priority or deadline (None takes it off). On its task when it has one, so everything that
+    reads the task sees it; on the entry itself when it has none. ValueError when a value is not one."""
+    from . import task as taskmod
+    e = get(store, todo_id)
+    if e is None or e.get("closed_at") is not None:
+        raise ValueError("that to-do is not open")
+    if not changes or any(k not in META_FIELDS for k in changes):
+        raise ValueError(f"an entry takes {' and '.join(META_FIELDS)}")
+    got = taskmod.clean(changes)
+    if e.get("task_id") is not None:
+        store.set_task_meta(int(e["task_id"]), **got)       # its listener draws the entry again
+    else:
+        item = {k: v for k, v in {**(e.get("item") or {}), **got}.items() if v is not None}
+        _write(store, "UPDATE todos SET item_json = ?, updated_at = ? WHERE id = ?",
+               (json.dumps(item), time.time(), int(e["id"])))
+        _publish(store, [], [int(e["id"])], [])
+    return next((x for x in view(store, e["workstream"]) if x["id"] == int(e["id"])), {})
+
+
+def stats(store: Any, now: Optional[float] = None) -> Dict[str, Any]:
+    """The list in numbers, one row per workstream and one for all of it: what is open, overdue, due within two
+    days and waiting on him, whose the open entries are, the oldest open one in days, and what was opened and closed
+    in the last seven days (closed by work, by him, or lapsed). Counted from the log; nothing is stored."""
+    now = time.time() if now is None else now
+    week = now - 7 * 86400
+    open_rows = entries(store, None, limit=5000)
+    metas = _task_meta(store, [e.get("task_id") for e in open_rows])
+    blank = lambda: {"open": 0, "overdue": 0, "due_soon": 0, "waiting": 0, "yours": 0, "mine": 0, "oldest_days": 0,  # noqa: E731
+                     "opened_7d": 0, "closed_7d": 0, "closed_by": {}}
+    out: Dict[str, Dict[str, Any]] = {n or UNSORTED_NAME: blank() for n in names() + [UNSORTED]}
+    total = blank()
+    for e in open_rows:
+        c = carried(e, metas.get(int(e["task_id"])) if e.get("task_id") is not None else None, now)
+        for row in (out.setdefault(e["workstream"] or UNSORTED_NAME, blank()), total):
+            row["open"] += 1
+            row["overdue"] += int(c["overdue"])
+            row["due_soon"] += int(bool(c["deadline"]) and not c["overdue"] and c["deadline"] - now <= SOON_S)
+            row["waiting"] += int(e["state"] == "waiting")
+            row["yours" if e["path"] == "owner" else "mine"] += 1
+            row["oldest_days"] = max(row["oldest_days"], c["open_days"])
+    for r in _rows(store, "SELECT workstream, created_at, closed_at, closed_by FROM todos WHERE created_at > ? OR closed_at > ?",
+                   (week, week)):
+        for row in (out.setdefault(r["workstream"] or UNSORTED_NAME, blank()), total):
+            row["opened_7d"] += int(float(r["created_at"] or 0) > week)
+            if r["closed_at"] is not None and float(r["closed_at"]) > week:
+                row["closed_7d"] += 1
+                by = str(r["closed_by"] or "work")
+                row["closed_by"][by] = row["closed_by"].get(by, 0) + 1
+    return {"all": total, "workstreams": out}
+
+
 # -- his list in chat --------------------------------------------------------------------------------------
+
+def _day(ts: float, now: float) -> str:
+    """A deadline's day in words: today, tomorrow, the weekday inside a week, else the date."""
+    from . import chatreply
+    day, today = chatreply._local(ts, "").date(), chatreply._local(now, "").date()
+    gap = (day - today).days
+    if gap in (0, 1):
+        return ("today", "tomorrow")[gap]
+    if 1 < gap < 7:
+        return day.strftime("%a")
+    return f"{day.strftime('%b')} {day.day}" + (f", {day.year}" if day.year != today.year else "")
+
+
+def marks(e: Dict[str, Any], now: Optional[float] = None) -> str:
+    """What an entry's line says of its deadline and priority, or "": " · overdue 2d", " · due Fri", " · urgent"."""
+    now = time.time() if now is None else now
+    out = ""
+    if e.get("overdue"):
+        days = int((now - float(e["deadline"])) // 86400)
+        out += " · overdue" + (f" {days}d" if days else "")
+    elif e.get("deadline"):
+        out += f" · due {_day(float(e['deadline']), now)}"
+    if e.get("priority") in ("urgent", "high", "low"):
+        out += f" · {e['priority']}"
+    return out
+
 
 def chat_list(store: Any, workstream: str, limit: int = 8) -> str:
     """The short answer to "what's on my list for <workstream>": that list itself, nothing of another's."""
@@ -1324,9 +1484,10 @@ def chat_list(store: Any, workstream: str, limit: int = 8) -> str:
     if not rows:
         return f"{shown}: nothing open."
     lines = [shown]
+    now = time.time()
     for e in rows[:limit]:
         whose = "" if e["state"] == "waiting" else (" · yours" if e["path"] == "owner" else " · mine")
-        lines.append(f"• {e['title']} · {STATE_WORDS.get(e['state'], e['state'])}{whose}")
+        lines.append(f"• {e['title']} · {STATE_WORDS.get(e['state'], e['state'])}{whose}{marks(e, now)}")
     if len(rows) > limit:
         lines.append(f"+{len(rows) - limit} on the console")
     return "\n".join(lines)
@@ -1368,9 +1529,54 @@ _DONE = re.compile(r"^(?:done with|finished|i(?:'|’)?ve done|i did|check off|t
                    r"(?P<what>.+?)\s*[.!]*$|^(?:mark\s+)?(?P<what2>.+?)\s+(?:as\s+)?(?:is\s+)?done\s*[.!]*$", re.I)
 
 
+_DUE = re.compile(r"^(?P<what>.+?)\s+(?:is\s+|are\s+)?due\s+(?:on\s+|by\s+)?(?P<when>[\w/,\- ]{2,40}?)\s*[.!]*$", re.I)
+_NO_DUE = re.compile(r"^(?P<what>.+?)\s+(?:has\s+|have\s+)no\s+(?:due date|deadline)\s*[.!]*$", re.I)
+_PRIORITY = re.compile(r"^(?P<what>.+?)\s+(?:is\s+|are\s+)?(?P<p>urgent|not urgent|(?:top|high|normal|low)\s+priority)"
+                       r"\s*[.!]*$", re.I)
+_PRIORITY_WORDS = {"urgent": "urgent", "top priority": "urgent", "high priority": "high", "normal priority": None,
+                   "not urgent": None, "low priority": "low"}
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_DATE = re.compile(rf"^(?:20\d{{2}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?|"
+                   rf"{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+20\d{{2}})?)$", re.I)
+
+
+def when_day(text: str, now: Optional[float] = None) -> Optional[float]:
+    """The end of the day his words name, or None when they are not exactly one day: today, tonight, tomorrow, a
+    weekday (the next one, today included), or a date (2027-01-04, 1/4, Jan 4). A date with no year that has already
+    passed means next year's."""
+    from datetime import datetime, timedelta
+    from . import chatreply
+    from .store import extract_dates
+    now = time.time() if now is None else now
+    said = " ".join(str(text or "").lower().split())
+    today = chatreply._local(now, "")
+    day = None
+    if said in ("today", "tonight", "end of day", "eod"):
+        day = today.date()
+    elif said == "tomorrow":
+        day = today.date() + timedelta(days=1)
+    else:
+        names_ = [w for w in _WEEKDAYS if said in (w, w[:3], w[:4])]
+        if names_:
+            day = today.date() + timedelta(days=(_WEEKDAYS.index(names_[0]) - today.weekday()) % 7)
+        elif _DATE.match(said):
+            found = extract_dates(said, now)
+            if len(found) == 1:
+                day = datetime.strptime(found[0], "%Y-%m-%d").date()
+                if day < today.date() and not re.search(r"20\d{2}|/\d{1,2}/", said):
+                    day = day.replace(year=day.year + 1)
+    if day is None:
+        return None
+    return today.replace(year=day.year, month=day.month, day=day.day, hour=23, minute=59, second=0,
+                         microsecond=0).timestamp()
+
+
 def parse_chat(text: str) -> Optional[Dict[str, Any]]:
-    """His to-do commands, in code: {"do": "list", "ws"} / {"do": "add", "what", "ws"} / {"do": "done", "what"},
-    or None. A workstream must be one of his (resolve) for list and add; "done" needs an open entry to match."""
+    """His to-do commands, in code: {"do": "list", "ws"} / {"do": "add", "what", "ws"} / {"do": "done", "what"} /
+    {"do": "meta", "what", "set"}, or None. A workstream must be one of his (resolve) for list and add; "done" and
+    "meta" ("<x> is due Friday", "<x> is urgent", "<x> has no deadline") need an open entry to match, and a due
+    day must be exactly one day in his words."""
     t = " ".join(str(text or "").split()).strip()
     if not t or t.startswith("#") or len(t) > 300:
         return None
@@ -1387,6 +1593,18 @@ def parse_chat(text: str) -> Optional[Dict[str, Any]]:
     m = _ADD.match(t)
     if m and resolve(m.group("ws")) is not None:
         return {"do": "add", "what": m.group("what").strip(" \"'“”"), "ws": resolve(m.group("ws"))}
+    if not t.endswith("?") and not _QUESTION.match(t):
+        m = _NO_DUE.match(t)
+        if m:
+            return {"do": "meta", "what": m.group("what").strip(" \"'“”"), "set": {"due_at": None}}
+        m = _DUE.match(t)
+        at = when_day(m.group("when")) if m else None
+        if at is not None:
+            return {"do": "meta", "what": m.group("what").strip(" \"'“”"), "set": {"due_at": at}}
+        m = _PRIORITY.match(t)
+        if m:
+            word = " ".join(m.group("p").lower().split())
+            return {"do": "meta", "what": m.group("what").strip(" \"'“”"), "set": {"priority": _PRIORITY_WORDS[word]}}
     m = _DONE.match(t)
     if m and not t.endswith("?") and not _QUESTION.match(t):
         return {"do": "done", "what": (m.group("what") or m.group("what2") or "").strip(" \"'“”")}
@@ -1403,7 +1621,7 @@ async def handle_chat(manager: Any, session: Any, text: str) -> bool:
     if cmd is None:
         return False
     store = manager.store
-    if cmd["do"] == "done" and find_open(store, cmd["what"]) is None:
+    if cmd["do"] in ("done", "meta") and find_open(store, cmd["what"]) is None:
         return False                        # not one of his to-dos: an ordinary message
     try:
         in_group = bool(session.in_group())
@@ -1429,6 +1647,11 @@ async def handle_chat(manager: Any, session: Any, text: str) -> bool:
         e = await add_line(manager, cmd["what"], cmd["ws"] or UNSORTED_NAME, by=surface)
         where = e["workstream"] or UNSORTED_NAME
         text_out = f"Added to {where}: {e['title']}" + (" · on it" if e["state"] == "doing" else " · yours")
+    elif cmd["do"] == "meta":
+        e = find_open(store, cmd["what"])
+        shown = set_meta(store, int(e["id"]), **cmd["set"])
+        said = marks(shown).replace(" · ", "", 1) or ("no deadline" if "due_at" in cmd["set"] else "normal priority")
+        text_out = f"{e['title']} · {said}"
     else:
         e = find_open(store, cmd["what"])
         check_off(store, int(e["id"]))

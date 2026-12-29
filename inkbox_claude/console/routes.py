@@ -585,6 +585,16 @@ async def post_todo_done(request: web.Request) -> web.StreamResponse:
     return _json(todos.done(_manager(request).store, await _payload(request)))
 
 
+async def post_todo_meta(request: web.Request) -> web.StreamResponse:
+    from . import todos
+    return _json(todos.meta(_manager(request).store, await _payload(request)))
+
+
+async def get_todo_stats(request: web.Request) -> web.StreamResponse:
+    from . import todos
+    return await _json_off(todos.stats, _manager(request).store)
+
+
 async def post_todo_add(request: web.Request) -> web.StreamResponse:
     from . import todos
     return _json(await todos.add(_manager(request), await _payload(request)))
@@ -1315,6 +1325,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/todos/done", _endpoint(post_todo_done, mutation=True))
     app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
     app.router.add_post("/console/api/todos/add", _endpoint(post_todo_add, mutation=True))
+    app.router.add_post("/console/api/todos/meta", _endpoint(post_todo_meta, mutation=True))
+    app.router.add_get("/console/api/todos/stats", _endpoint(get_todo_stats))
     app.router.add_get("/console/api/tasks/{id}", _endpoint(get_task))
     app.router.add_get("/console/api/waits", _endpoint(get_waits))
     app.router.add_post("/console/api/waits", _endpoint(post_wait, mutation=True))

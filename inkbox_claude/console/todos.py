@@ -67,6 +67,22 @@ def move(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "workstream": row["workstream"] or todo_log.UNSORTED_NAME}
 
 
+def meta(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """He sets an entry's priority or deadline: {"id": 7, "priority": "high", "due_at": "2027-01-04"}; null takes
+    one off. It lands on the entry's task when it has one (gate/todos.py set_meta)."""
+    from .api import ValidationError
+    changes = {k: v for k, v in payload.items() if k != "id"}
+    try:
+        row = todo_log.set_meta(store, _id(payload), **changes)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "entry": _shown(row) if row else {}}
+
+
+def stats(store: Any) -> Dict[str, Any]:
+    return todo_log.stats(store)
+
+
 async def add(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     """A line he adds on the console: one the assistant may do itself starts at once, the rest stays his."""
     from .api import ValidationError
