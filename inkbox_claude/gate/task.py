@@ -24,7 +24,8 @@ closed (only the owner, or a new request on it, does).
 ``settle`` ends what nothing will carry on. A no, a lapsed ask and a failed run each leave their task open on purpose,
 so that "try again" joins it; nothing ever came back to end it. A task whose last run ended that way, with nothing live,
 timed, scheduled, linked to an open goal or waiting on it, takes the state its last run says once it has been quiet for
-long enough. It keeps its place in time (``updated_at``), sends nothing and starts nothing.
+long enough. It keeps its place in time (``updated_at``), sends nothing and starts nothing. A task something still
+carries stays open, but is no longer called running once no run of it is alive.
 """
 
 from __future__ import annotations
@@ -428,9 +429,15 @@ def settle(store: Any, now: Optional[float] = None, *, dry_run: bool = False) ->
         runs.setdefault(int(r["task_id"]), []).append(str(r["state"]))
     for t in _rows(store, f"SELECT id, title, state, updated_at FROM tasks WHERE state IN {OPEN_STATES_SQL} ORDER BY id"):
         tid = int(t["id"])
-        if tid in held or str(t["title"] or "").strip().lower() in system:
+        if str(t["title"] or "").strip().lower() in system:
             continue
-        end = ending(str(t["state"]), float(t["updated_at"]), runs.get(tid, []), now)
+        if tid in held:
+            # Something still carries it, so it stays open. It is not "running", though, when no run of it is alive.
+            mine = runs.get(tid, [])
+            end = (("open", "no run of it is alive") if str(t["state"]) == "running" and mine
+                   and all(s in _REQUEST_ENDED for s in mine) and now - float(t["updated_at"]) > RUNNING_GRACE_S else None)
+        else:
+            end = ending(str(t["state"]), float(t["updated_at"]), runs.get(tid, []), now)
         if end is None:
             continue
         if dry_run or store.set_task_state(tid, end[0], why=end[1], touch=False):

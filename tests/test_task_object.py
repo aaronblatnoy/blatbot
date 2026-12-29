@@ -158,6 +158,27 @@ def test_a_task_something_still_carries_is_left(store):
     assert taskmod.settle(store) == []
 
 
+def test_a_carried_task_with_no_run_alive_is_open_not_running(store):
+    tid = store.create_task("Book the room")["id"]
+    rid = _run(store, tid, "failed").id
+    store.add_followup(task_id=tid, request_id=rid, chat_id="c1", requester="Lee", scopes=[], due_at=time.time() + DAY,
+                       note="look again")
+    store.set_task_state(tid, "running")
+    _age(store, tid, 0.01)
+    assert taskmod.settle(store) == []                  # a run being picked up again is given an hour
+    _age(store, tid, 3)
+    (got,) = taskmod.settle(store)
+    t = store.get_task(tid)
+    assert (got["was"], got["state"], t.state, t.is_open) == ("running", "open", "open", True)
+    assert t.meta["state_why"] == "no run of it is alive" and taskmod.settle(store) == []
+    live = store.create_task("Still at work")["id"]
+    store.add_followup(task_id=live, request_id=_run(store, live, "running").id, chat_id="c1", requester="Lee", scopes=[],
+                       due_at=time.time() + DAY, note="look again")
+    store.set_task_state(live, "running")
+    _age(store, live, 3)
+    assert taskmod.settle(store) == [] and store.get_task(live).state == "running"
+
+
 def test_facts_are_read_from_the_records(store):
     tid = store.create_task("Book the room")["id"]
     store.task_event(tid, "inbound", "can you book it?", chat_id="c1", mode="email")
