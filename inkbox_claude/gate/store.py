@@ -6912,6 +6912,19 @@ class Store:
         self.notify_change("task_meta", int(task_id))   # its to-do entry is drawn again (gate/todos.py)
         return self.get_task(task_id)  # type: ignore[return-value]
 
+    def set_task_progress(self, task_id: int, note: Optional[Dict[str, Any]]) -> Optional[Task]:
+        """Keep a task's progress note (gate/taskprogress.py: what is done, what is left). None takes it off."""
+        with self._lock:
+            row = self._db.execute("SELECT meta_json FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+            if row is None:
+                return None
+            meta = taskmod.merged(taskmod.parse_meta(row["meta_json"]), {taskmod.PROGRESS: note or None})
+            self._db.execute("UPDATE tasks SET meta_json=? WHERE id=?",
+                             (json.dumps(meta, sort_keys=True), int(task_id)))
+            self._db.commit()
+        self.notify_change("task", int(task_id))
+        return self.get_task(task_id)
+
     def tasks_for_person(self, raw_key: str, *, open_only: bool = True, limit: int = 8) -> List[Dict[str, Any]]:
         """Tasks this person is a participant of, most recently touched first."""
         keys = self.person_keys(raw_key)

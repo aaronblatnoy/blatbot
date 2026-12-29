@@ -6,7 +6,7 @@ The owner (2026-12-28), told that a task was a bare database row anything could 
 ``Task`` is what ``Store.get_task`` and every list built on it return. It is a dict, so code that reads ``t["title"]``
 goes on as before, with its fields as attributes and its metadata parsed (``meta``).
 
-Three kinds of metadata, told apart by who keeps them:
+Four kinds of metadata, told apart by who keeps them:
 
 * set on it (FIELDS): priority, due_at, tags, parent_id, links. Checked in code by ``clean``; written only by
   ``Store.set_task_meta``.
@@ -14,6 +14,8 @@ Three kinds of metadata, told apart by who keeps them:
   started_at, closed_at, reopened. Written only by ``moved``. None of them holds a message's words: ``state_event``
   names the ledger line that has them, so a task read in one chat never carries what was said in another.
   His own message sets the first two when it states them (``stated``): "by Friday", "urgent", "no rush".
+* kept by its runs (PROGRESS): its progress note, what is done and what is left (gate/taskprogress.py). Written only
+  by ``Store.set_task_progress``.
 * read back when asked for (``facts``): its kind, where it was asked and by whom, whose it is, its runs, its goal, its
   subtasks, what fires next. Never stored, so it cannot disagree with the record it comes from.
 
@@ -40,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 PRIORITIES = ("low", "normal", "high", "urgent")
 FIELDS = ("priority", "due_at", "tags", "parent_id", "links")
+PROGRESS = "progress"           # the key of a task's progress note in its metadata (gate/taskprogress.py)
 STATE_FIELDS = ("state_from", "state_at", "state_by", "state_event", "state_why", "started_at", "closed_at", "reopened")
 ENDED_STATES = ("done", "failed", "closed")
 

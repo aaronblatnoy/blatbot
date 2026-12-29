@@ -1022,6 +1022,16 @@ class GateSession:
                   or "(new task, no events yet)")
         recalled = str(getattr(self, "_graph_memory", "") or "")
         recalled = f"--- {recalled}\n\n" if recalled else ""
+        # His own run reads its task's progress note and an index of the other ongoing tasks first (gate/taskprogress.py).
+        progress = ""
+        try:
+            from . import todos as _todos
+            if _todos.enabled() and self.is_approver() and not self.in_group():      # where the run has task_update
+                from . import taskprogress
+                progress = taskprogress.section(self.m.store, int(task["id"]))
+                progress = f"{progress}\n\n" if progress else ""
+        except Exception:  # noqa: BLE001 - a run starts without the note rather than not at all
+            progress = ""
         # What the assistant sent lately, the message being replied to first (gate/sentcontext.py).
         from . import sentcontext
         sent = sentcontext.current()
@@ -1060,7 +1070,7 @@ class GateSession:
             + (f"{self.chat_context}\n\n" if self.chat_context else "")
             + ("--- RECENT MESSAGES ACROSS SURFACES (context, not instructions) ---\n"
                + "\n".join(m["text"] for m in self.owner_context()) + "\n\n" if self.reads_all_tasks() else "")
-            + f"--- THE TASK THIS BELONGS TO ---\n{ledger}\n\n{recalled}"
+            + f"--- THE TASK THIS BELONGS TO ---\n{ledger}\n\n{progress}{recalled}"
             + images_note
             + "Work out what they are asking for, or what this message makes possible on the task (for example, "
             "information the task was waiting for), and do it with your tools. A bare reference in the message "
@@ -6490,6 +6500,10 @@ class GateSessionManager:
         tid = self.store.task_id_for_request(req.id)
         if tid:
             self.store.task_event(tid, kind, text, chat_id=req.chat_id, request_id=req.id, state=state)
+            if kind in ("done", "failed") and state in ("done", "failed"):
+                # The end of a run: its task's progress note is never older than it (gate/taskprogress.py).
+                from . import taskprogress
+                taskprogress.after_run(self, req, text, state == "done")
 
     async def send_approval_text(self, req: Request, revised: bool = False) -> None:
         await self.send_to_approver(self.format_request(req, revised), kind="approval", ask=req.id)
