@@ -58,9 +58,17 @@ UPDATE_DESCRIPTION = (
     "it, with the date or the person. state open: put back an entry that was closed by mistake. Also sets its deadline "
     "(due), priority and tags, or leaves a note about where it stands. This is the list's own bookkeeping: it sends "
     "nothing and asks nobody. Never close an item on a guess: when you could not confirm it, leave it open and note "
-    "what you found.")
-UPDATE_SCHEMA = {"type": "object", "required": ["ref"], "properties": {
-    "ref": {"type": "string", "description": "the item's reference from open_work: E12 (an entry) or T34 (a task)"},
+    "what you found. IT ALSO KEEPS THE PROGRESS NOTE of the task this run is working on: before you finish, every "
+    "time, call it with `done` (what this run finished) and `left` (everything still left on that task, [] when "
+    "nothing is), leaving ref out. The next run on the task starts from that note.")
+UPDATE_SCHEMA = {"type": "object", "required": [], "properties": {
+    "ref": {"type": "string", "description": "the item's reference from open_work: E12 (an entry) or T34 (a task); "
+                                             "leave out for the task this run is working on"},
+    "done": {"type": "array", "items": {"type": "string"},
+             "description": "progress note: what this run finished on the task, one short line each; added to the note"},
+    "left": {"type": "array", "items": {"type": "string"},
+             "description": "progress note: everything still left on the task now, one short line each; replaces the "
+                            "list, [] when nothing is left"},
     "state": {"type": "string", "enum": ["done", "dropped", "open"]},
     "why": {"type": "string", "description": "for done or dropped: one line naming what shows it, with its date or person"},
     "due": {"type": "string", "description": "the day it is due: 'Friday', 'tomorrow', '2027-01-04'; 'none' takes it off"},
@@ -83,6 +91,9 @@ def find(store: Any, ref: Any) -> Tuple[Optional[Dict[str, Any]], Optional[int]]
     if not m:
         return None, None
     kind, num = m.group(1).upper(), int(m.group(2))
+    if not (todos.enabled() and todos.ensure(store)):
+        # No to-do log here: a task is still read and kept by its own number, an entry names nothing.
+        return (None, num) if kind == "T" and store.get_task(num) is not None else (None, None)
     if kind == "E":
         e = todos.get(store, num)
         return (e, int(e["task_id"]) if e and e.get("task_id") is not None else None) if e else (None, None)
@@ -177,6 +188,8 @@ def run_read(args: Dict[str, Any], manager: Any, request: Any) -> str:
             why = (f.get("state") or {}).get("state_why")
             if why:
                 out.append(f"  its state was set by {(f.get('state') or {}).get('state_by')}: {why}")
+            from . import taskprogress
+            out += ["  " + x for x in taskprogress.lines_of(store.get_task(int(task_id)))]
             out += [f"  - {_day(ev['created_at'])} {ev['kind']}: {str(ev['text'])[:400]}" for ev in t.get("events") or []]
             if f.get("links"):
                 out.append("  links: " + ", ".join(f["links"][:6]))
@@ -206,7 +219,11 @@ async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
         return f"Only {_OWNER_FIRST}'s own request can change his task list."
     args = args or {}
     store = manager.store
-    e, task_id = find(store, args.get("ref"))
+    ref = args.get("ref")
+    if str(ref or "").strip().lower() in ("", "this", "this task"):
+        own = store.task_id_for_request(int(getattr(request, "id", 0) or 0))    # the task this run is working on
+        ref = f"T{int(own)}" if own else ""
+    e, task_id = find(store, ref)
     if e is None and task_id is None:
         return "No item has that reference. Call open_work for the list and its references."
     state = str(args.get("state") or "").strip().lower()
@@ -253,6 +270,14 @@ async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
             store.task_event(int(task_id), "note", note, request_id=getattr(request, "id", None))
         did.append("noted")
 
+    if args.get("done") is not None or args.get("left") is not None:
+        from . import taskprogress
+        if task_id is None or outside._shared_task(store, task_id):
+            return "Not changed: only an item with a task of its own behind it keeps a progress note."
+        taskprogress.write(store, int(task_id), done=args.get("done"), left=args.get("left"),
+                           request=getattr(request, "id", None), now=now)
+        did.append("kept its progress note")
+
     if state in ("done", "dropped"):
         line = ("Closed as done: " if state == "done" else "Dropped: ") + why
         if e is not None and e.get("closed_at") is not None:
@@ -291,5 +316,5 @@ async def run_update(args: Dict[str, Any], manager: Any, request: Any) -> str:
         did.append("put it back on the list")
 
     if not did:
-        return "Nothing to change was named: give state, due, priority, tags or note."
+        return "Nothing to change was named: give done and left, state, due, priority, tags or note."
     return f"{name}: " + ", ".join(did) + "."
