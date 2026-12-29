@@ -16,6 +16,8 @@ never the tunnel).
 
     {"op": "ask", "id": "<32 hex>", "session": "<name>", "agent": true, "tool": "Bash", "what": "<its description>",
      "command": "<the command, or the main argument>"}      sends the text, once per id
+                                   "held": true when the prompt is not on screen there while it waits (a subagent's,
+                                   which the machine holds back for his tap): the text then does not say it is
     {"op": "poll", "id": ...}      {"ok": true, "state": "open|yes|no|terminal|gone"}; polling is also how this
                                    module knows that someone is there to act on a tap
     {"op": "close", "id": ..., "how": "terminal|gone"}      the prompt was answered there, or went away
@@ -48,6 +50,7 @@ WHOLE = "The whole command is in the terminal."
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _DATA_RE = re.compile(r"^perm:([0-9a-f]{32}):([yn])$")
+HELD = "{session} is waiting for your yes{agent}."     # not on screen in the terminal: this text is the prompt
 _HEADS = {OPEN: "{session} is waiting for your yes in the terminal{agent}.",
           "yes": "Answered Yes: {session}{agent}.",
           "no": "Answered No: {session}{agent}.",
@@ -90,18 +93,19 @@ def words(fields: Dict[str, Any]) -> Dict[str, Any]:
     if not (what or command):
         raise Refused("a permission prompt names what it would do")
     return {"session": session or "A session", "agent": bool(fields.get("agent")), "tool": tool or "Tool",
-            "what": what, "command": command, "whole": whole}
+            "what": what, "command": command, "whole": whole, "held": fields.get("held") is True}
 
 
 def text_of(rec: Dict[str, Any]) -> str:
     """The message as it stands now."""
     w = rec["words"]
-    head = _HEADS[rec["state"]].format(session=w["session"],
-                                       agent=" (asked by one of its agents)" if w["agent"] else "")
+    held = bool(w.get("held"))          # a record made before this field is one that was on screen
+    head = (HELD if held and rec["state"] == OPEN else _HEADS[rec["state"]]).format(
+        session=w["session"], agent=" (asked by one of its agents)" if w["agent"] else "")
     lines = [head, f"{w['tool']}: {w['what'] or w['command']}"]
     if w["what"] and w["command"]:
         lines.append(f"Command: {w['command']}")
-    if rec["state"] == OPEN and not w["whole"]:
+    if rec["state"] == OPEN and not w["whole"] and not held:
         lines.append(WHOLE)
     return "\n".join(lines)
 
