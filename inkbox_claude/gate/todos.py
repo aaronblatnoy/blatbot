@@ -56,7 +56,8 @@ to do list"). An entry reads its task's metadata (gate/task.py): its deadline, i
 with no task keeps the same two on itself (`set_meta`). The list is ordered by what cannot wait, in code (`urgency`):
 overdue first, then urgent, then due within two days, then high priority, then the rest as before (waiting on him,
 to do, doing; newest first), low priority last. Each entry also says how many days it has been open. With no
-deadline and no priority set anywhere the order is exactly the old one.
+deadline and no priority set anywhere the order is exactly the old one. An item a watched source brings takes its
+deadline from its own words when they name a day ("by Friday": `stated_deadline`).
 """
 from __future__ import annotations
 
@@ -1068,6 +1069,26 @@ def _who(item: Dict[str, Any]) -> str:
     return _clean_title(name, 60) if name and "@" not in name else ""
 
 
+_DUE_LEAD = re.compile(r"^(?P<lead>by|before|until|due(?:\s+(?:on|by))?)\s+", re.I)
+
+
+def stated_deadline(item: Dict[str, Any], at: Optional[float] = None) -> Optional[float]:
+    """The day an arriving item's own words say it is due ("by Friday", "due Jan 4"), or None. The words are the ones
+    the decision on it already reads as its deadline (suggestions._DUE_RE, over its subject and opening); the day is
+    counted from when the item arrived, and "before" a day is the day before it. Words that name no single day (a
+    clock time, "end of the week") give none: an entry's deadline is never a guess."""
+    from . import suggestions
+    words = " ".join(str(item.get(k) or "") for k in ("subject", "title", "detail", "gist"))
+    found = suggestions._DUE_RE.search(words)
+    if not found:
+        return None
+    lead = _DUE_LEAD.match(found.group(0))
+    day = when_day(found.group(0)[lead.end():] if lead else found.group(0), at)
+    if day is not None and lead and lead.group("lead").lower() == "before":
+        day -= 86400
+    return day
+
+
 def log_arrival(store: Any, source: str, item: Dict[str, Any], *, kind: str = "", direct: bool = False,
                 path: str = "owner", card_request_id: Optional[int] = None, now: Optional[float] = None,
                 ref: str = "") -> Optional[Dict[str, Any]]:
@@ -1098,13 +1119,14 @@ def log_arrival(store: Any, source: str, item: Dict[str, Any], *, kind: str = ""
     keep = {k: item[k] for k in ("key", "title", "subject", "detail", "from", "gist", "thread", "thread_id", "when", "due")
             if k in item and isinstance(item[k], (str, int, float))}
     path = path if path in PATHS else "owner"
+    stated = stated_deadline(item, _when(item) or now)      # its own words' deadline, read by `carried`
     row = {"source": "feed", "source_key": key, "task_id": None, "request_id": own, "goal_id": None,
            "title": title, "workstream": ws, "placed_by": how, "path": path,
            "state": "waiting" if path == "owner" else "todo",
            "origin_json": json.dumps({"kind": "source", "source": source, "surface": "", "who": _who(item)}),
            "depends_json": "[]",
            "item_json": json.dumps({"source": source, "item": keep, "kind": kind, "needs": _NEEDS.get(kind, "it needs you"),
-                                    "direct": bool(direct)}),
+                                    "direct": bool(direct), **({"due_at": stated} if stated else {})}),
            "due_at": _when(item), "card_request_id": own,
            # Never forwarded: its one card is the decision's (or the decision made none).
            "forwarded": "own card" if own else "decided: no card",
