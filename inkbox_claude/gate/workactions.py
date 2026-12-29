@@ -623,7 +623,12 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         owner_text = req.original_message or ""
         ask.text = owner_text if not original else ""
         if devwork.repo_guard_blocked(ask):
-            return {"ok": False, "error": "That repository was not explicitly requested."}
+            # His message does not name the app. His own request still does when its task, an earlier message of his
+            # in it, or his answer to "which app?" names it (codework.names_guarded): the question the refusal
+            # tells a run to ask must be able to clear it. Work prepared for an arriving item is never his words.
+            from . import codework
+            if original or not codework.names_guarded(manager, req, devwork.GUARDED_WORD):
+                return {"ok": False, "error": "That repository was not explicitly requested."}
         manager.store.set_state(req.id, "running", status={**(req.status or {}),
             "build_started": True, "code": {"repo": res.slug, "state": "running"}})
         # A session of this request that a restart left running is picked up, never started a second time; with another

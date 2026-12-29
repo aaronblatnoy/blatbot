@@ -144,15 +144,26 @@ def offered(manager: Any, req: Any, from_owner: bool = False) -> bool:
         return False
 
 
-def names_guarded(manager: Any, request: Any) -> bool:
+# How his answer to a run's question is kept on its task (manager.decide writes it, names_guarded reads it).
+ANSWER_NOTE = f"{_OWNER_FIRST} answered: "
+
+
+def names_guarded(manager: Any, request: Any, word: Optional[str] = None) -> bool:
     """Whether the work this request carries names the guarded word: its own message, the title of the task
-    it belongs to, or a message in that task's record from this chat. On 2026-12-15 a follow-up ("add finer
-    filters to the buyers tab") on a task titled for that app was refused for not naming it, and the run
-    stopped to ask whether to do the work."""
-    word = (_GUARDED_WORD or "").lower()
+    it belongs to, a message in that task's record from this chat, or his own answer to a question this work asked
+    him. On 2026-12-15 a follow-up ("add finer filters to the buyers tab") on a task titled for that app was refused
+    for not naming it, and the run stopped to ask whether to do the work. On 2026-12-29 the run asked which app, he
+    picked it on the card, and the work was refused again: his answer was kept as a note, not as a message, and only
+    messages were read. `word`: the guarded word of another guard (devwork's, for an agent's start)."""
+    word = (_GUARDED_WORD if word is None else word or "").lower()
     if not word:
         return True
     texts = [str(getattr(request, "original_message", "") or "")]
+    # What he answered to this request's own questions: a worker's (workactions.WORK_ANSWERS) and a run's.
+    status = getattr(request, "status", None) or {}
+    texts += [str(a.get("answer") or "") for a in status.get("work_answers") or [] if isinstance(a, dict)]
+    decided = status.get("deferred_decision")
+    texts.append(str(decided.get("answer") or "") if isinstance(decided, dict) else "")
     try:
         store = manager.store
         tid = store.task_id_for_request(int(request.id))
@@ -162,7 +173,12 @@ def names_guarded(manager: Any, request: Any) -> bool:
         task = None
     if task:
         texts.append(str(task.get("title") or ""))
-        texts += [str(e.get("text") or "") for e in task.get("events") or [] if e.get("kind") == "inbound"]
+        for e in task.get("events") or []:
+            text = str(e.get("text") or "")
+            if e.get("kind") == "inbound":
+                texts.append(text)
+            elif e.get("kind") == "approved" and text.startswith(ANSWER_NOTE):
+                texts.append(text[len(ANSWER_NOTE):])       # his answer only: no other note counts as his words
     return any(word in t.lower() for t in texts)
 
 

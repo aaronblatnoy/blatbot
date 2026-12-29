@@ -8012,7 +8012,8 @@ class GateSessionManager:
             dmfloor.answered_question(req.id)
             status = dict(req.status or {})
             status["deferred_decision"] = {"id": deferred["id"], "allow": True, "answer": answer}
-            self.task_note(req, "approved", f"{_OWNER_FIRST} answered: {answer}", state="running")
+            from . import codework as _codework
+            self.task_note(req, "approved", f"{_codework.ANSWER_NOTE}{answer}", state="running")
             self._owner_named_in_answer(req, answer, status)
             self.store.set_state(req.id, "approved", status=status)
             fresh = self.store.get_request(req.id) or req
