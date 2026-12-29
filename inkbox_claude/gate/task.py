@@ -329,7 +329,7 @@ def facts(store: Any, task_id: int) -> Dict[str, Any]:
         by_state[str(r.state)] = by_state.get(str(r.state), 0) + 1
     events = _rows(store, "SELECT text, created_at FROM task_events WHERE task_id=? ORDER BY id", (tid,))
     origin = _rows(store, "SELECT mode FROM task_origins WHERE task_id=?", (tid,))
-    todo = _rows(store, "SELECT path, state, due_at FROM todos WHERE task_id=? AND source='task' ORDER BY id DESC LIMIT 1", (tid,))
+    todo = _rows(store, "SELECT path, state, due_at FROM todos WHERE task_id=? ORDER BY id DESC LIMIT 1", (tid,))
     timers = _rows(store, "SELECT due_at AS at FROM followups WHERE task_id=? AND status='pending' UNION ALL "
                           "SELECT next_run AS at FROM schedules WHERE task_id=? AND state='active' AND next_run IS NOT NULL",
                    (tid, tid))
@@ -415,6 +415,8 @@ def settle(store: Any, now: Optional[float] = None, *, dry_run: bool = False) ->
     held = {int(r["task_id"]) for r in
             _rows(store, "SELECT task_id FROM followups WHERE status='pending'")
             + _rows(store, "SELECT task_id FROM schedules WHERE state IN ('active','paused','proposed')")
+            # A task he made himself (gate/taskcmd.py), while its line is on his list: he ends it, never the clock.
+            + _rows(store, "SELECT task_id FROM todos WHERE source='owner' AND closed_at IS NULL AND task_id IS NOT NULL")
             + _rows(store, "SELECT r.task_id AS task_id FROM goal_links l JOIN goals g ON g.id=l.goal_id "
                            "JOIN requests r ON r.id=l.request_id WHERE g.status NOT IN ('met','dropped')")
             if r["task_id"] is not None}

@@ -1679,6 +1679,33 @@ def task(store: Store, task_id: int) -> Optional[Dict[str, Any]]:
     return out
 
 
+def create_task(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner makes a task on the console: {"title": "...", "priority": "high", "due_at": "2027-01-04"} (the last
+    two optional). The same operation a chat uses (gate/taskcmd.py)."""
+    from ..gate import taskcmd
+    try:
+        task = taskcmd.create(manager, str(payload.get("title") or ""), surface="console", chat_id="owner",
+                              priority=payload.get("priority"), due_at=payload.get("due_at"))
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "id": task.id, "title": task.title, "state": task.state, "meta": task.meta}
+
+
+async def set_task_state(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner closes, drops or reopens a task on the console: {"id": 7, "action": "close" | "drop" | "reopen"}.
+    Closing ends its runs, cards and timers first, exactly as in a chat (gate/taskcmd.py)."""
+    from ..gate import taskcmd
+    try:
+        task_id = int(payload.get("id"))
+    except (TypeError, ValueError):
+        raise ValidationError("id must be a number") from None
+    try:
+        task = await taskcmd.set_state(manager, task_id, str(payload.get("action") or ""), chat_id="owner")
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "id": task.id, "state": task.state, "meta": task.meta}
+
+
 def set_task_meta(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
     """The owner sets a task's own metadata: {"id": 7, "priority": "high", "due_at": "2027-01-04", "tags": [...],
     "links": [...], "parent_id": 3}. Only the fields named change; null takes one off."""

@@ -227,6 +227,9 @@ def protocol(session: Any, body: str) -> str:
             return "a setting phrase"
         if todos.enabled() and todos.parse_chat(text) is not None:
             return "a to-do command"
+        from . import taskcmd
+        if taskcmd.parse(text) is not None:
+            return "a task command"         # code answers when his words name a task; else the step reads it
         if schedcmd.match_fixed_phrase(text) is not None:
             return "a fixed schedule phrase"
     except Exception:  # noqa: BLE001 - a matcher that fails leaves the message to the step
@@ -763,7 +766,7 @@ def _log(session: Any, body: str, call: Call, verdict: Optional[Verdict], action
 #                           answered by code at the head of the chain, never declined
 #   a to-do command         the handler declines "done with <x>" when x is no to-do of his: the step reads it <- below
 #   no words                nothing to read
-HANDED_BACK = ("a typed handle", "the edit after an Edit tap", "a to-do command")
+HANDED_BACK = ("a typed handle", "the edit after an Edit tap", "a to-do command", "a task command")
 
 
 async def handle(session: Any, body: str, *, after_fixed: bool = False) -> bool:

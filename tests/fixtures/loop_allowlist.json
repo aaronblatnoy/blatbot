@@ -211,7 +211,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
-      "body": "0143f82ede39e5fdfb1048e3ee8d1cdbe162ec5c6bd6fc70e320c07917f55d6b",
+      "body": "e9875be00f0d1897e7c78cd2b62aecc1075600059335575b1e25ef9b42c538bb",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_followup_phrase -> <definition>": {
@@ -411,7 +411,7 @@
       "count": 1
     },
     "inkbox_claude/gate/understand.py::protocol -> <definition>": {
-      "body": "0ac88be7132f3a6da1022bcab52d7f8787f7d9a85d1e7169b984c202345e3c4b",
+      "body": "fbd6d132b4f7d3541158f9c6386269d0ef8645adef5fcd770442923264ef5d62",
       "count": 1
     },
     "inkbox_claude/gate/workscope.py::decide -> <definition>": {

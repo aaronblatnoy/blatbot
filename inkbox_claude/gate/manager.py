@@ -8786,6 +8786,10 @@ class GateSessionManager:
         from . import todos as _todos
         if await _todos.handle_chat(self, session, text):
             return True
+        # His tasks by name, on whatever app he writes from (gate/taskcmd.py): make, close, drop, reopen, status.
+        from . import taskcmd as _taskcmd
+        if await _taskcmd.handle(self, session, text):
+            return True
         if await self.handle_task_command(session, text):
             return True
         if not pointed and own and not re.match(r"^\s*#\d+", own):
