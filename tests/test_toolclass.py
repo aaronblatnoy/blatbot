@@ -309,6 +309,41 @@ def test_a_tool_always_rule_is_the_tables_override(table):
 # the console: changes take effect at once and are recorded
 # ---------------------------------------------------------------------------------------------
 
+def test_a_tool_the_table_does_not_hold_offers_always_allow_and_his_tap_ends_the_asking(table):
+    # 2026-12-29: two cards for tools with no row carried no way to stop them asking ("all these things should
+    # generally have always allow").
+    from inkbox_claude.gate import alwaysrules
+    own = "mcp__host__brand_new_note"
+    for tool in (UNLISTED, own):
+        assert toolclass.class_of(tool).unclassified and alwaysrules.offer(tool, {})
+        assert permhook.decide(_req(), tool, {}, [tool], **_kw(_Manager(table)))[0] == "defer"
+        row = alwaysrules.add(table, tool, {})
+        assert row and row["id"] == alwaysrules.OVERRIDE_ID + tool
+        assert toolclass.permission_of(tool, {}).value == ALWAYS
+        assert permhook.decide(_req(), tool, {}, [tool], **_kw(_Manager(table)))[0] == "allow"
+    # Someone else's request gets nothing from it.
+    others = permhook.decide(_req(), UNLISTED, {}, [UNLISTED], **_kw(_Manager(table, owner=False), from_owner=False))
+    assert others[0] != "allow"
+    assert alwaysrules.remove(table, alwaysrules.OVERRIDE_ID + UNLISTED) is not None
+    assert permhook.decide(_req(), UNLISTED, {}, [UNLISTED], **_kw(_Manager(table)))[0] == "defer"
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("mcp__acme__merge_branch", {}), ("mcp__acme__deploy_site", {}), ("mcp__acme__send_blast_now", {}),
+    ("mcp__acme__delete_record", {}), ("mcp__acme__grant_access", {}), ("mcp__acme__pay_invoice", {}),
+    ("mcp__acme__manage_thing", {"action": "delete"}), ("mcp__acme__share_file", {}),
+    ("mcp__host__merge_pr", {}), ("mcp__host__start_agent", {}), ("mcp__host__saved_text_share", {}),
+    ("mcp__host__admin_set_setting", {}), ("mcp__host__send_message", {"to": SOMEONE, "text": "hi"}),
+])
+def test_an_unclassified_tool_that_may_reach_release_or_remove_is_asked_every_time(table, tool, args):
+    from inkbox_claude.gate import alwaysrules
+    toolclass.remove_class(tool, by="test", store=table) if toolclass.entry_for(tool, table) else None
+    assert toolclass.class_of(tool, args).unclassified
+    assert not alwaysrules.offer(tool, args)
+    assert alwaysrules.add(table, tool, args) is None
+    assert toolclass.permission_of(tool, args).value == ASK
+
+
 def test_console_changes_take_effect_at_once_and_are_recorded(table):
     from inkbox_claude.console import tools as tooltable
     assert _owner_decide(table, WRITE_TOOL) == ("allow", "", "")

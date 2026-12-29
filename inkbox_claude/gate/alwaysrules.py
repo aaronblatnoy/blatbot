@@ -15,6 +15,11 @@ earlier tap), listed and removed on the console's Permissions page and from chat
   silent: he gets the whole message as its card shows it, marked as sent under the rule, with one
   button that removes the rule (manager._send_under_rule).
 
+A fourth, since 2026-12-29 (the owner, shown cards for two tools the table had no row for: "all these things should
+generally have always allow"): a tool the table does not hold. Its card carries the button, and his tap makes the
+tool's override in the table always allow, so it never asks him twice. Not when its name or its action says it
+sends, merges, deploys, deletes, pays, shares or changes access (_NEVER_UNCLASSIFIED): those stay asked each time.
+
 A rule never covers anything else that is always held, whatever is tapped, said or stored:
 merging or deploying, opening a pull request, starting a code change or an agent, deletes,
 granting or requesting access, spending, account settings (the owner: "for prs and merges no it
@@ -316,6 +321,33 @@ def _never_step(tool: str, args: Dict[str, Any]) -> bool:
     return bool((toks | set(action)) & _NEVER_STEP) or is_destructive(tool, args or {})
 
 
+# Words in the name or the action of a tool the table does not hold that keep Always allow off its card: with no row
+# there is nothing else to say what it does, so anything that may reach a person, release, remove, pay or change
+# access is asked every time until it is classified.
+_NEVER_UNCLASSIFIED = (_NEVER | _NEVER_STEP | {
+    "send", "sends", "reply", "forward", "message", "messages", "email", "emails", "mail", "sms", "dm", "dms", "text",
+    "texts", "notify", "invite", "invites", "share", "shares", "pay", "pays", "payment", "charge", "transfer", "wire",
+    "delete", "deletes", "remove", "removes", "destroy", "drop", "purge", "wipe", "revoke", "grant", "restart", "stop",
+    "kill", "run", "exec", "execute", "shell"})
+
+
+def _unclassified_kind(tool: str, verdict: callclass.Verdict, args: Optional[Dict[str, Any]] = None) -> str:
+    """"hard" when this held call is of a tool the table has no row for and nothing says it must be asked every time."""
+    from . import hosttools, toolclass
+    if not tool or verdict.kind != toolclass.UNCLASSIFIED_KIND:
+        return ""
+    if tool in toolclass.NEVER_ALWAYS_TOOLS or tool == hosttools.MAC_SHELL_TOOL or any(
+            tool in getattr(hosttools, name, ()) for name in (
+                "OWN_CHANGES_ALWAYS_HELD", "OWN_GOAL_CHANGES", "OWN_CHANGES_ASKED_WITH_SENDS", "OWN_SEND_TOOLS")):
+        return ""
+    args = args or {}
+    if callclass.is_email_send(tool, args):
+        return ""
+    toks = set(callclass.tokens(callclass.short_name(tool)))
+    toks |= set(callclass.tokens(str(args.get("action") or args.get("operation") or "")))
+    return "" if toks & _NEVER_UNCLASSIFIED else "hard"
+
+
 def _tool_rule_kind(tool: str, verdict: callclass.Verdict, args: Optional[Dict[str, Any]] = None) -> str:
     if not tool or tool.startswith(("mcp__host__", "mcp__inkbox__")):
         return ""
@@ -336,6 +368,8 @@ def offer(tool: str, args: Optional[Dict[str, Any]], verdict: Optional[callclass
         return False
     v = verdict or callclass.classify(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
     if v.held:
+        if _unclassified_kind(tool, v, args):
+            return True                 # a tool the table does not hold: his tap makes it always allowed
         return send_target(tool, args, req, manager) is not None
     if v.read:
         return False                    # a read is always allowed (the tool table): nothing to remember
@@ -353,6 +387,14 @@ def add(store: Any, tool: str, args: Optional[Dict[str, Any]] = None, *, by: str
     v = callclass.classify(tool, args, read_scope_tools=callclass.registry_read_tools())
     rows = _load(store)
     rid = max([int(r.get("id") or 0) for r in rows] + [0]) + 1
+    if v.held and _unclassified_kind(tool, v, args):
+        from . import toolclass
+        try:
+            toolclass.set_override(tool, toolclass.ALWAYS, by=f"always allow ({by})", store=store)
+        except Exception:  # noqa: BLE001 - not a tool the table can take an override for
+            return None
+        row = {"id": OVERRIDE_ID + tool, "tool": tool, "kind": "hard", "at": time.time(), "by": by}
+        return {**row, "label": row_label(row)}
     if v.held:
         t = send_target(tool, args, req, manager)
         if t is None:
