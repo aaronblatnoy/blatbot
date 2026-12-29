@@ -350,7 +350,7 @@ def unclassified_asked_every_time(tool: str, args: Optional[Dict[str, Any]] = No
     if callclass.is_email_send(tool, args):
         return True
     toks = set(callclass.tokens(callclass.short_name(tool)))
-    for key in ("action", "operation"):
+    for key in ("action", "operation", "method"):     # method: a request-style tool (GET, then DELETE)
         toks |= set(callclass.tokens(str(args.get(key) or "")))
     return bool(toks & _NEVER_UNCLASSIFIED)
 

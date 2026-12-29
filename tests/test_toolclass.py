@@ -340,6 +340,7 @@ def test_an_always_allow_tapped_on_one_call_never_covers_a_later_call_that_delet
     assert decide({"action": "delete"}) == "defer"
     assert decide({"operation": "send"}) == "defer"
     assert decide({"action": "trash"}) == "defer" and decide({"action": "replace"}) == "defer"
+    assert decide({"method": "DELETE"}) == "defer" and decide({"method": "GET"}) == "allow"
     assert toolclass.permission_of(tool, {"action": "delete"}).value == ASK
     assert toolclass.permission_of(tool, {"action": "create"}).value == ALWAYS
     # And one stored by hand for a tool whose name says it removes things lets nothing through.
