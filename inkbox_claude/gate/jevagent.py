@@ -48,6 +48,7 @@ from . import tgdelete as _tgdelete
 from . import proofreview as _proofreview
 from . import waitfor as _waitfor
 from . import outside as _outside
+from . import tasktools as _tasktools
 from . import timerguard as _timerguard
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
@@ -119,6 +120,8 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     _proofreview.COMMENT_TOOL: {"description": _proofreview.COMMENT_DESCRIPTION, "schema": _proofreview.COMMENT_SCHEMA},
     "mcp__host__host_status": {"description": hosttools.DESCRIPTION, "schema": hosttools.SCHEMA},
     _outside.OPEN_WORK: {"description": _outside.OPEN_WORK_DESCRIPTION, "schema": _outside.OPEN_WORK_SCHEMA},
+    _tasktools.READ: {"description": _tasktools.READ_DESCRIPTION, "schema": _tasktools.READ_SCHEMA},
+    _tasktools.UPDATE: {"description": _tasktools.UPDATE_DESCRIPTION, "schema": _tasktools.UPDATE_SCHEMA},
     "mcp__host__render_image": {"description": imagetool.DESCRIPTION, "schema": imagetool.SCHEMA},
     "mcp__host__rows_where": {"description": hosttools.ROWS_WHERE_DESCRIPTION, "schema": hosttools.ROWS_WHERE_SCHEMA},
     "mcp__host__memory_search": {"description": hosttools.MEMORY_SEARCH_DESCRIPTION, "schema": hosttools.MEMORY_SEARCH_SCHEMA},
@@ -494,6 +497,10 @@ class ToolBox:
             return await self._browser_search(str(args.get("query") or ""))
         if name == _outside.OPEN_WORK:
             return await _outside.open_work(args, self._manager, self._request)
+        if name == _tasktools.READ:
+            return _tasktools.run_read(args, self._manager, self._request)
+        if name == _tasktools.UPDATE:
+            return await _tasktools.run_update(args, self._manager, self._request)
         if name == "mcp__host__host_status":
             return await hosttools.host_status(args)
         if name == "mcp__host__claude_sessions":
