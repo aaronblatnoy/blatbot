@@ -62,14 +62,14 @@ KINDS = {
                     "body": "Swaps the legend's two colors; the tests pass."},
         "writes": [{"label": "Merge", "data": "ask:13:yes", "own": True}]},
     "document": {
-        "kind": "ready", "rid": 14, "actions": ["Save the Q3 vendor list for Sam Ortiz"],
+        "kind": "ready", "rid": 14, "actions": ["Save the Q3 vendor list to the team library"],
         "source": "Vendor review · meeting note · 3:00 PM", "rests_on": True, "done": True,
         "original": {"kind": "meeting note", "lines": [("Meeting", "Vendor review"), ("With", "Sam Ortiz")],
                      "body": "Next steps:\n- Send Sam the Q3 vendor list", "link": ""},
         "steps": ["Read the note", "Made the list"],
-        "product": {"heading": WOULD["save"], "lines": [("To", "Sam Ortiz"), ("On", "your files")],
+        "product": {"heading": WOULD["save"], "lines": [("To", "Sam Ortiz"), ("On", "the team library")],
                     "items": ["File: Q3 vendor list.xlsx"]},
-        "writes": [{"label": "Save", "data": "ask:14:yes", "own": True}]},
+        "writes": [{"label": "Save to team library", "data": "ask:14:yes", "own": True}]},
     "school": {
         "kind": "school", "rid": 12, "actions": ["Submit Lab 3 report for Biology 101"],
         "source": "Biology 101 · due Mon 12/21 11:59 PM", "rests_on": True, "done": True,

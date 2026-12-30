@@ -2397,13 +2397,17 @@ def plain_offer_data(req: Any, rid: int, words: str = "") -> Dict[str, Any]:
         words = ""
     why = ownertext.one_line(str(status.get(OFFER_WHY) or ""), 300)
     goal = bool(status.get("goal_proposal"))
-    action = cardtemplates.TAKE_ON if goal else cardtemplates.verb("suggestion")
+    from . import writekinds
+    record = status.get("offer") or {}
+    actions = ([{"text": cardtemplates.TAKE_ON, "callback_data": f"ask:{int(rid)}:yes"}] if goal
+               else writekinds.record_buttons(record, rid))
     steps = [f"Take on the standing goal: {words}" if goal and words else (words or title)]
     return {"kind": "suggestion", "rid": int(rid), "actions": [title, cardtemplates.checked(
                 title, req=req, kind="suggestion", log=False, body=words)],
             "source": why or ("A standing goal I would keep for you" if goal else "Something I noticed for you"),
             "rests_on": False, "original": None, "done": False, "steps": [s for s in steps if s],
-            "writes": [{"label": action, "data": f"ask:{int(rid)}:yes", "own": True}], "edit": False,
+            "writes": [{"label": b["text"], "data": b["callback_data"], "own": True} for b in actions],
+            "edit": not goal, **({"action_record": record} if not goal else {}),
             "more": words or title}
 
 
@@ -2468,23 +2472,18 @@ SUGGESTION_ROW = ("yes", "edit", "no", "more")
 
 
 def offer_actions(offer: Dict[str, Any]) -> List[str]:
-    """An offer's action buttons as write kinds: its soft writes, else the soft form of its end product
-    (writekinds.soft_actions); none when it needs his words first or has nothing to run."""
+    """Compatibility view of the actions derived from the offer's own end write and channel."""
     from . import writekinds
-    if not " ".join(str(offer.get("task") or "").split()) or offer.get("needs") == "words":
-        return []
-    writes = writekinds.known(offer.get("writes") or []) or writekinds.default_for(str(offer.get("kind") or ""))
-    pr = any(w in ("merge", "open_pr") for w in writes) and not any(w in writekinds.SOFT for w in writes)
-    return writekinds.soft_actions(writes, draft_pr=writekinds.can_open_draft_pr() if pr else False)
+    return [next(k for k in writekinds.KINDS if writekinds.label(k) == b["text"])
+            for b in writekinds.record_buttons(offer, 0)]
 
 
 def suggestion_buttons(rid: int, *, can_run: bool, more: bool = True, actions: Optional[List[str]] = None) -> list:
-    """A suggestion's one button row, always in this order: its actions (the soft writes a tap performs: Draft,
-    Save; gate/writekinds.py), Edit, Skip, More. No action when it needs his words."""
+    """A suggestion's one button row, always in this order: its actions (the outgoing writes derived by gate/writekinds.py), Edit, Skip, More. No action when it needs his words."""
     from .. import telegram
     from . import cardtemplates, writekinds
-    kinds = list(actions) if actions is not None else (["draft"] if can_run else [])
-    row = writekinds.action_buttons(rid, kinds) if can_run else []
+    kinds = list(actions) if actions is not None else []
+    row = writekinds.record_buttons({"task": "run", "writes": kinds}, rid) if can_run else []
     row.append({"text": cardtemplates.EDIT, "callback_data": f"ask:{int(rid)}:edit"})
     row.append({"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"})
     if more:
@@ -2635,7 +2634,7 @@ def offer_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req:
     """The record of a suggestion that is not about an email, for the one builder of suggested tasks
     (cardspec.task_card): its title as the action, what prompted it (who, where, when; else why now), the original it
     rests on with its own header lines (cardspec.original_of), its draft as the work product when it carries one, its
-    plan (behind More), its soft writes (Draft, Save: the product's own), and what the action runs (More)."""
+    plan (behind More), its own outgoing writes, and what the action runs (More)."""
     from . import cardrules, cardspec, cardtemplates, readycard
     title = ownertext.one_line(str(offer.get("title") or ""))
     plan = [no_ids(ownertext.one_line(cardrules.plain_value(x))) for x in (offer.get("plan") or []) if str(x).strip()]
@@ -2656,17 +2655,16 @@ def offer_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req:
     original = cardspec.original_of(src, item, orig, fact, thing=str(offer.get("thing") or ""),
                                     link_=readycard.email_link_of(item)) if (rests or fact.get("says")) else None
     missing = str((orig or {}).get("missing") or "") if original is None else ""
-    actions = offer_actions(offer)
     from . import writekinds
     writes = [{"label": b["text"], "data": b["callback_data"], "own": True}
-              for b in writekinds.action_buttons(rid, actions)]
+              for b in writekinds.record_buttons(offer, rid)]
     from . import replydraft
     ch = channels.of_offer(offer)
     resp = offer.get(replydraft.FIELD)
     message_ = channels.is_chat(ch) and replydraft.suggests_reply(offer) and not replydraft.problems(resp, channel=ch)
     blank = replydraft.notes_for(replydraft.clean(resp)) if message_ else []
     notes = (blank or ([] if writes else [NEEDS_WORDS])) + your_change(offer)
-    return {"kind": "suggestion", "rid": int(rid),
+    return {"kind": "suggestion", "rid": int(rid), "action_record": dict(offer),
             "actions": [title, cardtemplates.checked(title, req=req, kind="suggestion", log=not _READ_ONLY.get(),
                                                      body=would), offer_title(req) if req is not None else ""],
             "source": source or ("Something I noticed for you" if not rests else ""), "rests_on": rests,
@@ -2701,7 +2699,7 @@ def offer_is_email(offer: Dict[str, Any]) -> bool:
 def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req: Any = None) -> Dict[str, Any]:
     """The structured data of an offer about an email, for the one builder of such cards (gate/cardspec.py): its
     title as the header, who and when it rests on, the original email, the response (refused when there is none that
-    holds: replydraft.MissingResponse), its plan, its notes and its writes (the soft writes a tap performs)."""
+    holds: replydraft.MissingResponse), its plan, its notes and its own outgoing writes."""
     from . import cardrules, cardtemplates, emailcard, originals, readycard, replydraft, writekinds
     head = cardtemplates.fill("suggestion", {"task": ownertext.one_line(str(offer.get("title") or ""))}) or ""
     head = cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get(),
@@ -2753,8 +2751,7 @@ def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *
     # The original's To: its own, else where it was sent (originals.with_recipient). Named after the response is laid
     # out, so the reply's From is never the place a message was sent through.
     original = originals.with_recipient(original, *offer_place(offer))
-    actions = offer_actions(offer)
-    writes = [{"label": b["text"], "data": b["callback_data"]} for b in writekinds.action_buttons(rid, actions)]
+    writes = [{"label": b["text"], "data": b["callback_data"]} for b in writekinds.record_buttons(offer, rid)]
     notes = replydraft.notes_for(resp)
     if not writes and not any(n.startswith(("Left blank:",)) for n in notes):
         notes = [NEEDS_WORDS] + notes
@@ -3514,11 +3511,11 @@ def _offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any
     titles = [cardspec.task_header(d, req).split(": ", 1)[-1] for d in datas]
 
     def action_of(o: Dict[str, Any]) -> str:
-        kinds = offer_actions({"task": "run", **o})
-        return writekinds.label(kinds[0]) if kinds else cardtemplates.verb("suggestion")
+        actions = writekinds.record_buttons(o, rid)
+        return actions[0]["text"] if actions else ""
     rows = [[{"text": f"{action_of(o)}: {replystyle.short_label(t)}", "callback_data": f"ask:{int(rid)}:o{i}"}]
             for i, (o, t) in enumerate(zip(offers, titles))
-            if (open_ids is None or int(o.get("id") or 0) in open_ids) and o.get("needs") != "words"]
+            if (open_ids is None or int(o.get("id") or 0) in open_ids) and action_of(o)]
     shown, markup, full = cardspec.offers_card(datas, rid, where, req=req, rows=rows)
     if where != "telegram":
         return shown, None, "", []

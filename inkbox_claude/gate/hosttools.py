@@ -71,7 +71,9 @@ REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["header", "source", "pla
 DELIVER_RESULT_DESCRIPTION = (
     f"DELIVER A RESULT to {_OWNER_FIRST} when the work done first for an item that arrived on its own is for him "
     "alone and nothing goes out to anyone (a write-up, a lookup, a prep). He gets it as one card: header, source, "
-    "what you did, then the result. Make no write for it. Then end with nothing_to_send. A reply to an email whose "
+    "what you did, then the result. A lookup always calls deliver_result with what was found, where you looked "
+    "and what could not be reached, even when nothing was found. Make no write for it. Then end with "
+    "nothing_to_send. A reply to an email whose "
     "mailbox allows no draft or send from here is delivered here too: give `reply` (to, cc, subject, body) exactly as "
     "it would go out, and its body as the result.")
 DELIVER_RESULT_SCHEMA = {"type": "object", "required": ["header", "source", "plan", "result"], "properties": {

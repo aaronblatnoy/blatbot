@@ -145,7 +145,7 @@ def test_a_question_that_says_what_cannot_be_done_or_gives_steps_is_never_sent(m
     assert goals.get(manager.store, g["id"])["blocker_detail"]["tried"]["key"] == goalbeat.blocker_key(g)
 
 
-def test_a_step_the_assistant_can_take_is_offered_as_a_suggested_task(manager, monkeypatch):
+def test_a_lookup_step_the_assistant_can_take_starts_without_a_card(manager, monkeypatch):
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
     settings.invalidate()
     g = blocked(manager, blocker="Nobody has compared the moving companies yet.")
@@ -157,10 +157,11 @@ def test_a_step_the_assistant_can_take_is_offered_as_a_suggested_task(manager, m
     out = run(goalbeat.ask_blocked(manager))
     assert out["result"] == "offered" and len(out["requests"]) == 1
     sid = out["requests"][0]
-    kw = manager.send_to_approver.call_args.kwargs
-    assert kw["ask"] == sid and kw["channel"] == "telegram" and kw["topic"] == "suggestions"
+    manager.send_to_approver.assert_not_called()
+    manager.execute.assert_awaited_once()
+    assert manager.execute.call_args.args[0].id == sid
     req = manager.store.get_request(sid)
-    assert req.state == sg.SUGGESTED and req.status[askcard.OFFER_TITLE] == step["title"]
+    assert req.status["prepare"]["arrive"]["offer"]["title"] == step["title"]
     assert sid in [int(link["request_id"]) for link in goals.links(manager.store, g["id"])]
     assert goals.get(manager.store, g["id"])["ask_request_id"] is None      # no question was asked
     # Not offered again for the same blocker.

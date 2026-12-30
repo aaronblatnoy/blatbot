@@ -72,6 +72,7 @@ class Channel:
     draft_never: Tuple[str, ...] = ("Subject", "Cc", "Bcc", "Date")
     answer: str = "message"                # the phrase over an answer (writekinds.WOULD): "I would send"
     on: Optional[str] = None               # its name on a draft's On line, when that is not `word` ("": no line)
+    has_drafts: bool = False               # this channel has a place to keep an unsent message
     greeting: bool = False
     signoff: str = ""
     kind: str = ""                         # what a held message on it is called (askcard.describe), when not `word`
@@ -90,7 +91,7 @@ class Channel:
 
 
 _MAIL = dict(original_must=("From", "To"), talk=False, draft=("From", "To", "Cc", "Bcc", "Subject"),
-             draft_must=("To", "Subject"), draft_never=("On",), answer="reply", greeting=True, signoff="Best,",
+             draft_must=("To", "Subject"), draft_never=("On",), answer="reply", has_drafts=True, greeting=True, signoff="Best,",
              # Sent as body_text alone (gateway.send_to_contact, tools.inkbox_send_email): a mail program shows it as typed.
              markup=Markup(bullet=None))
 
@@ -170,9 +171,19 @@ def of(source: Any = "", item: Any = None, facts: Any = None, mode: Any = "") ->
 def of_offer(offer: Any) -> Optional[Channel]:
     """The channel of what an offer rests on first: its facts, else the item it came from."""
     offer = offer if isinstance(offer, dict) else {}
+    if get(offer.get("channel")):
+        return get(offer["channel"])
     fact = next((f for f in offer.get("sources") or [] if isinstance(f, dict)), {})
     came = next((f for f in offer.get("from_items") or [] if isinstance(f, dict)), {})
-    return of(came.get("source") or fact.get("source") or "", came.get("item"), fact)
+    found = of(came.get("source") or fact.get("source") or "", came.get("item"), fact)
+    if found is not None:
+        return found
+    # A proposed email may come from another kind of item, with its draft kept as an attachment.
+    if any(isinstance(a, dict) and isinstance(a.get("email"), dict) for a in offer.get("attachments") or []):
+        return EMAIL
+    if isinstance(offer.get("response"), dict) and offer["response"].get("subject"):
+        return EMAIL
+    return None
 
 
 def is_chat(ch: Optional[Channel]) -> bool:

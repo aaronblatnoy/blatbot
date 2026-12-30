@@ -82,14 +82,14 @@ def test_no_card_says_that_something_was_not_prepared(phone):  # noqa: F811
 
 def test_offers_that_come_up_together_each_have_their_own_card(phone):  # noqa: F811
     items = [suggestions.structured({
-        "kind": "prep", "title": title, "text": f"I will {title.lower()}.", "task": f"{title}.", "why": "Saturday", "refs": [],
-        "plan": ["Read Saturday's plan in your calendar", "Write one page of notes for you"]})
-        for title in ("Prep the hall for Saturday", "Prep the harbour map notes")]
+        "kind": "work", "writes": ["post"], "title": title, "text": f"I will {title.lower()}.", "task": f"{title}.", "why": "Saturday", "refs": [],
+        "plan": ["Read Saturday's plan in your calendar", "Post the prepared notice on the team board"]})
+        for title in ("Post the hall notice for Saturday", "Post the harbour map notes")]
     suggestions._ensure(phone.m.store)
     asyncio.run(suggestions._deliver(phone.m, "s-1", items))
     assert len(phone.shown) == 2
-    assert [t.splitlines()[0] for t in phone.texts()] == ["Suggested task: Prep the hall for Saturday",
-                                                          "Suggested task: Prep the harbour map notes"]
+    assert [t.splitlines()[0] for t in phone.texts()] == ["Suggested task: Post the hall notice for Saturday",
+                                                          "Suggested task: Post the harbour map notes"]
 
 
 @pytest.mark.parametrize("header,work", [

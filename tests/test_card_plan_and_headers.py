@@ -101,7 +101,7 @@ def test_the_card_is_header_source_then_the_original_and_the_reply_with_no_steps
     assert lines[reply + 1] == "To: Sam Ortiz <sam@example.org>" and "Message:" in lines and "Hi Sam," in lines
     assert lines[-1].startswith("Could not be shown: the rest of it")
     assert OFFER["would_do"] not in telegram.visible(rest)
-    assert [b["text"] for b in markup[0]] == ["Save", "Edit", "Skip"] and full == ""
+    assert [b["text"] for b in markup[0]] == ["Draft", "Edit", "Skip"] and full == ""
     assert askcard.card_problems(rest, markup) == []
     assert askcard.offer_email_data(sg.offer_record(sg.normalize(OFFER)) | {"sources": [SOURCE]}, 7)["steps"] == PLAN
 

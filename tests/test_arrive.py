@@ -163,7 +163,7 @@ def test_a_not_wanted_family_silences_an_item_but_not_a_direct_ask(tmp_path, mon
     assert _recorded(m)[sg.item_key("mail", MAIL)]["outcome"] == ("card" if direct else "screened")
 
 
-def test_a_batch_is_one_call_and_at_most_the_cap_on_one_card(tmp_path, monkeypatch):
+def test_a_batch_of_lookups_is_capped_and_prepared_without_cards(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     items = [{"key": f"work-mail-server:m-{i}", "title": f"Vendor note {i}", "detail": f"Vendor {i} <v{i}@example.org>"}
              for i in range(5)]
@@ -176,11 +176,10 @@ def test_a_batch_is_one_call_and_at_most_the_cap_on_one_card(tmp_path, monkeypat
     _run(m, items, model)
     assert len(model.calls) == 1
     cards = _cards(channel)
-    # Offers about emails each go out on a card of their own, with the response in its body (gate/replydraft.py).
-    assert len(cards) == arrive.MAX_CARDS
-    assert all(sg.bundle_of(m.store, c[3]["ask_request_id"]) == [] for c in cards)
+    # Internal lookups start immediately; the batch limit and once-per-item record still hold.
+    assert cards == [] and m.execute.await_count == arrive.MAX_CARDS
     outcomes = [r["outcome"] for r in _recorded(m).values()]
-    assert sorted(outcomes) == ["card"] * arrive.MAX_CARDS + ["screened"] * (5 - arrive.MAX_CARDS)
+    assert sorted(outcomes) == ["prepared"] * arrive.MAX_CARDS + ["screened"] * (5 - arrive.MAX_CARDS)
 
 
 def test_a_failed_model_call_gives_the_safe_default(tmp_path, monkeypatch):
@@ -230,7 +229,7 @@ def test_nothing_is_ever_sent_to_a_group_chat(tmp_path, monkeypatch):
     assert _recorded(m)[sg.item_key("mail", other)]["outcome"] == "screened"
 
 
-def test_the_daily_sweep_still_offers_through_its_own_path(tmp_path, monkeypatch):
+def test_the_daily_sweep_prepares_internal_work_through_its_own_path(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
 
     async def ahead(now):
@@ -246,7 +245,9 @@ def test_the_daily_sweep_still_offers_through_its_own_path(tmp_path, monkeypatch
                                                      "Send you a one-page summary of them here"]}],
                            "quiet_reason": ""})
     out = asyncio.run(sg.run_pass(m, "sweep-test", model=model, ahead=ahead))
-    assert out["outcome"] == "sent" and len(_cards(channel)) == 1
+    assert out["outcome"] == "sent" and _cards(channel) == []
+    m.execute.assert_awaited_once()
+    assert out["sent"] == [m.execute.call_args.args[0].id]
 
 
 # --- no second judgment of an arriving item -------------------------------------------------------------------

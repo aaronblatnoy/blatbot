@@ -40,7 +40,8 @@ def header(req: Any) -> str:
     words = subject.split()
     room = cardrules.HEADER_MAX_WORDS - _HEAD_WORDS
     subject = " ".join(words[:room]) if len(words) > room else subject
-    made = HEAD.format(what=subject.rstrip(".:;,"))
+    made = (HEAD if readycard.email_item(req) else "Work about {what}: could not be done").format(
+        what=subject.rstrip(".:;,"))
     return cardrules.fixed_header(made, summary=subject, outcome="could not be done", kind="notice",
                                   where="not done notice")
 

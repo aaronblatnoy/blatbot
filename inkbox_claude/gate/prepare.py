@@ -615,7 +615,9 @@ READY_LINE = (
     "the write: send_message with surface set to that channel and the files attached, held like any other. "
     "Nothing you hold goes out until he taps one. When the work "
     "is for him alone and nothing goes out to anyone (a write-up, a lookup, a prep), make no write: call "
-    "deliver_result with header, source, plan and the result, then end with nothing_to_send. Never message him "
+    "deliver_result with header, source, plan and the result, then end with nothing_to_send. A lookup always ends "
+    "in deliver_result with what was found, where you looked and what could not be reached, even when nothing was "
+    "found. Never message him "
     "while you work. A write tool you can see but were not given is held for his tap like any other write. When the "
     "work needs a connection you cannot see at all, call request_access (this one ask overrides the rule above) with "
     "access [the one exact name] and why (one sentence of what you would do with it). Code decides it; when it is "
@@ -1349,7 +1351,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         record(manager.store, req.id, "done")
         manager.store.set_thread(req.chat_id, "idle")
         if p.get(readycard.MARK):
-            # The run failed, timed out or ended with nothing to show: the offer goes out, saying so.
+            # A quiet ending is a result; a failed general run gets one retry, then a notice.
             await readycard.fallback_offer(manager, fresh, blockedwrites.fallback_why(fresh) or (
                 "the run failed" if status.get("ok") is False else "the run ended without a result"))
     if saved.get("feed_source") == GOAL_SOURCE:

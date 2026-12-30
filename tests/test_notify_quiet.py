@@ -123,8 +123,8 @@ async def test_suggestions_are_made_but_kept_quiet(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTIFY_SUGGESTIONS", "0")          # their switch turned off
     settings.invalidate()
     m, channel = build(tmp_path, monkeypatch)
-    item = {"text": "Draft the weekly update", "task": "draft the weekly update", "why": "it is Friday",
-            "refs": [], "kind": "other"}
+    item = {"text": "Post the weekly update", "task": "Post the weekly update on the team board", "why": "it is Friday",
+            "refs": [], "kind": "other", "writes": ["post"]}
     assert suggestions._ensure(m.store)
     sent = await suggestions._deliver(m, "test-slot", [item])
     assert len(sent) == 1                          # recorded as a suggestion, answerable on the console

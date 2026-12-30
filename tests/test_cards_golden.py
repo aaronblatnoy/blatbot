@@ -307,10 +307,10 @@ Link: https://notes.example.com/n-4"""
 def test_golden_meeting_note_task_card():
     offer = meeting_offer()
     rest, markup, _full, _ = askcard.suggestion_card(offer, 44, "telegram")
-    assert shown(rest) == MEETING
+    assert shown(rest) == MEETING + "\n\nNote: Nothing to send yet: it needs your words"
     assert sg.card_files(offer) == []          # the card's quote shows the note whole (2026-12-18)
-    # Its writes are save and send: only the soft one is offered before the list exists.
-    assert labels(markup) == [["Save", "Edit"], ["Skip", "More"]]
+    # No channel or outgoing words exist: no action can be derived from this old record.
+    assert labels(markup) == [["Edit", "Skip", "More"]]
 
 
 def assignment_request(tmp_path):
@@ -425,16 +425,16 @@ def test_the_write_table():
 
 
 @pytest.mark.parametrize("writes,draft_pr,want", [
-    (["send"], False, ["draft"]), (["merge"], False, ["draft"]), (["merge"], True, ["open_pr"]),
-    (["save", "send"], False, ["save"]), (["draft", "save"], False, ["draft", "save"]), ([], False, ["draft"]),
-    (["submit"], False, ["draft"]), (["delete"], True, ["draft"])])
-def test_an_offer_only_ever_offers_soft_writes(writes, draft_pr, want):
+    (["send"], False, ["send"]), (["merge"], False, ["merge"]), (["merge"], True, ["open_pr"]),
+    (["save", "send"], False, ["send"]), (["draft", "save"], False, ["draft"]), ([], False, []),
+    (["submit"], False, ["submit"]), (["delete"], True, ["delete"])])
+def test_named_writes_do_not_invent_drafts_or_internal_saves(writes, draft_pr, want):
     assert writekinds.soft_actions(writes, draft_pr=draft_pr) == want
 
 
-def test_an_offer_with_two_soft_writes_has_a_button_for_each_naming_its_write():
-    rows = askcard.suggestion_buttons(9, can_run=True, more=False, actions=["draft", "save"])
-    assert rows == [[{"text": "Draft", "callback_data": "ask:9:yes"}, {"text": "Save", "callback_data": "ask:9:w_save"}],
+def test_an_offer_names_only_its_outgoing_writes_and_old_save_taps_still_parse():
+    rows = askcard.suggestion_buttons(9, can_run=True, more=False, actions=["post", "submit", "save"])
+    assert rows == [[{"text": "Post", "callback_data": "ask:9:yes"}, {"text": "Submit", "callback_data": "ask:9:w_submit"}],
                     [{"text": "Edit", "callback_data": "ask:9:edit"}, {"text": "Skip", "callback_data": "ask:9:no"}]]
     assert askcard.parse_data("ask:9:w_save") == (9, "w_save")
 
@@ -480,7 +480,7 @@ def test_every_tap_is_recorded_with_its_write():
     writekinds.record_tap(Store(), 5, "draft", choice="yes")
     writekinds.record_tap(Store(), 5, "skip", choice="no")
     assert [(t["write"], t["choice"]) for t in kept[writekinds.TAPS]] == [("draft", "yes"), ("skip", "no")]
-    offer = SimpleNamespace(status={"suggestion_id": 5, "offer": {"task": "t", "writes": ["send"], "kind": "reply"}})
+    offer = SimpleNamespace(status={"suggestion_id": 5, "offer": {"task": "t", "writes": ["send"], "kind": "reply", "sources": [{"source": "mail"}]}})
     assert askcard.tap_write(offer, "yes") == "draft"
     assert askcard.tap_write(offer, "yes", "save") == "save"
     held = SimpleNamespace(status={"confirm": {"tool": "mcp__example-google__send_gmail_message", "kind": "send"}})
@@ -495,12 +495,12 @@ def test_an_offer_tap_ends_the_run_at_its_write():
     assert sg.END_AT["open_pr"].startswith("End at a draft pull request")
 
 
-def test_an_offers_writes_are_validated_and_default_by_kind():
+def test_an_offers_writes_are_validated_without_inventing_defaults():
     base = {"rests_on": [], "from": "", "asked": "", "thing": "request", "kind": "reply", "title": "Reply to Dana Lee "
             "about the rating", "would_do": "x", "plan": ["Read the email from Dana", "Draft the reply to Dana"],
             "task": "t", "why_now": "", "needs": "yes", "deadline": "", "more": ""}
     assert sg.validate({"suggestions": [base], "quiet_reason": ""}) == []
-    assert sg.normalize(base)["writes"] == ["send"]
+    assert sg.normalize(base)["writes"] == []
     bad = {**base, "writes": ["send", "launch"]}
     assert any("writes must be a list" in e for e in sg.validate({"suggestions": [bad], "quiet_reason": ""}))
     assert sg.normalize({**base, "writes": ["save"]})["writes"] == ["save"]

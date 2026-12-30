@@ -24,7 +24,8 @@ request carries the `arrive` mark (MARK). For such a request:
   existing draft path for Draft); the card then says what was done (done_line); every tap is recorded with
   the option chosen (record_tap);
 * an email card older than STALE_AFTER_S is checked against its thread before it is sent (thread_change);
-* when the work cannot be prepared, the offer it would have been goes out instead, saying so (fallback_offer);
+* a quiet completion delivers its closing words as a result; failed general work retries once, then sends the
+  could-not-be-done notice (fallback_offer);
 * work about an email never falls out into an offer without its reply: its card is a card about an email, built by
   the one builder of such cards from its data (email_data -> cardspec.email_card): the original and the response
   labelled and laid out as emails, the steps, at most two notes, and every suggested write as a button (card_writes:
@@ -185,21 +186,6 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
         kept = [o for o in OPTIONS if o in can] if not declared else ([own] if own else [])
     room = MAX_BUTTONS - 2 - (1 if more else 0)       # Edit and Skip always, More when part of it is folded
     return kept[:max(1, room)]
-
-
-def buttons(rid: int, options: List[str], *, verb: str = "", more: str = "") -> list:
-    """The card's buttons: one per option, then Edit and Skip, then More when part of it is folded. A held call
-    no option names (an agent start, a submission) keeps its own verb as its one approval."""
-    from .. import telegram
-    from . import cardtemplates
-    row = [{"text": LABELS[o], "callback_data": f"ask:{int(rid)}:{CHOICE[o]}"} for o in options]
-    if not options and verb:
-        row.append({"text": verb, "callback_data": f"ask:{int(rid)}:yes"})
-    row.append({"text": cardtemplates.EDIT, "callback_data": f"ask:{int(rid)}:edit"})
-    row.append({"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"})
-    if more:
-        row.append({"text": more, "callback_data": f"ask:{int(rid)}:{'less' if more == cardtemplates.HIDE else 'more'}"})
-    return telegram.fit_rows([row])
 
 
 def perform_option(req: Any) -> str:
@@ -653,11 +639,10 @@ def task_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any =
     original = cardspec.original_of(source, item, original_of(req), fact, link_=email_link_of(item))
     rid = int(getattr(req, "id", 0) or 0)
     opts = options_for(req, c)
-    writes = [{"label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "own": True} for o in opts]
-    from . import asks
+    from . import asks, writekinds
+    writes = [{"label": b["text"], "data": b["callback_data"], "own": True}
+              for b in writekinds.record_buttons({}, rid, req=req, confirm=c, manager=manager)]
     blank = asks.unfilled(req, c)
-    if not opts and c.get("tool") and not blank:
-        writes = [{"label": askcard.action_verb(req, "", held=True), "data": f"ask:{rid}:yes", "own": True}]
     option = opts[0] if opts else perform_option(req)
     steps = list(f["plan"])
     if is_fix(req):
@@ -1074,12 +1059,12 @@ def requested_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager
     opts = options_for(req, c)
     held = {"tool": str(c.get("tool") or ""), "args": dict(c.get("args") or {}), "ready": ready_fields(req, c),
             "rid": rid, "why": str(c.get("why") or ""), "open": bool(open_)}
-    for o in opts:
-        out.append({**held, "label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "kind": o})
-    from . import asks
-    if not opts and c.get("tool") and not draft_card(req) and not asks.unfilled(req, c):
-        kind, label = _write_label(req, held["tool"], held["args"], str(c.get("kind") or ""), manager)
-        out.append({**held, "label": label, "data": f"ask:{rid}:yes", "kind": kind or "run"})
+    from . import writekinds
+    for button in writekinds.record_buttons({}, rid, req=req, confirm=c, manager=manager):
+        kind = next((o for o in opts if writekinds.button_label(o, tool=held["tool"], args=held["args"], req=req)
+                     == button["text"]), "")
+        out.append({**held, "label": button["text"], "data": button["callback_data"],
+                    "kind": kind or _write_label(req, held["tool"], held["args"], str(c.get("kind") or ""), manager)[0] or "run"})
     return out
 
 
@@ -1463,6 +1448,8 @@ def result_text(req: Any, result: Dict[str, Any]) -> str:
     with the result's words under it."""
     from . import askcard, cardids, cardrules, cardtemplates, originals
     f = fields(req, {READY: result}, task=False)
+    if result.get("closing"):
+        f.update(header=str(result["header"]), plan=[])
     body = cardids.guard(result_words(result), req, where="result card")
     if own_email(req):
         # A result for his own email: no reply to himself; what was done and the result, through the one builder.
@@ -1551,11 +1538,9 @@ def _record_item(store: Any, p: Dict[str, Any], outcome: str, why: str, card: Op
 
 
 async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
-    """The work could not be done first (the run failed, timed out, ended with nothing, or its write failed the
-    check twice): the offer it would have been goes out now, saying so, so the item is never lost. Once. Work about
-    an email never falls back to an offer without its reply: its card is the draft card (draft_card_after)."""
+    """Complete general work without an offer: deliver its closing words, or retry a failure once and
+    send the not-done notice. Email, school work and his no-reply branch retain their own endings."""
     from . import suggestions
-    from datetime import datetime
     suggestions._ensure(manager.store)
     fresh = manager.store.get_request(int(req.id)) or req
     if reply_only_if_held(fresh) and not schoolwork_of(fresh):
@@ -1585,26 +1570,63 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
             logger.warning("[ready] #%s the school routine could not be told (%s)", req.id, type(exc).__name__)
         _record_item(manager.store, p, "nothing", f"school work that could not be prepared ({why})", None)
         return None
-    logger.info("[ready] #%s the work could not be done first (%s); its offer goes out", req.id, why)
-    if not isinstance(offer, dict) or not offer.get("text"):
-        _record_item(manager.store, p, "nothing", f"the work could not be prepared ({why}) and had no offer", None)
+    from . import blockedwrites, notdone, prepare, writekinds
+    if (blockedwrites.fallback_why(fresh) and isinstance(offer, dict) and offer.get("text")
+            and writekinds.outgoing_writes(offer) and writekinds.record_buttons(offer, int(req.id))):
+        # A write that leaves his workspace and could not be prepared is asked for, never dropped in silence
+        # (gate/blockedwrites.py): its offer goes out once, with that write's own button.
+        return await _offer_for_blocked_write(manager, fresh, p, mark, offer, why)
+    quiet = status.get("ok", True) is not False and not prepare.holds_of(p) and not p.get(RESULT)
+    if quiet:
+        reason = str(p.get(prepare.CLOSING) or "").strip()
+        if reason.casefold().rstrip(".! ") in ("", "nothing new to report"):
+            _record_item(manager.store, p, "nothing", reason or "nothing new to report", None)
+            return None
+        title = str((offer or {}).get("title") or p.get("task") or "Lookup result")
+        p[RESULT] = {"header": title.removeprefix("Suggested task: "), "result": reason, "closing": True,
+                     "source": code_source(fresh), "plan": []}
+        manager.store.put_status(int(req.id), "prepare", p)
+        if await deliver_result(manager, fresh, status):
+            return None
+        why = "its result could not be sent"
+    if not mark.get("retried"):
+        mark["retried"] = True
+        mark.pop("fallback", None)
+        for key in (prepare.CLOSING, RESULT, "held", "more", "work", "check_retried"):
+            p.pop(key, None)
+        status.pop("confirm", None)
+        status.pop("ok", None)
+        status.pop("quiet_reason", None)
+        status.pop("result_line", None)
+        prepare._reprepare(manager, fresh, status, update="The previous attempt could not finish. Try once more; "
+                           "deliver_result with what you found, where you looked and what could not be reached.")
         return None
+    fresh.status = status
+    sent = await notdone.send(manager, fresh, why, origin=mark.get("origin") or None)
+    _record_item(manager.store, p, "failed", why if sent else why + "; notice could not be sent", None)
+    return None
+
+
+async def _offer_for_blocked_write(manager: Any, req: Any, p: Dict[str, Any], mark: Dict[str, Any],
+                                   offer: Dict[str, Any], why: str) -> Optional[int]:
+    """The offer of work whose outgoing write could not be prepared, sent once. Its action is the write the work
+    ends in (writekinds.record_buttons), never a default; work with no outgoing write never comes here."""
+    from datetime import datetime
+    from . import replydraft, suggestions
     if not mark.get("direct") and not suggestions.enabled():
         _record_item(manager.store, p, "kept", "an offer, kept on the console: suggestions are off", None)
         return None
+    logger.info("[ready] #%s its write could not be prepared (%s); its offer goes out", req.id, why)
     slot = "arrive-" + datetime.fromtimestamp(time.time(), suggestions.TZ).strftime("%Y-%m-%dT%H:%M:%S") + \
         f"-r{int(req.id)}"
     sent: List[int] = []
     try:
-        from . import replydraft
         out_offer = dict(offer)         # what would be done, never that preparing it failed (the log says that)
-        if original_of(fresh) is not None and out_offer.get("attachments") is None:
+        if original_of(req) is not None and out_offer.get("attachments") is None:
             # The original read when the work started goes on the offer as it is (never read twice).
-            out_offer["attachments"] = [dict(original_of(fresh))]
+            out_offer["attachments"] = [dict(original_of(req))]
         if replydraft.suggests_reply(out_offer):
-            # An offer to reply is a reply, drafted, never a plan to write one (the owner, 2026-12-19): the reply the
-            # run wrote, when it wrote one, is its draft. One with none gets the direct draft where it is sent
-            # (suggestions._deliver), or the plain notice.
+            # An offer to reply is a reply, drafted: the reply the run wrote, when it wrote one, is its draft.
             kept = replydraft.stored(p) or held_reply(p)
             if kept is not None and not replydraft.valid(out_offer.get(replydraft.FIELD)):
                 out_offer[replydraft.FIELD] = kept
@@ -1616,7 +1638,7 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     p[MARK] = mark
     manager.store.put_status(int(req.id), "prepare", p)
     _record_item(manager.store, p, "card" if card_id else "failed",
-                 "the work could not be prepared first: its offer instead", card_id)
+                 "its write could not be prepared first: its offer instead", card_id)
     return card_id
 
 

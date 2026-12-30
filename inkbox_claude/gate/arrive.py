@@ -54,8 +54,8 @@ nothing, and the failure is logged.
 The usage limit is not such a failure: when the decision, or the draft of a reply, meets it, no repair is asked and
 nothing is recorded as decided. The item waits (outcome "held", with the item and its facts on its record) and, when
 the limit lifts (limithold.release), goes back into the inbox once, as a feed event of its source (`release_held`).
-Items that waited half an hour or more, or together, never come out as a burst: no work is prepared first, one card
-goes out as an ordinary offer, and two or more go on the one held card with Run and Drop (limithold.send_card).
+Items that waited half an hour or more, or together, never come out as a burst: internal work still prepares
+without asking; outgoing work retains the usage-limit recovery card (limithold.send_card).
 """
 from __future__ import annotations
 
@@ -1460,7 +1460,18 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         sent: List[Any] = []
         try:
             if late and len(offers) > 1:
-                sent = _on_the_held_card(manager, slot, offers, owners, held_since, origin)
+                from . import writekinds
+                internal = [i for i, offer in enumerate(offers) if not writekinds.outgoing_writes(offer)
+                            and offer.get("task") and offer.get("needs") != "words"]
+                held = [i for i in range(len(offers)) if i not in internal]
+                sent = [None] * len(offers)
+                for i, rid in zip(held, _on_the_held_card(manager, slot, [offers[i] for i in held],
+                                                        [owners[i] for i in held], held_since, origin)):
+                    sent[i] = rid
+                started = await suggestions._deliver(manager, slot, [offers[i] for i in internal],
+                                                       origin=origin, aligned=True) if internal else []
+                for i, rid in zip(internal, started):
+                    sent[i] = rid
             else:
                 sent = await suggestions._deliver(manager, slot, offers, origin=origin, aligned=True)
         except Exception as exc:  # noqa: BLE001
@@ -1469,6 +1480,14 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             card = sent[i] if i < len(sent) else None
             if card is None and limithold.limited(manager):
                 wait(d["key"], d["item"])
+                continue
+            req = store.get_request(int(card)) if card else None
+            if req is not None and readycard.marked(req) and not (req.status or {}).get("suggestion_id"):
+                # The offer started internal work. Preserve a result already delivered by a synchronous run.
+                recorded = suggestions._rows(store, "SELECT outcome, why FROM suggestion_items WHERE key=?",
+                                               (d["ref"],))
+                end = recorded[0] if recorded and recorded[0].get("outcome") in ("result", "nothing", "failed") else {}
+                done(d, end.get("outcome") or "prepared", end.get("why") or "the work was started first", card=card)
                 continue
             done(d, "card" if card else "failed", d.get("why") or "a card", card=card)
             if card:
