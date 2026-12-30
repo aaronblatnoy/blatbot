@@ -204,7 +204,8 @@ _SUGGESTED_EMAIL = sections_of(WHAT_I_DID, steps=False)
 SUGGESTED_EMAIL_KINDS = ("email offer", "email ready", "email draft")
 _TASK_HEADER = ("Suggested task header", "no steps at rest")
 SPECS: Dict[str, Dict[str, Any]] = {
-    # An offer's work is not done: its soft writes (Draft, Save) have no block of their own.
+    # An offer's actions must derive from its outgoing write and channel (writekinds.record_buttons).
+    # No invented Draft or bare Save; a chat Send requires its exact words. Internal work runs first.
     "email offer": {"sections": _SUGGESTED_EMAIL, "response_label": REPLY_HEADING, "buttons": "writes, Edit, Skip",
                     "rules": _EVERY_CARD + _TASK_HEADER + tuple(r for r in _WRITES if r != "its write shown")},
     "email ready": {"sections": _SUGGESTED_EMAIL, "response_label": REPLY_HEADING, "buttons": "writes, Edit, Skip",
@@ -1275,6 +1276,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     if any(ln.strip().startswith(NEVER_SAID) or _STEP_RE.match(ln.strip()) and NEVER_SAID[2] in ln for ln in lines):
         out.append(task_rule("not prepared"))
     labels = _labels(buttons)
+    if (is_task_kind(kind) or kind == "email offer") and "Save" in labels:
+        out.append("a bare Save action has no outgoing destination")
     if buttons is not None and "at least one button" in spec["rules"] and not labels:
         out.append("no button")
     from . import cardrules
@@ -1738,6 +1741,12 @@ def _task_problems(kind: str, lines: List[str], raw_lines: List[str], tg: bool, 
     if not writes and not why:
         out.append(task_rule("no write or why"))
     if task is not None:
+        if isinstance(task.get("action_record"), dict):
+            allowed = {(b["text"], b["callback_data"]) for b in writekinds.record_buttons(
+                task["action_record"], int(task.get("rid") or 0))}
+            if any((b.get("text"), b.get("callback_data")) not in allowed for row in buttons for b in row
+                   if b.get("text") in writes):
+                out.append("action button is not derived from this record")
         pressed = [(str(b.get("text") or ""), str(b.get("callback_data") or "")) for row in (buttons or [])
                    if isinstance(row, list) for b in row if isinstance(b, dict)]
         for w in task.get("writes") or []:
@@ -2167,6 +2176,7 @@ CHECK_SAYS = (
     "buttons not ending in Edit, Skip", "Send not before Draft", "a More button on a card that shows everything",
     "no write among the buttons and no line saying why", "a Draft reply with no Send or Draft and no line saying why",
     "a write button with nothing saying what it does ({})", "what a write would do, with no button for it",
+    "a bare Save action has no outgoing destination", "action button is not derived from this record",
 )
 SHOWN_CHECK = "the check's own words on the card"
 
@@ -2195,6 +2205,11 @@ def _writes_of(data: Dict[str, Any], buttons: Any, req: Any, rid: int, call: Dic
     """The buttons that carry out what a card asks: its record's, else the ones it came with, else its held call's own,
     else its offer's. Never a fold (More), Edit or Skip."""
     from . import askcard, writekinds
+    offer = (getattr(req, "status", None) or {}).get("offer")
+    if kind in ("suggestion", "email offer"):
+        return writekinds.record_buttons(offer or {}, rid)
+    if kind in ("ready", "fix", "school") and req is not None:
+        return writekinds.record_buttons({}, rid, req=req)
     got = [{"text": str(w["label"]), "callback_data": str(w["data"])} for w in data.get("writes") or []
            if isinstance(w, dict) and w.get("label") and w.get("data")]
     if not got or kind == OFFERS:           # several offers: each one's own button, as the card came
@@ -2401,6 +2416,61 @@ def continued(text: str, room: int = 0) -> List[str]:
     return [x for x in (plainout._balanced(p).strip("\n") for p in out) if _visible(x).strip()]
 
 
+def action_problems(req: Any, buttons: Any, manager: Any = None) -> List[str]:
+    """A suggestion's actions must be derivable from its own record, never renderer defaults."""
+    from . import readycard, writekinds
+    status = getattr(req, "status", None) or {}
+    if req is None or not buttons or getattr(req, "state", "") not in ("pending", "suggested"):
+        return []
+    offer = status.get("offer")
+    bundle = status.get("suggestion_bundle") or []
+    if bundle:
+        for row in buttons:
+            for b in row:
+                if b.get("text") in (EDIT, SKIP) or str(b.get("text") or "").startswith(("More", "Hide")):
+                    continue
+                match = re.fullmatch(r"ask:" + str(int(req.id)) + r":o(\d+)", b.get("callback_data") or "")
+                index = int(match[1]) if match else len(bundle)
+                actions = writekinds.record_buttons(bundle[index], int(req.id)) if index < len(bundle) else []
+                if not actions or not str(b.get("text") or "").startswith(actions[0]["text"] + ": "):
+                    return ["action button is not derived from this record"]
+        return []
+    if isinstance(offer, dict):
+        expected = writekinds.record_buttons(offer, int(req.id))
+    elif status.get("suggestion_id") and not status.get("goal_proposal"):
+        expected = writekinds.record_buttons({}, int(req.id))
+    elif readycard.marked(req) and not readycard.email_item(req):
+        expected = writekinds.record_buttons({}, int(req.id), req=req, manager=manager)
+    else:
+        return []
+    allowed = {(b["text"], b["callback_data"]) for b in expected}
+    return ["action button is not derived from this record" for row in buttons for b in row
+            if b.get("text") not in (EDIT, SKIP) and not str(b.get("text") or "").startswith(("More", "Hide"))
+            and (b.get("text"), b.get("callback_data")) not in allowed]
+
+
+
+def derived_only(req: Any, buttons: Any, manager: Any = None) -> Any:
+    """The card's buttons with every action its own record does not derive taken off (action_problems), so no
+    default or leftover action is ever sent. The card itself still goes, with its derived actions, Edit and Skip: a
+    card is never lost to this check. Several offers on one card keep only the rows their own records derive."""
+    if not buttons or not action_problems(req, buttons, manager):
+        return buttons
+    rid = int(getattr(req, "id", 0) or 0)
+    kept = []
+    for row in buttons:
+        if not isinstance(row, list):
+            kept.append(row)
+            continue
+        left = [b for b in row if not isinstance(b, dict) or not action_problems(req, [[b]], manager)]
+        if left:
+            kept.append(left)
+    taken = [str(b.get("text") or "") for row in buttons if isinstance(row, list) for b in row
+             if isinstance(b, dict) and not any(b is k for r in kept if isinstance(r, list) for k in r)]
+    logger.warning("[cards] #%s action button(s) its record does not derive were taken off: %s", rid,
+                   ", ".join(taken))
+    return kept
+
 def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optional[List[str]] = None, *,
             where: str = "telegram", kind: str = "") -> Tuple[str, Any, List[str]]:
     """THE check every card passes before it is sent: (the card to send, its buttons, its files). A card that keeps
@@ -2417,6 +2487,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     if not is_email_kind(kind) and req is not None and str(getattr(req, "state", "") or "") not in (
             "pending", "suggested", "goal_asked", "asked", "goal_proposed"):
         kind = "card"           # an ask already answered (a drafted card goes out settled): no button to tap
+    buttons = derived_only(req, buttons, manager) if where == "telegram" else buttons
     marks = (buttons or []) if where == "telegram" else None
     done = _carried_out(req) if is_email_kind(kind) else False
     record, held = _record_of(manager, req, kind)
@@ -2443,10 +2514,11 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
                           record=record, held=held, unconfirmed=unsure, reply=reply, task=task)
         second = [p for p in second if p != TOO_LONG]
         if not second:
-            return again[0], (again[1] if where == "telegram" else buttons), kept_files
+            return again[0], (derived_only(req, again[1], manager) if where == "telegram" else buttons), kept_files
         problems = second
     logger.warning("[cards] #%s: card refused: %s", rid, "; ".join(problems))
     text2, buttons2 = last_resort(manager, req, kind, where, problems, text=text, buttons=buttons)
+    buttons2 = derived_only(req, buttons2, manager) if where == "telegram" else buttons2
     if reply is not None:
         # A card that suggests a reply goes with its draft and its original, or not at all: the card built from what
         # data there is goes only when it still shows both and keeps every reply rule (never the plan to write it

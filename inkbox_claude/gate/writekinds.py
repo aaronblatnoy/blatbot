@@ -5,11 +5,10 @@ The owner, 2026-12-17: "instead of yes, no, edit, have it say the kinds of write
 or approves a write shows Yes, No, Approve, Reject or Allow (BANNED): its action buttons are the labels of the writes a
 tap performs (WRITES), and its other buttons are Edit and Skip (Skip replaces No everywhere), then More / Hide.
 
-Each write kind is soft or hard. A soft write leaves nothing outside the owner's own drafts and files (draft, save);
-every other one is hard. An offer (the work is not done yet) offers only soft writes: a hard write is never offered
-before its words or files exist, it appears on the ready card. An offer whose writes are all hard gets the soft form
-of its end product (soft_actions): a reply ends in send, its button is Draft; a code change ends in merge, its button
-is Open PR only when the connection can open a draft pull request, else Draft.
+The legacy soft kinds remain readable, but buttons come only from record_buttons: the end write and
+its outgoing channel. Internal files are work to finish, never a Save approval. Chat messages need their
+exact words and offer Send; channels with drafts retain their existing email behavior. Code changes
+keep Merge / Open PR, and other outgoing writes keep their own names.
 
 Every tap on a card is recorded with the write kind chosen (record_tap).
 """
@@ -101,35 +100,86 @@ def known(kinds: Any) -> List[str]:
 
 
 # What an offer's kind of action ends in, when it did not say (suggestions.KINDS).
-DEFAULT_BY_OFFER_KIND = {"reply": ["send"], "followup": ["send"], "work": ["save"], "prep": ["save"],
-                         "info": ["save"], "deadline": ["save"], "fix": ["merge"], "retry": ["start"],
-                         "other": ["save"]}
+DEFAULT_BY_OFFER_KIND = {"reply": ["send"], "followup": ["send"], "fix": ["merge"], "retry": ["start"]}
 
 
 def default_for(offer_kind: str) -> List[str]:
-    return list(DEFAULT_BY_OFFER_KIND.get(str(offer_kind or "").lower(), ["save"]))
+    return list(DEFAULT_BY_OFFER_KIND.get(str(offer_kind or "").lower(), []))
 
 
 def soft_form(kind: str, *, draft_pr: bool = False) -> str:
-    """The soft write that stands for a hard one before its words or files exist: a code change's is a draft pull
-    request when the connection can open one, every other one's is a draft."""
+    """Keep the named write; a code connection may offer a draft pull request for its change."""
     if kind in SOFT:
         return kind
     if kind in ("merge", "open_pr") and draft_pr:
         return "open_pr"
-    return "draft"
+    return kind
 
 
 def soft_actions(writes: Iterable[str], *, draft_pr: bool = False) -> List[str]:
-    """An offer's action buttons: its soft writes; when it has none, the soft form of its end product (its last
-    hard write). Never a hard write, except Open PR standing for a merge on a connection that opens draft PRs."""
-    kinds = known(list(writes or []))
-    soft = [k for k in kinds if k in SOFT]
-    if soft:
-        return soft
-    if not kinds:
-        return ["draft"]
-    return [soft_form(kinds[-1], draft_pr=draft_pr)]
+    """Named writes only; a code connection may prepare a draft pull request for a merge."""
+    kinds = [k for k in known(list(writes or [])) if k != "save"]
+    return ["open_pr" if k == "merge" and draft_pr else k for k in kinds]
+
+
+def outgoing_writes(record: Dict[str, Any]) -> List[str]:
+    """The end writes that leave the owner's files. A stored save alone is internal work."""
+    kinds = [k for k in known(record.get("writes") or []) if k != "save"]
+    ch = channels.of_offer(record)
+    if not ch or not ch.has_drafts:
+        kinds = [k for k in kinds if k != "draft"]
+    if not kinds and (record.get("kind") in ("reply", "followup") or (
+            record.get("kind") == "work" and ch and ch.has_drafts and record.get("response"))):
+        from . import replydraft
+        if replydraft.suggests_reply(record):
+            kinds = ["send"]
+    return kinds
+
+
+def record_buttons(record: Dict[str, Any], rid: int, *, req: Any = None,
+                   confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> List[Dict[str, str]]:
+    """The single derivation of suggestion actions, from the end write and its outgoing channel.
+
+    Held calls retain their exact approval callbacks. Offers have no invented file save or draft;
+    chat sends require complete words, and email keeps its existing draft and mailbox behavior.
+    """
+    from . import asks, readycard, replydraft
+    if req is not None:
+        c = confirm if confirm is not None else (getattr(req, "status", None) or {}).get("confirm") or {}
+        if asks.unfilled(req, c):
+            return []
+        opts = readycard.options_for(req, c)
+        ch = channels.of_call(c.get("tool"), c.get("args"), c.get("kind"))
+        if ch and not ch.has_drafts:
+            opts = [k for k in opts if k != "draft"]
+            if "send" in opts:
+                from . import askcard
+                described = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}) or {}
+                if not str(described.get("content") or "").strip():
+                    return []
+        rows = [{"text": button_label(k, tool=c.get("tool") or "", args=c.get("args"), req=req),
+                 "callback_data": f"ask:{int(rid)}:{readycard.CHOICE[k]}"} for k in opts]
+        if not rows and c.get("tool") and not readycard.draft_card(req):
+            kind, name = readycard._write_label(req, c["tool"], c.get("args") or {}, c.get("kind") or "", manager)
+            rows = [{"text": name, "callback_data": f"ask:{int(rid)}:yes"}]
+        if rows and readycard.work_card(req) and c.get("tool"):
+            rows[0]["text"] = readycard._write_label(req, c["tool"], c.get("args") or {}, c.get("kind") or "", manager)[1]
+        return rows
+    if not str(record.get("task") or "").strip() or record.get("needs") == "words":
+        return []
+    kinds = outgoing_writes(record)
+    ch = channels.of_offer(record)
+    if ch and ch.has_drafts:
+        # The offer prepares its email; the ready email's Send/Draft are governed by its mailbox.
+        kinds = list(dict.fromkeys("draft" if k == "send" else k for k in kinds))
+    else:
+        kinds = [k for k in kinds if k != "draft"]
+        if "send" in kinds and (not ch or replydraft.problems(record.get("response"), channel=ch)
+                                or replydraft.notes_for(replydraft.clean(record.get("response")))):
+            kinds.remove("send")
+    if any(k in ("merge", "open_pr") for k in kinds) and can_open_draft_pr():
+        kinds = list(dict.fromkeys("open_pr" if k == "merge" else k for k in kinds))
+    return action_buttons(rid, kinds)
 
 
 def can_open_draft_pr() -> bool:
@@ -335,6 +385,10 @@ def button_label(kind: str, fallback: str = "", *, tool: str = "", args: Optiona
     ledger-api", "Create event": heldcall.call_said; a browser step: its step and what it acts on); "Run" only for a
     held command; else the card's own verb, never a banned word."""
     got = label(kind)
+    if got == "Save":
+        from . import cardtemplates
+        said = call_label(tool, args, req) if tool else ""
+        return said if said and said != "Save" else "Save to " + (cardtemplates.connection_title(tool) or "connected files")
     if got:
         return got
     if tool:

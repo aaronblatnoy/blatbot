@@ -18,9 +18,9 @@ from inkbox_claude.gate import askcard, cardtemplates, goals, lookahead, notify,
 from inkbox_claude.gate import suggestions as sg
 from tests.test_owner_channel import IM, OWNER_TG, TG, build
 
-IDEA = {"kind": "prep", "title": "Prep for your 2pm with Dana",
-        "text": "Your 2pm with Dana is in 3h; I will pull your last emails with her into a one-page prep.",
-        "task": "Make me a one-page prep for my 2pm with Dana from my email and calendar, and send it to me.",
+IDEA = {"kind": "prep", "title": "Post the agenda for your 2pm with Dana", "writes": ["post"],
+        "text": "Your 2pm with Dana is in 3h; I can post the agenda to the team board.",
+        "task": "Post the agenda for my 2pm with Dana to the team board.",
         "why": "the 2pm with Dana on your calendar", "refs": ["event 2pm Dana"]}
 
 
@@ -83,15 +83,15 @@ async def test_a_suggestion_is_a_card_on_his_telegram_chat(tmp_path, monkeypatch
     assert (target, mode) == (TG, "telegram")              # his own chat with the bot, nowhere else
     shown = telegram.visible(text)
     lines = [line for line in shown.split("\n") if line.strip()]
-    assert lines[0] == "Suggested task: Prep for your 2pm with Dana"   # the task, named, is the headline
+    assert lines[0] == "Suggested task: Post the agenda for your 2pm with Dana"   # the task, named, is the headline
     assert lines[1] == "↩ the 2pm with Dana on your calendar"   # why
     assert len(lines) == 2                                   # it rests on nothing that came in: no original
     opened = telegram.visible(meta.get("card_more") or "")
     assert all(f"{i + 1}. {s}" in opened for i, s in enumerate(plan_for(IDEA)))   # the plan, numbered, behind More
     assert IDEA["text"] not in shown
-    # The fixed row: the soft write it ends in (a prep is a file for him: Save), Edit, Skip, More (More unfolds
+    # The fixed row: its named outgoing write, Post, Edit, Skip, More (More unfolds
     # what it rests on and what the action would run).
-    assert _buttons(meta) == [("Save", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no"),
+    assert _buttons(meta) == [("Post", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no"),
                               ("More", f"ask:{sid}:more")]
     assert IDEA["task"] in telegram.visible(meta.get("card_more") or "")
     assert meta.get("ask_request_id") == sid
@@ -117,9 +117,8 @@ async def test_yes_on_the_card_runs_it_as_his_own_request(tmp_path, monkeypatch)
     await asyncio.sleep(0)
     assert res["result"] == "approved", res
     req = m.store.get_request(sid)
-    # The run ends at the write its button named (Save: a file for him, nothing sent).
-    assert req.state == "approved" and req.prompt == sg.run_prompt(IDEA["task"], plan_for(IDEA)) + "\n\n" + \
-        sg.END_AT["save"] and req.scopes
+    # The card names the outgoing write, and its task is the instruction that runs.
+    assert req.state == "approved" and req.prompt == sg.run_prompt(IDEA["task"], plan_for(IDEA)) and req.scopes
     assert ran == [sid] and sg.get(m.store, sid)["status"] == "accepted"
     assert said == ["Started"]
 
@@ -148,7 +147,7 @@ async def test_imessage_only_when_telegram_cannot_reach_him(tmp_path, monkeypatc
     assert [(t, mode) for t, _, mode, _ in channel.sent] == [(IM, "imessage")]
     text = channel.sent[0][1]
     # The same parts, as one text: the task and why (the plan stays in the record). No buttons, no "#id" line.
-    assert text.split("\n\n") == ["Suggested task: Prep for your 2pm with Dana",
+    assert text.split("\n\n") == ["Suggested task: Post the agenda for your 2pm with Dana",
                                    "↩ the 2pm with Dana on your calendar"]
     assert "telegram_buttons" not in channel.sent[0][3]
 
@@ -172,13 +171,13 @@ def test_the_headline_names_the_task_even_without_a_title(tmp_path, monkeypatch)
     head = text.split("\n\n")[0]
     assert head and not cardtemplates.problem(head)
     assert head != "Something I can do for you"
-    assert sg.card_for(7, IDEA, "imessage").split("\n\n")[0] == "Suggested task: Prep for your 2pm with Dana"
+    assert sg.card_for(7, IDEA, "imessage").split("\n\n")[0] == "Suggested task: Post the agenda for your 2pm with Dana"
 
 
 def test_the_model_is_asked_for_the_cards_title():
     assert '"title"' in sg.SYSTEM
     items, _ = sg.parse(json.dumps({"suggestions": [shaped(IDEA)], "quiet_reason": ""}))
-    assert items[0]["title"] == "Prep for your 2pm with Dana"
+    assert items[0]["title"] == "Post the agenda for your 2pm with Dana"
 
 
 @pytest.mark.asyncio

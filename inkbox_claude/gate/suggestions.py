@@ -20,7 +20,7 @@ How it works:
   messages, open follow-ups, failing schedules, the long-term memory graph,
   the few failed requests that are still worth one more try (see `retry_candidates`),
   and how he answered past suggestions. One model call with no tools turns that into
-  zero, one or two suggestions. Nothing is done by the pass.
+  zero, one or two suggestions. Internal work is prepared immediately.
 * 2026-12-04: the first version's picks were judged poor. The
   first week was seven "retry the request that failed" offers, none taken. So: a failed
   request is offered again only when it is under a day old, failed once, is not already
@@ -32,7 +32,7 @@ How it works:
   on his own Telegram chat with the bot, as a card built only from the offer's validated structure
   (OFFER_FIELDS; askcard.suggestion_card: the action named as its headline, one or two sentences of what
   would be done naming who asked and what, one ↩ line of what prompted it with who and when, the original it rests
-  on with its attachments (gate/originals.py), then the soft writes it ends in (Draft, Save; gate/writekinds.py),
+  on with its attachments (gate/originals.py), then its outgoing writes (gate/writekinds.py record_buttons),
   Edit, Skip, More: Edit changes the task before it runs, More unfolds what it rests on), outbox
   kind "proactive" (the owner's choice, 2026-12-14: suggestions come where he works). Only when
   Telegram cannot reach him does it go to his iMessage chat instead, as the same parts in one text.
@@ -164,9 +164,9 @@ OFFER_FIELDS: Dict[str, Dict[str, Any]] = {
     "needs": {"type": "string", "enum": NEEDS},
     "deadline": {"type": "string", "max": 80},
     "more": {"type": "string", "max": FACT_SAYS_MAX},
-    # What the work ends in, from the one table of writes (gate/writekinds.py). Optional: an offer without it (one kept
-    # from before, or a model that left it out) gets its kind's default (writekinds.default_for).
+    # Outgoing writes only. An omitted list stays empty; internal work requires no approval.
     "writes": {"type": "list of write kinds", "enum": writekinds.KINDS, "optional": True},
+    "channel": {"type": "string", "enum": ("", *channels.CHANNELS), "optional": True},
     # The suggested response to the email the offer rests on (gate/replydraft.py): required for an offer that rests on
     # an email, null otherwise; checked by replydraft.problems.
     "response": {"type": replydraft.RESPONSE_TYPE, "optional": True},
@@ -215,9 +215,9 @@ OFFER_GUIDE = (
     "deadline: the date or deadline in it, '' when none.\n"
     "more: the exact words of the item the offer rests on that matter most, quoted from it ('' to show all).\n"
     "writes: what the work ends in, a list from " + " | ".join(writekinds.KINDS) + " (an email reply: [\"send\"]; a "
-    "file, list or write-up for him: [\"save\"]; a code change: [\"merge\"]). The card offers only the soft ones (draft, "
-    "save) and the soft form of the rest (a reply is drafted first): a send, post, merge or submit is offered only on the "
-    "card that holds its finished words or files.\n" + replydraft.GUIDE
+    "code change: [\"merge\"]). Name only writes that leave the owner's own workspace. A lookup, prep, file, "
+    "list or write-up for him has writes: []. channel: the outgoing message channel when different from its source. "
+    "A chat send needs its exact words on the card; it has no draft button.\n" + replydraft.GUIDE
 )
 
 SYSTEM = (
@@ -1582,7 +1582,7 @@ def normalize(offer: Dict[str, Any], channel: Optional[channels.Channel] = None)
         out["title"] = ownertext.one_line(wording.work_name(out["would_do"], 8), 90).rstrip(".")
     out["rests_on"] = [ownertext.one_line(str(r), 200) for r in (offer.get("rests_on") or []) if str(r).strip()][:6]
     out["plan"] = cardrules.clean_plan(ownertext.clean(str(s)) for s in (offer.get("plan") or []))
-    out["writes"] = writekinds.known(offer.get("writes") or []) or writekinds.default_for(out["kind"])
+    out["writes"] = writekinds.known(offer.get("writes") or [])
     if not out["task"]:
         out["needs"] = "words"          # nothing to run on a yes: the card asks for his words (Edit)
     out.update({"text": out["would_do"], "why": out["why_now"], "refs": out["rests_on"]})
@@ -1609,6 +1609,8 @@ def structured(item: Dict[str, Any]) -> Dict[str, Any]:
              "deadline": str(item.get("deadline") or ""), "more": str(item.get("more") or "")}
     if item.get("writes"):
         offer["writes"] = writekinds.known(item.get("writes"))
+    if item.get("channel"):
+        offer["channel"] = item["channel"]
     if item.get("response") is not None:
         offer["response"] = item["response"]
     email = replydraft.offer_rests_on_email({**offer, "from_items": item.get("from_items") or [],
@@ -1881,18 +1883,66 @@ async def offer(manager: Any, item: Dict[str, Any], *, origin: str, now: Optiona
     return await _deliver(manager, f"{origin}-{datetime.now(TZ).strftime('%Y-%m-%dT%H:%M:%S')}", kept)
 
 
+async def _prepare_offer(manager: Any, slot: str, offer: Dict[str, Any],
+                         origin: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Run internal work through the arriving-item prepare path; no approval card for a read."""
+    from . import arrive, notdone, prepare, readycard
+    import hashlib
+    came = next((f for f in offer.get("from_items") or [] if isinstance(f, dict)), {})
+    fact = next((f for f in offer.get("sources") or [] if isinstance(f, dict)), {})
+    source = str(came.get("source") or fact.get("source") or "suggestion")
+    item = dict(came.get("item") or {})
+    key = str(item.get("key") or hashlib.sha256((slot + str(offer.get("task"))).encode()).hexdigest()[:20])
+    item.update(key=key)
+    item.setdefault("title", offer.get("title") or "Lookup result")
+    item.setdefault("gist", fact.get("says") or offer.get("more") or "")
+    item.setdefault("detail", fact.get("from") or "")
+    row = arrive.work_first_row(source, {"key": key, "offer": offer})
+    ref = item_key(source, item) if came.get("item") else next(
+        iter(offer.get("refs") or offer.get("rests_on") or []), item_key(source, item))
+    mark = {"ref": ref,
+            "offer": dict(offer), "direct": bool(offer.get("direct")), "origin": dict(origin or {})}
+    _claim_item(manager.store, mark["ref"], time.time())
+    results: Dict[str, Any] = {}
+    try:
+        await prepare.handle(manager, source, [item], [row], results=results,
+                             extras={key: {readycard.MARK: mark}})
+        outcome, rid = results.get(key, ("unavailable", None))
+        if rid is not None or outcome == "in hand":
+            return rid
+        why = "The work could not be started: " + outcome + "."
+    except Exception as exc:  # a start failure still reaches the owner
+        logger.warning("[suggest] internal work could not start (%s)", type(exc).__name__)
+        why = "The work could not be started."
+    req = _record(manager.store, slot, offer, _shared_task(manager.store), None)
+    manager.store.put_status(req.id, "prepare", {"item": item, readycard.MARK: mark})
+    req = manager.store.get_request(req.id) or req
+    await notdone.send(manager, req, why, origin=origin)
+    readycard._record_item(manager.store, req.status.get("prepare") or {}, "failed", why, None)
+    _set_status(manager.store, req.id, "failed")
+    manager.store.set_state(req.id, "failed")
+    return None
+
+
 async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *,
                    origin: Optional[Dict[str, Any]] = None, aligned: bool = False) -> List[Any]:
-    """Send each offer to the owner on his Telegram chat with the bot as a card; on iMessage only when
+    """Prepare internal work immediately; send other offers to the owner as cards, on iMessage only when
     Telegram cannot reach him (ownerroute picks the fallback). One card for each offer (the owner,
     2026-12-23: "wouldn't it make more sense to have one suggested task per message?"). An offer about an email has its
     response in the body (gate/replydraft.py), and never goes without one. Returns the ids sent, in order; `aligned`: one entry per offer given (None when it was not sent)."""
     store = manager.store
+    _ensure(store)
     task_id = _shared_task(store)
     extra = {"origin": dict(origin)} if origin else None
     got: Dict[int, int] = {}
     ok = []
     for item in items:
+        if (not writekinds.outgoing_writes(item) and str(item.get("task") or "").strip()
+                and item.get("needs") != "words"):
+            rid = await _prepare_offer(manager, slot, item, origin)
+            if rid is not None:
+                got[id(item)] = rid
+            continue
         if replydraft.suggests_reply(item) and not answers_something(item):
             # An offer to reply that rests on no message (an idea of the daily sweep with nothing it answers): there is
             # nothing to show under its original, so it is no suggestion at all (gate/cardspec.py reply rules).
@@ -2005,7 +2055,7 @@ def offer_record(item: Dict[str, Any]) -> Dict[str, Any]:
     attachments as code built them (gate/originals.py: each text kept as a file, the original's opening for the card)."""
     out = {k: item.get(k) for k in OFFER_FIELDS if k in item}
     out["sources"] = [{**{k: f.get(k) for k in ("key", "source", "from", "who_they_are", "when", "subject", "says",
-                                                 "deadline", "mailbox", "to_owner")},
+                                                 "deadline", "mailbox", "to_owner", "channel")},
                        **({"from_address": f["from_address"]} if f.get("from_address") else {})}
                       for f in (item.get("sources") or []) if isinstance(f, dict)]
     out["direct"] = bool(item.get("direct"))
@@ -2145,7 +2195,7 @@ async def handle_reply(manager: Any, session: Any, text: str) -> bool:
     return True
 
 
-# What the run a tap on an offer's action starts ends at (the soft write its button names).
+# The endpoint a tap names. Legacy save taps remain readable; new internal work needs no tap.
 END_AT = {
     "draft": ("End at a draft: put the finished words in a draft where they would be sent from (his drafts, or what "
               "the application offers for saving that reply), show it to him here, and send nothing."),

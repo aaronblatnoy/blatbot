@@ -173,7 +173,7 @@ CALLS = [
     ("mcp__host__start_agent", {"repo": "example/trail-map", "brief": "Fix the legend."}, "agent", "start", "Start",
      "Repository: example/trail-map\n\nWill do:"),
     ("mcp__host__start_work", {"brief": "Collect the tide tables."}, "write", "start", "Start", "Will do:"),
-    ("mcp__files__create_drive_file", {"file_name": "Tide table", "content": "High at six."}, "write", "save", "Save",
+    ("mcp__files__create_drive_file", {"file_name": "Tide table", "content": "High at six."}, "write", "save", "Create drive file",
      "Content: High at six."),
     ("mcp__deploys__deploy", {"tag_or_uuid": RECORD, "wait": True}, "destructive", "change", "", "What: Redeploy"),
     ("mcp__billing__pay_invoice", {"invoice": "Crane hire", "amount": 120}, "destructive", "pay", "Pay", "Amount: 120"),
@@ -220,6 +220,9 @@ def usable(text, markup, *, approve):
     assert not re.search(r"\bblock\b|\blabel\b|\bheading\b", shown), shown
     assert not cardids.find(shown) and SHA not in shown and "{" not in shown, shown
     assert shown.split("\n")[0].strip() and len(shown.split()) >= 3, shown
+    if approve is None:
+        assert labels(markup) == ["Edit", "Skip"]
+        return
     assert approve in labels(markup) and "Skip" in labels(markup), labels(markup)
     by = {b["text"]: b["callback_data"] for row in markup for b in row}
     assert re.fullmatch(r"ask:\d+:(?:yes|draft|w_\w+)", by[approve])
@@ -308,8 +311,8 @@ def test_every_kind_that_asks_him_something_can_be_answered_when_it_cannot_be_bu
     came = [[{"text": "Create", "callback_data": f"ask:{req.id}:yes"}]]
     text, markup, _files = cardspec.checked(
         m, req, f"Which day suits the crew?\nThe record is {RECORD}.\n{BAD}", came, None, kind=kind)
-    # A suggested task with no offer kept on its request is approved by its own button (Draft).
-    usable(text, markup, approve="Draft" if kind == "suggestion" else "Create")
+    # With no offer record, a suggestion has no derived write; its words-first controls remain usable.
+    usable(text, markup, approve=None if kind in ("suggestion", "email offer") else "Create")
 
 
 def test_the_words_of_a_message_are_never_left_out_of_the_stand_in(m, monkeypatch):  # noqa: F811

@@ -121,3 +121,99 @@ def test_connection_title_and_logo_come_from_its_record(monkeypatch):
     assert connections.logo_of("hand-made") == "hand.example" and connections.title_of("hand-made") == "Hand Made"
     assert connections.logo_of("notion") == connections.CATALOG["notion"]["logo"]
     assert connections.logo_of("nothing-like-it") == "" and connections.title_of("nothing-like-it") == ""
+
+
+def chat_reply_offer():
+    return {'kind': 'reply', 'title': 'Reply to Dana about the review', 'task': 'Send the reply to Dana.',
+            'needs': 'yes', 'writes': ['send'], 'plan': ['Read the review question', 'Prepared the reply to Dana'],
+            'sources': [{'source': 'chat', 'channel': 'chat', 'from': 'Dana Lee',
+                         'says': 'When is the vendor review?', 'when': '2026-12-29T12:00:00+00:00'}],
+            'response': {'to': ['Dana Lee'], 'cc': [], 'subject': '', 'body': 'The review is on Friday.'}}
+
+
+def test_chat_reply_buttons_name_send_and_match_console_payload():
+    from inkbox_claude.gate import askcard, writekinds
+    offer = chat_reply_offer()
+    assert askcard.offer_actions(offer) == ['send']
+    data = askcard.offer_data(offer, 7)
+    assert [w['label'] for w in data['writes']] == ['Send']
+    rest, rows, full, _ = askcard.suggestion_card(offer, 7, 'telegram')
+    assert [b['text'] for row in rows for b in row] == ['Send', 'Edit', 'Skip', 'More']
+    assert offer['response']['body'] in rest
+    assert writekinds.record_buttons({**offer, 'response': None}, 7) == []
+    assert writekinds.record_buttons({**offer, 'needs': 'words'}, 7) == []
+
+
+def test_email_offer_keeps_its_draft_action():
+    from inkbox_claude.gate import askcard
+    offer = chat_reply_offer()
+    offer['sources'] = [{'source': 'mail'}]
+    offer['response'].update(to=['Dana Lee <dana@example.com>'], subject='Re: Review',
+                             body='Hi Dana,\n\nThe review is on Friday.\n\nBest,\nSam')
+    assert askcard.offer_actions(offer) == ['draft']
+
+
+@pytest.mark.parametrize('label', ['Draft', 'Save', 'Submit'])
+def test_card_check_takes_off_an_action_not_derived_from_its_record(monkeypatch, label):
+    from inkbox_claude.gate import cardspec
+    req = SimpleNamespace(id=7, state='suggested', status={'suggestion_id': 7, 'offer': chat_reply_offer()})
+    send = {'text': 'Send', 'callback_data': 'ask:7:yes'}
+    stray = {'text': label, 'callback_data': 'ask:7:w_other'}
+    edit = {'text': 'Edit', 'callback_data': 'ask:7:edit'}
+    skip = {'text': 'Skip', 'callback_data': 'ask:7:no'}
+    assert cardspec.derived_only(req, [[send, stray, edit, skip]]) == [[send, edit, skip]]
+    assert cardspec.derived_only(req, [[send, edit, skip]]) == [[send, edit, skip]]
+    monkeypatch.setattr(cardspec, 'validate', lambda *a, **k: [])
+    # The card still goes, without the action its record does not derive: a card is never lost to this check.
+    _text, buttons, _files = cardspec.checked(None, req, 'Suggested task: Reply to Dana about the review',
+                                              [[send, stray, edit, skip]])
+    assert buttons == [[send, edit, skip]]
+
+
+def test_saved_external_call_names_its_connection(monkeypatch):
+    from inkbox_claude.gate import cardtemplates, writekinds
+    monkeypatch.setattr(writekinds, 'call_label', lambda *a: 'Save')
+    monkeypatch.setattr(cardtemplates, 'connection_title', lambda *a: 'Team records')
+    assert writekinds.button_label('save', tool='mcp__example__save_file') == 'Save to Team records'
+
+
+def test_empty_and_internal_writes_have_no_default_buttons():
+    from inkbox_claude.gate import askcard, writekinds
+    for kind in ['work', 'prep', 'info', 'deadline', 'other', 'unknown']:
+        assert writekinds.default_for(kind) == []
+        assert writekinds.record_buttons({'kind': kind, 'task': 'Look up the notes.', 'writes': ['save']}, 7) == []
+    assert writekinds.soft_actions([]) == []
+    assert [b['text'] for row in askcard.suggestion_buttons(7, can_run=True, more=False) for b in row] == ['Edit', 'Skip']
+
+
+def test_legacy_offer_without_a_record_has_only_words_first_controls():
+    from inkbox_claude.gate import askcard, cardspec
+    req = SimpleNamespace(id=7, state='suggested', summary='Suggestion: Find the notes',
+                          status={'suggestion_id': 7})
+    data = askcard.plain_offer_data(req, 7, 'Find the vendor notes.')
+    assert data['writes'] == [] and data['edit'] is True
+    assert cardspec.action_problems(req, [[{'text': 'Draft', 'callback_data': 'ask:7:yes'}]])
+
+
+def test_combined_offer_check_uses_each_tasks_own_write():
+    from inkbox_claude.gate import cardspec
+    req = SimpleNamespace(id=7, state='suggested', status={'suggestion_bundle': [chat_reply_offer()]})
+    assert cardspec.action_problems(req, [[{'text': 'Send: Reply to Dana', 'callback_data': 'ask:7:o0'}]]) == []
+    assert cardspec.action_problems(req, [[{'text': 'Draft: Reply to Dana', 'callback_data': 'ask:7:o0'}]])
+
+
+@pytest.mark.parametrize('path', ['rebuild', 'fallback'])
+def test_card_check_also_takes_unrelated_actions_off_a_repaired_card(monkeypatch, path):
+    from unittest.mock import Mock
+    from inkbox_claude.gate import cardspec
+    req = SimpleNamespace(id=7, state='suggested', status={'suggestion_id': 7, 'offer': chat_reply_offer()})
+    good = [[{'text': 'Send', 'callback_data': 'ask:7:yes'}]]
+    skip = {'text': 'Skip', 'callback_data': 'ask:7:no'}
+    bad = [[{'text': 'Draft', 'callback_data': 'ask:7:yes'}, skip]]
+    monkeypatch.setattr(cardspec, 'reply_of', lambda *a, **k: None)
+    monkeypatch.setattr(cardspec, 'validate', Mock(side_effect=[['no header'], []] if path == 'rebuild' else None,
+                                                  return_value=['no header']))
+    monkeypatch.setattr(cardspec, '_rebuild', lambda *a: ('Rebuilt reply', bad) if path == 'rebuild' else None)
+    monkeypatch.setattr(cardspec, 'last_resort', lambda *a, **k: ('Fallback reply', bad))
+    _text, buttons, _files = cardspec.checked(None, req, 'Reply to Dana', good)
+    assert buttons == [[skip]]

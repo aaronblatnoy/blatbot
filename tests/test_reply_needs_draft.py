@@ -214,9 +214,10 @@ def test_the_original_must_be_there_named_by_its_writer_and_labelled():
 
 def test_every_offer_has_a_card_of_its_own(tmp_path, monkeypatch):
     m, channel = _real(tmp_path, monkeypatch)
-    prep = sg.structured({"kind": "prep", "title": "Prep for the Tuesday meeting", "text": "I will make a prep.",
-                          "task": "Make a one-page prep for Tuesday.", "why": "Tuesday", "refs": [],
-                          "plan": ["Read the Tuesday agenda in your calendar", "Write a one-page prep for you"]})
+    prep = sg.structured({"kind": "work", "writes": ["post"], "title": "Post the Tuesday meeting agenda",
+                          "text": "I will post the agenda.", "task": "Post the agenda on the team board.",
+                          "why": "Tuesday", "refs": [],
+                          "plan": ["Read the Tuesday agenda in your calendar", "Post the agenda on the team board"]})
     reply = sg.structured(dict(OFFER))
     sent = asyncio.run(sg._deliver(m, "test", [reply, prep]))
     assert len(sent) == 2 and len(_cards(channel)) == 2                         # each on its own card

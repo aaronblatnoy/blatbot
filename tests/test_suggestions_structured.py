@@ -3,7 +3,7 @@
 The one decision on arriving items (gate/arrive.py) is given each item as facts (who sent it and who they are to the
 owner, when, its subject, what it says, whether it asks him directly, any deadline), must answer in the declared
 structure (one repair attempt, then the safe default), and every offer goes out as one card with a fixed layout and
-the fixed row: the soft writes it ends in (Draft, Save), Edit, Skip, More. An item in which a person asks the owner for something directly always reaches
+the fixed row: its own outgoing writes, Edit, Skip, More. Internal lookups run without cards. An item in which a person asks the owner for something directly always reaches
 him, once.
 A real manager on a throwaway store, a recording channel and a stub model. Fictional names only."""
 from __future__ import annotations
@@ -156,8 +156,8 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     assert lines[at:at + 5] == ["I would reply", "To: Dana Reyes <dana@example.org>",
                                 "Subject: Re: Next prospect batches", "Message:", "Hi Dana,"]
     assert lines[-1] == "Could not be shown: the rest of it (it could not be read)"
-    # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip; nothing is folded.
-    assert _buttons(meta) == ["Save", "Edit", "Skip"] and not meta.get("card_more")
+    # This record carries an email response: its action prepares that email, never a file save.
+    assert _buttons(meta) == ["Draft", "Edit", "Skip"] and not meta.get("card_more")
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []
     assert cardspec.validate("email offer", text, meta["telegram_buttons"], []) == []
 
@@ -253,7 +253,7 @@ async def test_an_offer_about_an_email_shows_everything_at_rest_with_no_more(tmp
     m, channel = _manager(tmp_path, monkeypatch)
     out = await _arrive(m, [MAIL], _asks())
     _, text, _, meta = _one_card(channel)
-    assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Save", "Edit", "Skip"]
+    assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Draft", "Edit", "Skip"]
     assert "I would reply" in telegram.visible(text) and out["sent"]
 
 
@@ -341,9 +341,9 @@ async def test_a_non_direct_item_with_a_muted_kind_stays_silent(tmp_path, monkey
 async def test_the_per_burst_cap_and_once_per_item_still_hold(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     items = [{**NEWS, "key": f"work-mail-server:n-{i}", "title": f"Topic {i}"} for i in range(5)]
-    offers = [shaped({"kind": "info", "title": f"Summarize topic {i} for you", "text": f"Topic {i} {'x' * i} "
+    offers = [shaped({"kind": "reply", "writes": ["send"], "title": f"Reply about topic {i}", "text": f"Topic {i} {'x' * i} "
                       f"{['alpha', 'beta', 'gamma', 'delta', 'epsilon'][i]} came in; I will summarize it.",
-                      "task": f"Summarize topic {i} and send it to me.", "why": "it came in",
+                      "task": f"Reply to the sender about topic {i}.", "why": "it came in",
                       "refs": [f"mail:work-mail-server:n-{i}"]}) for i in range(5)]
     rows = [decision(it["key"], "card", offer=o) for it, o in zip(items, offers)]
     out = await _arrive(m, items, rows)
@@ -369,9 +369,10 @@ async def test_a_group_chat_never_receives_a_suggestion(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    second = {**WORK, "kind": "prep", "thing": "event", "title": "Prep the sector review with Dana",
-              "would_do": "Your sector review with Dana is tomorrow; I will pull a one-page prep.",
-              "task": "Make me a one-page prep for the sector review with Dana and send it to me."}
+    second = {**WORK, "kind": "reply", "writes": ["send"], "thing": "event",
+              "title": "Reply to Dana about the sector review",
+              "would_do": "I will reply to Dana about the sector review.",
+              "task": "Reply to Dana about the sector review."}
     review = {"key": "work-mail-server:m-42", "title": "Sector review tomorrow", "detail": "Dana Reyes <dana@example.org>"}
     out = await _arrive(m, [MAIL, review], _asks() + [decision(review["key"], "card", offer={
         **second, "rests_on": [review["key"]]})])
@@ -379,6 +380,6 @@ async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatc
     # Two offers about emails: each on a card of its own (its response in the body), each with its own soft write.
     cards = [c for c in channel.sent if c[3].get("ask_request_id")]
     assert len(cards) == 2
-    assert [_buttons(c[3])[0] for c in cards] == ["Save", "Save"]
+    assert [_buttons(c[3])[0] for c in cards] == ["Draft", "Draft"]
     # Each a card about an email (gate/cardspec.py): nothing folded behind More, each labelled.
     assert all("card_more" not in c[3] and "I would reply" in telegram.visible(c[1]) for c in cards)

@@ -66,9 +66,9 @@ TAKE_ON = "Take on"                                      # a proposed standing g
 # one he already has is changed.
 SCHEDULE_VERBS: Dict[str, str] = {"set_up": "Set up", "remind": "Remind me", "change": "Change"}
 SCHEDULE_BUTTONS = ("{verb}", EDIT, SKIP)
-# A suggested task (gate/suggestions.py, askcard.suggestion_card): its soft writes (Draft, Save: what a tap does and
-# where it ends), Edit, Skip, More, in this order; no action when it needs his words first. Edit changes its
-# instruction before it runs; More unfolds what it rests on.
+# Suggested-task actions come only from writekinds.record_buttons: the outgoing write and channel.
+# Chat: Send only with its exact words; email: its existing draft/mailbox rules; never a bare Save.
+# Internal work runs first. Words-first cards have Edit and Skip only; More opens extra content.
 SUGGESTION_BUTTONS = ("{writes}", EDIT, SKIP, MORE)
 
 
@@ -251,7 +251,7 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
                       "(\"Prep for your 2pm with Dana\")"}, "Draft",
              words="one or two sentences of what would be done, naming who asked and what, then one ↩ line of "
                    "what prompted it, with who and when",
-             buttons=SUGGESTION_BUTTONS, note="the action is the offer's soft writes (writekinds.soft_actions); a "
+             buttons=SUGGESTION_BUTTONS, note="actions are derived from the record's outgoing write and channel (writekinds.record_buttons); a "
                                                "proposed standing goal: Take on / Skip only (OFFER_BUTTONS)"),
     # --- every suggested task: work nobody asked for (gate/cardspec.py task_card, email_card) ---------
     # The owner, 2026-12-19: "I'd like for this to say 'Suggested task: {do X action}' each time." The header of a

@@ -131,17 +131,17 @@ def test_needs_words_gives_the_offer_card(tmp_path, monkeypatch):
     assert rec['outcome'] == 'card' and rec['decision']['not_prepared_first'] == 'its offer needs his words'
 
 
-def test_work_the_assistant_cannot_do_gives_the_offer_card(tmp_path, monkeypatch):
-    # A chat card for work no agent here can do (the fixture has no agent): the code's own capability check.
+def test_work_without_an_agent_still_prepares_instead_of_asking_for_a_read(tmp_path, monkeypatch):
+    # The offer has no outgoing write: lack of a separate worker never makes it an approval.
     m, channel = _manager(tmp_path, monkeypatch)
     chat = {'key': 'tg-team:-1001:55', 'title': 'Rosa Vance: can you pull the Q3 vendor list for me?'}
     offer = {**WORK, 'rests_on': [f"telegram:{chat['key']}"], 'from': 'Rosa Vance'}
     _run(m, [chat], Model(answer([decision(chat['key'], 'card', offer=offer, direct=True, work=True,
                                            doable=True, kind='agent', task='Pull the Q3 vendor list')])),
          source='telegram')
-    assert sg._rows(m.store, 'SELECT request_id FROM prepared_actions') == []
-    m.execute.assert_not_called()
-    assert len(_cards(channel)) == 1
+    assert len(sg._rows(m.store, 'SELECT request_id FROM prepared_actions')) == 1
+    m.execute.assert_awaited_once()
+    assert _cards(channel) == []
 
 
 def test_over_the_hourly_limit_a_reply_still_carries_its_draft(tmp_path, monkeypatch):
@@ -599,3 +599,138 @@ def test_a_short_result_is_still_shown_whole_with_no_extra_file(manager, monkeyp
     assert 'Dana runs vendor reviews. Ask about the rating scale.' in text and '<b>' not in text
     assert '…' not in text and manager.send_to_approver.await_count == 1
     assert not list(tmp_path.rglob('*.txt'))
+
+
+def lookup_request(m):
+    item = {'key': 'chat:lookup', 'title': 'Find the vendor review notes',
+            'sender_name': 'Dana Lee', 'gist': 'Can you find what was said about vendor reviews?'}
+    offer = {'title': item['title'], 'task': 'Find the vendor review notes and report to the owner.',
+             'kind': 'info', 'writes': [], 'text': 'Find the notes.'}
+    tid = m.store.create_task('Prepared actions', [])['id']
+    req, _ = m.store.create_prepared_request(
+        source='chat', item=item, task=offer['task'], kind='other', prompt='Find the notes.',
+        scopes=[], task_id=tid, limit=100,
+        prepare_extra={'arrive': {'ref': 'chat:lookup', 'offer': offer},
+                       'original': {'kind': 'original', 'text': item['gist']}})
+    m.store.set_state(req.id, 'running')
+    sg._ensure(m.store)
+    sg._write(m.store, 'INSERT INTO suggestion_items(key, source, outcome, considered_at) VALUES(?,?,?,?)',
+              ('chat:lookup', 'chat', 'prepared', time.time()))
+    return m.store.get_request(req.id)
+
+
+@pytest.mark.parametrize('reason', ['', 'nothing new to report', 'Nothing new to report.'])
+def test_quiet_lookup_with_default_reason_sends_nothing(manager, monkeypatch, reason):
+    offer = AsyncMock()
+    monkeypatch.setattr(sg, '_deliver', offer)
+    req = lookup_request(manager)
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'quiet_reason': reason}))
+    manager.send_to_approver.assert_not_called()
+    offer.assert_not_called()
+    row = sg._rows(manager.store, 'SELECT outcome, why FROM suggestion_items WHERE key=?', ('chat:lookup',))[0]
+    assert row['outcome'] == 'nothing' and row['why'] == (reason or 'nothing new to report')
+
+
+def test_quiet_lookup_delivers_its_closing_words_as_result(manager, monkeypatch):
+    offer = AsyncMock()
+    monkeypatch.setattr(sg, '_deliver', offer)
+    req = lookup_request(manager)
+    reason = 'I searched the meeting notes and chat history. No vendor review notes were found. The archive was unavailable.'
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'quiet_reason': reason}))
+    call = manager.send_to_approver.call_args
+    shown = telegram.visible(call.args[0])
+    assert shown.splitlines()[0] == 'Find the vendor review notes'
+    assert reason in shown and 'Suggested task:' not in shown
+    assert 'Dana Lee' in shown and 'Can you find what was said' in shown
+    assert not call.kwargs.get('buttons') and 'ask' not in call.kwargs
+    offer.assert_not_called()
+    assert sg._rows(manager.store, 'SELECT outcome FROM suggestion_items WHERE key=?', ('chat:lookup',))[0]['outcome'] == 'result'
+
+
+@pytest.mark.asyncio
+async def test_failed_chat_work_retries_once_then_not_done(manager, monkeypatch):
+    from inkbox_claude.gate import notdone
+    offer = AsyncMock()
+    notice = AsyncMock(return_value=True)
+    manager.execute = AsyncMock()
+    monkeypatch.setattr(sg, '_deliver', offer)
+    monkeypatch.setattr(notdone, 'send', notice)
+    req = lookup_request(manager)
+    ending = {'ok': False, 'error': 'timed out', 'quiet_reason': 'The archive could not be reached.'}
+    await prepare.finish(manager, req, ending)
+    await asyncio.sleep(0)
+    manager.execute.assert_awaited_once()
+    assert manager.store.get_request(req.id).status['prepare']['arrive']['retried'] is True
+    notice.assert_not_called()
+    await prepare.finish(manager, manager.store.get_request(req.id), ending)
+    manager.execute.assert_awaited_once()
+    notice.assert_awaited_once()
+    await readycard.fallback_offer(manager, manager.store.get_request(req.id), 'the run failed')
+    notice.assert_awaited_once()
+    offer.assert_not_called()
+
+
+def test_a_write_that_could_not_be_prepared_is_still_asked_for_with_its_own_button(manager, monkeypatch):
+    # Work that ends in a write leaving his workspace, whose write could not be prepared: its offer still goes out,
+    # with that write's own action. Only work with no outgoing write is delivered as a result instead.
+    from inkbox_claude.gate import blockedwrites, writekinds
+    offer = AsyncMock(return_value=[77])
+    monkeypatch.setattr(sg, '_deliver', offer)
+    monkeypatch.setattr(sg, 'enabled', lambda: True)
+    monkeypatch.setattr(blockedwrites, 'fallback_why',
+                        lambda req: 'its change was not prepared, the tool is outside its access: a post')
+    req = lookup_request(manager)
+    p = dict(req.status['prepare'])
+    p['arrive'] = {**p['arrive'], 'offer': {**p['arrive']['offer'], 'kind': 'work', 'writes': ['post']}}
+    manager.store.put_status(req.id, 'prepare', p)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id),
+                               {'ok': True, 'quiet_reason': 'The post could not be prepared.'}))
+    offer.assert_awaited_once()
+    sent = offer.call_args.args[2][0]
+    assert [b['text'] for b in writekinds.record_buttons(sent, 7)] == ['Post']
+    manager.send_to_approver.assert_not_called()
+    row = sg._rows(manager.store, 'SELECT outcome FROM suggestion_items WHERE key=?', ('chat:lookup',))[0]
+    assert row['outcome'] == 'card'
+
+
+def test_no_write_offer_starts_work_instead_of_sending_a_card(manager, monkeypatch):
+    from inkbox_claude.gate import originals
+    manager.execute = AsyncMock()
+    monkeypatch.setattr(originals, 'read', AsyncMock(return_value={'kind': 'original', 'text': 'Find the notes.'}))
+    item = {'title': 'Find the vendor review notes', 'text': 'Find the notes.',
+            'task': 'Look in the meeting notes and report to the owner.', 'kind': 'info', 'writes': [],
+            'needs': 'yes', 'plan': ['Search the meeting notes', 'Report what was found']}
+    ids = asyncio.run(sg._deliver(manager, 'lookup-test', [item]))
+    manager.execute.assert_awaited_once()
+    manager.send_to_approver.assert_not_called()
+    assert ids == [manager.execute.call_args.args[0].id]
+    req = manager.store.get_request(ids[0])
+    assert req.status['prepare']['arrive']['offer']['title'] == item['title']
+    assert 'deliver_result' in req.prompt
+
+
+def test_no_write_offer_start_failure_sends_notice_not_a_card(manager, monkeypatch):
+    from inkbox_claude.gate import notdone
+    notice = AsyncMock(return_value=True)
+    monkeypatch.setattr(notdone, 'send', notice)
+    monkeypatch.setattr(prepare, 'handle', AsyncMock(side_effect=RuntimeError('unavailable')))
+    item = {'title': 'Find the vendor review notes', 'text': 'Find the notes.',
+            'task': 'Look in the meeting notes and report to the owner.', 'kind': 'info', 'writes': [], 'why': 'The owner needs the notes.', 'refs': []}
+    assert asyncio.run(sg._deliver(manager, 'lookup-test', [item])) == []
+    notice.assert_awaited_once()
+    manager.send_to_approver.assert_not_called()
+
+
+@pytest.mark.parametrize('classification,expected', [('write', 'allow'), ('hard_write', 'deny')])
+def test_internal_file_is_prepared_but_external_storage_is_held(manager, monkeypatch, classification, expected):
+    from inkbox_claude.gate import toolclass
+    tool = 'mcp__example-files__save_document'
+    monkeypatch.setattr(toolclass, '_seeded_stand_in', lambda name: {
+        'tool': name, 'cls': classification, 'kind': 'own' if classification == 'write' else 'hard',
+        'rules': [], 'sure': True} if name == tool else None)
+    toolclass.invalidate()
+    req = lookup_request(manager)
+    assert check(manager, req, tool, {'title': 'Vendor review notes', 'text': 'No notes found.'})[0] == expected
+    fresh = manager.store.get_request(req.id)
+    assert bool(fresh.status['prepare'].get('held')) == (classification == 'hard_write')
+    toolclass.invalidate()

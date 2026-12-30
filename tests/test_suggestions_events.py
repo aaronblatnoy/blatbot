@@ -29,9 +29,9 @@ REPLY = {"kind": "reply", "title": "Draft the reply to Sam about the lease",
          "text": "Sam asked you to confirm the new lease terms by Friday; I will draft a reply for you to read.",
          "task": "Draft a reply to Sam Rivera confirming the lease terms and show it to me.",
          "why": "Sam's email about the lease", "refs": ["mail:example-mail:m-1"]}
-PREP = {"kind": "prep", "title": "Prep for the budget review with Lee",
-        "text": "Your budget review with Lee is tomorrow at 2pm; I will pull the numbers into a one-page prep.",
-        "task": "Make me a one-page prep for my budget review with Lee tomorrow and send it to me.",
+PREP = {"kind": "prep", "writes": ["post"], "title": "Post the agenda for the budget review with Lee",
+        "text": "Your budget review with Lee is tomorrow; I can post the agenda to the team board.",
+        "task": "Post the agenda for my budget review with Lee to the team board.",
         "why": "the budget review on your calendar", "refs": ["calendar:example-cal:e-7"]}
 
 
@@ -41,7 +41,7 @@ RSVP_ITEM = {"key": "example-cal:e-6", "title": "Lease walkthrough with Sam", "w
              "detail": "Sam Rivera", "gist": "Walk through the renewed lease"}
 # A reply is never one of several offers on one card either (gate/cardspec.py reply rules: it goes alone, with its
 # draft): the first offer of a card of several is work that ends in a draft of his own, not a reply to someone.
-RSVP = {**REPLY, "kind": "prep", "writes": ["draft"], "refs": ["calendar:example-cal:e-6"]}
+RSVP = {**REPLY, "kind": "prep", "writes": ["post"], "refs": ["calendar:example-cal:e-6"]}
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +213,7 @@ async def test_the_sweep_runs_once_and_keeps_offers_from_the_last_hours(tmp_path
     m.store._db.execute("UPDATE suggestions SET created_at=? WHERE id=?", (time.time() - sg.SWEEP_LAPSE_S - 60,
                                                                            old["sent"][0]))
     m.store._db.commit()
-    idea = {"kind": "followup", "title": "Follow up on the invoice", "text": "The invoice follow-up is due today; I will draft it.",
+    idea = {"kind": "followup", "writes": ["post"], "title": "Post the invoice follow-up", "text": "The invoice follow-up is due today; I will draft it.",
             "task": "Draft the invoice follow-up and show it to me.", "why": "a follow-up due today", "refs": []}
     out = await sg.run_pass(m, "sweep-2026-12-14", model=_model([idea]), lapse_after=sg.SWEEP_LAPSE_S)
     assert out["outcome"] == "sent"

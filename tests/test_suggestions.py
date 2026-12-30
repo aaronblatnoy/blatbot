@@ -52,14 +52,13 @@ def _model(items, quiet=""):
     return call
 
 
-IDEA = {"kind": "deadline", "text": "Your orgcomm deliverable is due Friday; I can outline it in a Google Doc on your Marlow Drive.",
-        "task": "Outline the orgcomm deliverable in a Google Doc on my Marlow Drive and send me the link.",
-        "why": "he asked for the doc", "refs": ["message 2h ago"]}
-# An offer to reply rests on the message it answers (gate/cardspec.py reply rules): an idea of the sweep with no message
-# under it is a follow-up he set, not a reply.
-IDEA2 = {"kind": "followup", "text": "I can draft the reply to Bruno about the NDA he asked for Tuesday.",
-         "task": "Draft a reply to Bruno Fairley with the NDA he asked for and show it to me.", "why": "open thread",
-         "refs": []}
+# Transport, expiry and tap tests use explicit outgoing work; lookups need no card.
+IDEA = {"kind": "deadline", "text": "The review is due Friday; I can post the outline to the team board.",
+        "task": "Post the review outline to the team board.", "writes": ["post"],
+        "why": "the owner asked for the outline", "refs": ["message 2h ago"]}
+IDEA2 = {"kind": "followup", "text": "I can post the contract checklist to the team board.",
+         "task": "Post the contract checklist to the team board.", "writes": ["post"],
+         "why": "an open task", "refs": []}
 
 
 def test_pass_sends_numbered_offers_to_robin_only(tmp_path):
@@ -115,8 +114,8 @@ def test_unanswered_lapse_at_the_next_slot_instead_of_blocking(tmp_path):
         first = await sg.run_pass(m, "s1", model=_model([IDEA, IDEA2]))
         assert len(first["sent"]) == 2
         # Two still unanswered no longer hold the next pass back: they lapse and it asks again.
-        model = _model([{"kind": "prep", "text": "Your 2pm with Luke is in 3h; I can pull a one-page prep.",
-                         "task": "Make me a one-page prep for my 2pm with Luke from my email and calendar."}])
+        model = _model([{"kind": "prep", "text": "The team review is today; I can post the agenda.",
+                         "task": "Post the team review agenda.", "writes": ["post"]}])
         out = await sg.run_pass(m, "s2", model=model)
         assert model.prompts and out["outcome"] == "sent" and len(sent) == 3
         for sid in first["sent"]:
@@ -245,7 +244,7 @@ def test_retry_only_when_fresh_single_and_cause_gone(tmp_path):
         assert not any(f"#{i}" in " ".join(lines) for i in [old, noaccess, *twice])
         assert await sg.retry_candidates(m, time.time(), probe=down) == []
         # A retry that cites the candidate is kept; one that invents a retry is screened out.
-        good = {"kind": "retry", "text": "Marlow Drive is back; I can make the orgcomm Google Doc now.",
+        good = {"kind": "retry", "writes": ["post"], "text": "Marlow Drive is back; I can make the orgcomm Google Doc now.",
                 "task": "Make the orgcomm Google Doc on my Marlow Drive.", "refs": [f"request #{rid}"]}
         bad = {"kind": "other", "text": "I can try the case briefing again.",
                "task": "Retry the case briefing.", "refs": [f"request #{twice[0]}"]}
@@ -343,8 +342,9 @@ def test_what_is_coming_up_leads_the_context(tmp_path):
             return {sg_lookahead.BLOCK_CALENDAR: ["Fri 11am (in 10h) for 30m: Acme Legal <> Robin & Sam: "
                                                   "Research Call; with mike@acmelegal.example; Robin has not answered the invite"],
                     sg_lookahead.BLOCK_SESSIONS: ["1. Mac brightpath-frontend working: fixing the case page"]}
-        prep = {"kind": "prep", "text": "Your 11am with Acme Legal is in 10 hours; I can put together a one-page prep.",
-                "task": "Make me a one-page prep for my 11am Acme Legal research call and send it to me."}
+        prep = {"kind": "prep", "writes": ["post"],
+                "text": "Your 11am with Acme is in 10 hours; I can post the agenda to the team board.",
+                "task": "Post the agenda for the 11am Acme research call to the team board."}
         model = _model([prep])
         out = await sg.run_pass(m, "s1", model=model, ahead=ahead)
         assert out["outcome"] == "sent" and sg.get(m.store, out["sent"][0])["kind"] == "prep"
