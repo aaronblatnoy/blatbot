@@ -207,3 +207,49 @@ def test_the_dry_run_writes_nothing(store):
     assert set(out["workstreams"]) >= {"School", "Work", "Venture", "Club", "Unsorted"}
     with store._lock:
         assert store._db.execute("SELECT name FROM sqlite_master WHERE name='todos'").fetchone() is None
+
+
+def test_each_job_of_one_email_is_named_by_its_own_work(store):
+    """One email that asks for several jobs: each job is its own request under the summary of the whole, and each
+    entry says which job it is; the reply's own card keeps the words of the whole."""
+    from inkbox_claude.gate import readycard, suggestions
+    shared = _task(store, suggestions.SHARED_TASK_TITLE)
+    whole = "Build the setup package for the club site with a server and a sign in page"
+    jobs = ["Set up the server for the club site", "Connect the sign in page for the club site"]
+
+    def card(**own):
+        # The jobs of one email are rows of their own with the same words (the store makes each from the first).
+        req, made = store.create_request_once(
+            chat_id=OWNER_THREAD, sender="Robin", sender_name="Robin Vale", mode="telegram", subject="",
+            original_message=whole, summary=whole, scopes=[], prompt=whole, state="pending", task_id=shared,
+            bypass_dedupe=True)
+        assert made
+        store.put_status(req.id, "prepare", {"kind": "reply", "task": whole, **own})
+        return req.id
+
+    rids = [card(**{readycard.WORK_CARD: True, readycard.ASKED: job}) for job in jobs]
+    reply = card()
+    todos.sync(store)
+    titles = {e["request_id"]: e["title"] for e in todos.entries(store, None)}
+    assert [titles[r] for r in rids] == jobs
+    assert titles[reply] == whole
+    assert len(set(titles.values())) == 3
+
+
+def test_an_entry_logged_under_the_whole_takes_the_name_of_its_job(store):
+    """An entry logged before its request was known to be one job of several is renamed at the next sync: the same
+    entry, never a second one."""
+    from inkbox_claude.gate import readycard, suggestions
+    shared = _task(store, suggestions.SHARED_TASK_TITLE)
+    whole = "Build the setup package for the club site with a server and a sign in page"
+    rid = _ask(store, shared, whole, "pending", status={"prepare": {"kind": "reply", "task": whole}})
+    todos.sync(store)
+    (e,) = todos.entries(store, None)
+    assert e["title"] == whole
+    store.put_status(rid, "prepare", {"kind": "reply", "task": whole, readycard.WORK_CARD: True,
+                                      readycard.ASKED: "Set up the server for the club site"})
+    todos.sync(store)
+    (again,) = todos.entries(store, None)
+    assert again["id"] == e["id"] and again["title"] == "Set up the server for the club site"
+    todos.sync(store)
+    assert [x["title"] for x in todos.entries(store, None)] == ["Set up the server for the club site"]
