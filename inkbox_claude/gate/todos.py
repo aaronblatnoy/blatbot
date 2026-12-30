@@ -406,6 +406,16 @@ def _clean_title(text: Any, limit: int = 140) -> str:
     return ownertext.one_line(t, limit) if t else ""
 
 
+def _own_work(prep: Any) -> str:
+    """The work a request's own card stands for (gate/readycard.py work_card), as the decision on the email named it.
+    One email can ask for several jobs: each is its own request under the summary of the whole, so each entry is named
+    by its job and no two of them read the same."""
+    from . import readycard
+    if not isinstance(prep, dict) or not prep.get(readycard.WORK_CARD):
+        return ""
+    return str(prep.get(readycard.ASKED) or "").strip()
+
+
 def _when(item: Any) -> Optional[float]:
     """When a watched item happens or is due (its "when" or due date), or None."""
     if not isinstance(item, dict):
@@ -550,13 +560,13 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
                 continue
             st = _status(r)
             source = str(st.get("feed_source") or "")
-            title = _clean_title(r.get("summary") or r.get("original_message"))
+            prep = st.get("prepare") or {}
+            title = _clean_title(_own_work(prep) or r.get("summary") or r.get("original_message"))
             if not title:
                 continue
             ws, how = place(conf, source=source, title=f"{title} {r.get('original_message') or ''}")
             if ws is None:
                 continue
-            prep = st.get("prepare") or {}
             out.append({"key": f"request:{r['id']}", "source": "request", "task_id": None, "request_id": int(r["id"]),
                         "goal_id": None, "title": title, "workstream": ws, "placed_by": how, "path": "owner",
                         "state": "waiting", "origin": _origin_of_request(r), "depends": [],
@@ -800,6 +810,8 @@ def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, 
             changes["depends_json"] = json.dumps(u["depends"])
         if u.get("card_request_id") and not e.get("card_request_id"):
             changes["card_request_id"] = u["card_request_id"]
+        if e["source"] == "request" and u["source"] == "request" and u["title"][:300] != (e.get("title") or ""):
+            changes["title"] = u["title"][:300]     # an ask's entry is named as the plan names it, one logged before too
         if e["source"] in ("owner", "feed") and u["source"] == "task" and u["state"] == "todo" and e["state"] != "todo":
             changes.pop("state", None)      # his own line or a forwarded item stays as it was until its task moves
         if changes:
