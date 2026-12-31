@@ -1470,7 +1470,11 @@ def result_text(req: Any, result: Dict[str, Any]) -> str:
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
     head = askcard._b(askcard.no_ids(f["header"]))
-    quote = askcard.original_part(original_of(req), "telegram")
+    att = original_of(req)
+    if att and att.get("of") == "item" and not att.get("labelled") and not att.get("email"):
+        # A record kept before its lines were labelled: made again from the item it came as.
+        att = originals.item_original(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
+    quote = askcard.original_part(att, "telegram")
     clips = "\n".join(originals.lines(originals.built(None, None, result_files(req))))
 
     def laid(words: str) -> str:
