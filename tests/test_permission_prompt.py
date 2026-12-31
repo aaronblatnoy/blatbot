@@ -302,3 +302,135 @@ def test_the_sentence_that_something_waits_is_true_only_while_it_does(env):
     assert permprompt.is_open_card(env.store, meta) and not permprompt.is_open_card(env.store, {})
     press(env)
     assert not permprompt.is_open_card(env.store, meta)
+
+
+# -- a question with choices ---------------------------------------------------------------------------
+
+QUESTION = {"op": "ask", "id": PID, "session": "Garden plans", "question": "Which color should the shed be?",
+            "options": [{"label": "Green", "description": "matches the hedge"},
+                        {"label": "Blue", "description": "matches the door"}], "multi": False}
+
+
+def quiz(m, **over):
+    return run(permprompt.handle(m, {**QUESTION, **over}))
+
+
+def polled(m, pid=PID):
+    return run(permprompt.handle(m, {"op": "poll", "id": pid}))
+
+
+def answer(m, text, mid="17", **over):
+    u = {"chat_id": "42", "from_id": "42", "is_bot": False, "is_group": False, "media": [], "text": text,
+         "reply_to": {"message_id": mid}, **over}
+    return run(permprompt.reply(m, u))
+
+
+def test_a_question_has_a_bold_header_a_line_a_choice_and_a_button_each(env):
+    from inkbox_claude.telegram import BOLD
+    assert quiz(env)["ok"]
+    text, kw = env.texts[0]
+    assert text == ("Garden plans asks: Which color should the shed be?\nGreen: matches the hedge\n"
+                    "Blue: matches the door\nOther: your reply to this message")
+    assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Green"], ["Blue"]]
+    shown = env.tg.edits[-1]
+    assert shown.text.startswith(f"{BOLD[0]}Garden plans asks: Which color should the shed be?{BOLD[1]}\n")
+    assert f"{BOLD[0]}Green{BOLD[1]}: matches the hedge" in shown.text and len(shown.buttons) == 2
+    assert polled(env) == {"ok": True, "state": "open"}
+
+
+def test_a_tap_is_the_answer_to_a_question(env):
+    quiz(env)
+    assert press(env, "1") == {"result": "answered"}
+    assert polled(env) == {"ok": True, "state": "answered", "picked": [1], "text": ""}
+    edit = env.tg.edits[-1]
+    assert telegram_words(edit.text) == ("Answered: Garden plans: Which color should the shed be?\nAnswer: Blue")
+    assert edit.buttons == [] and stored(env)["telegram_buttons"] == []
+    assert press(env, "0")["result"] == "already" and polled(env)["picked"] == [1]
+
+
+def test_several_choices_are_picked_and_then_done(env):
+    quiz(env, multi=True)
+    assert [b["text"] for r in env.texts[0][1]["buttons"] for b in r] == ["Green", "Blue", "Done"]
+    assert press(env, "d")["result"] == "nothing"
+    assert press(env, "1")["result"] == "picked" and press(env, "0")["result"] == "picked"
+    assert telegram_words(env.tg.edits[-1].text).endswith("Picked: Green, Blue")
+    assert len(env.tg.edits[-1].buttons) == 3 and polled(env)["state"] == "open"
+    press(env, "1")
+    assert press(env, "d") == {"result": "answered"}
+    assert polled(env)["picked"] == [0] and env.tg.edits[-1].buttons == []
+
+
+def test_his_reply_to_the_message_is_an_answer_in_his_own_words(env):
+    quiz(env)
+    assert answer(env, "Red, like the gate") is True
+    assert polled(env) == {"ok": True, "state": "answered", "picked": [], "text": "Red, like the gate"}
+    assert telegram_words(env.tg.edits[-1].text).endswith("Answer: Red, like the gate")
+    assert env.tg.edits[-1].buttons == []
+    assert answer(env, "Yellow") is False, "answered: a later reply is an ordinary message"
+
+
+@pytest.mark.parametrize("over", [{"from_id": "7"}, {"is_bot": True}, {"is_group": True}, {"chat_id": "-100"},
+                                  {"media": [{"kind": "photo"}]}, {"text": ""}, {"text": "/stop"},
+                                  {"reply_to": {"message_id": "999"}}, {"reply_to": None}])
+def test_what_is_not_an_answer_stays_an_ordinary_message(env, over):
+    quiz(env)
+    assert answer(env, over.pop("text", "Red"), **over) is False
+    assert polled(env)["state"] == "open"
+
+
+def test_a_reply_to_a_yes_or_no_prompt_is_an_ordinary_message(env):
+    ask(env)
+    assert answer(env, "yes") is False and poll(env) == "open"
+
+
+def test_a_reply_with_nobody_there_answers_nothing_and_says_so(env):
+    quiz(env)
+    permprompt._seen[PID] -= permprompt.ALIVE_S + 1
+    said = []
+
+    async def send(text, **kw):
+        said.append(text)
+    env.send_to_approver = send
+    assert answer(env, "Red") is True and said == [permprompt.UNREACHABLE]
+    assert permprompt.get(env.store, PID)["state"] == "open"
+
+
+@pytest.mark.parametrize("letter", ["y", "n", "2", "7", "d"])
+def test_a_button_a_question_does_not_have_changes_nothing(env, letter):
+    quiz(env)
+    assert press(env, letter)["result"] == "unknown"
+    assert polled(env)["state"] == "open"
+
+
+def test_a_number_does_not_answer_a_yes_or_no_prompt(env):
+    ask(env)
+    assert press(env, "0")["result"] == "unknown" and poll(env) == "open"
+
+
+@pytest.mark.parametrize("how,head", [("terminal", "Answered in the terminal: Garden plans: Which color"),
+                                      ("gone", "No longer waiting: Garden plans: Which color")])
+def test_a_question_answered_there_loses_its_buttons(env, how, head):
+    quiz(env)
+    run(permprompt.handle(env, {"op": "close", "id": PID, "how": how}))
+    edit = env.tg.edits[-1]
+    assert telegram_words(edit.text).startswith(head) and edit.buttons == []
+    assert press(env, "0")["result"] == "already" and answer(env, "Red") is False
+
+
+@pytest.mark.parametrize("bad", [{"question": ""}, {"options": []}, {"options": "Green"}, {"options": [{}]},
+                                 {"options": [{"label": "x"}] * 9}])
+def test_a_question_that_cannot_be_shown_is_refused(env, bad):
+    with pytest.raises(permprompt.Refused):
+        quiz(env, **bad)
+    assert env.texts == []
+
+
+def test_the_real_send_shows_a_question_with_its_buttons(tmp_path, monkeypatch):
+    from inkbox_claude.telegram import BOLD
+    s = Sent(tmp_path, monkeypatch)
+    deliver_all(s, monkeypatch)
+    assert run(permprompt.handle(s.m, {**QUESTION, "question": "Should the *shed* be green?"}))["ok"]
+    shown = s.tg.edits[-1].text
+    assert shown.startswith(f"{BOLD[0]}Garden plans asks: Should the *shed* be green?{BOLD[1]}\n")
+    assert [b["text"] for r in s.tg.edits[-1].buttons for b in r] == ["Green", "Blue"]
+    assert [b["text"] for r in json.loads(s.row()["meta_json"])["telegram_buttons"] for b in r] == ["Green", "Blue"]

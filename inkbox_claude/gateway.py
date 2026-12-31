@@ -2773,6 +2773,16 @@ class InkboxGateway:
             if seen["file_request"] and await teamledger.file_request(update):
                 return web.json_response({"ok": True, "ledger": True, "file": True})
             u["addressed"] = True
+        if u.get("reply_to"):
+            # His reply to the message of a question a session on his machine asked is that question's answer.
+            from .gate import permprompt
+            try:
+                taken = await permprompt.reply(self.sessions, u)
+            except Exception:
+                logger.exception("[bridge] a reply to a session's question could not be taken")
+                taken = False
+            if taken:
+                return web.json_response({"ok": True, "question_answered": True})
         if u.get("media") or (u.get("reply_to") or {}).get("media"):
             # Files are read first (vision model, file parsers), in the background so the
             # webhook answers at once; the message then goes the usual way with its files

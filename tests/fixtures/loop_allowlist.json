@@ -497,47 +497,47 @@
       "count": 2
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.alwaysrules.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.askcard.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.followbuttons.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.imsgbrief.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.limithold.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.ownerdelivery.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.permprompt.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.proofreview.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.replystyle.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.settingcard.tap": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> self._telegram_route": {
-      "body": "679b51091c65bd309d20473c4c69c33e8fabc970ccd240327b821b013503cce5",
+      "body": "762fbb1b842c6ade86d2b960d64a436c299ce9dcb40314b0da50afe63c944968",
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._track_a2a_job -> self._run_a2a_turn": {
