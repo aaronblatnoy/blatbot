@@ -479,12 +479,7 @@ async def read(source: str, item: Dict[str, Any], *, store: Any = None, facts: O
         elif _person_item(source, item, facts):
             att = person_original(item, facts)
         else:
-            # Any other source: what its item carries is all there is of it.
-            from . import cardrules
-            said = "\n".join(cardrules.plain_value(item.get(k)) for k in ("title", "detail", "gist") if item.get(k)).strip()
-            att = original("item", said, title=str(item.get("title") or ""),
-                           head=_head(str(item.get("from") or ""), str(item.get("when") or ""))) if said else \
-                missing("item", "the item carries no words")
+            att = item_original(source, item)
     except asyncio.TimeoutError:
         att = missing("email", f"the read took longer than {int(READ_TIMEOUT_S)} seconds",
                       title=str(item.get("title") or ""))
@@ -494,6 +489,58 @@ async def read(source: str, item: Dict[str, Any], *, store: Any = None, facts: O
     if att.get("missing"):
         logger.warning("[originals] %s %s: the original could not be read: %s", source, item.get("key"), att["missing"])
     return _keep(key, att)
+
+
+_STAMP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
+
+
+def _words(text: str) -> set:
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def item_original(source: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    """Any other source: what its item carries is all there is of it, as labelled lines (Task or Title, From, Note,
+    When). A source fills these fields its own way, so each is held to what it adds: the source's own verb is taken off
+    the front of a detail, a time is said the short way (a value that is only a time is no words), and a value that only
+    repeats the title is left out."""
+    from . import askcard, cardrules, cardspec
+
+    def said(value: Any) -> str:
+        return " ".join(cardrules.plain_value(value).split()) if value not in (None, "") else ""
+
+    title = said(item.get("title"))
+    seen = [_words(title)]
+
+    def adds(value: str) -> bool:
+        words = _words(value)
+        if not words or any(words <= had for had in seen):
+            return False
+        seen.append(words)
+        return True
+
+    verb = said(item.get("verb"))
+    notes = []
+    for key in ("detail", "gist"):
+        value = said(item.get(key))
+        if verb:
+            value = re.sub(rf"^{re.escape(verb)}\s*(?:[;:]\s*|$)", "", value, flags=re.I)
+        if not _STAMP_RE.sub("", value).strip(" .,;:·"):
+            continue
+        value = _STAMP_RE.sub(lambda m: askcard.short_when(m.group(0)), value)
+        if adds(value):
+            notes.append(value)
+    sender = said(item.get("from"))
+    sender = sender if not _STAMP_RE.search(sender) and adds(sender) else ""
+    kind = cardspec.original_kind(source, item)
+    when = askcard.short_when(item.get("when")) if item.get("when") else ""
+    rows = [({"task": "Task", "alert": "What failed"}.get(kind, "Title"), title), ("From", sender)]
+    rows += [("Note", n) for n in notes]
+    if not title and not sender and not notes:
+        return missing("item", "the item carries no words")
+    text = "\n".join(f"{label}: {value}" for label, value in rows + [("When", when)] if value)
+    att = original("item", text, title=title)
+    att.update(labelled=True, thing=kind, sender=sender, note=" ".join(notes))
+    return att
 
 
 def _person_item(source: str, item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None) -> bool:

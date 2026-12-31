@@ -2542,6 +2542,14 @@ def original_part(att: Optional[Dict[str, Any]], where: str, *, limit: int = 0) 
         originals.opening(att)
     if not opening_.strip():
         return ""
+    if att.get("labelled"):
+        # Lines code made from an item's fields: under the original's heading, each label bold.
+        from . import cardspec
+        heading = cardspec.original_heading({"kind": att.get("thing")})
+        rows = [ln.partition(": ") for ln in _verbatim(opening_).split("\n") if ln.strip()]
+        rows = [f"{label}: {value}" if where != "telegram" else f"{_b(label + ':')} {value}"
+                for label, _sep, value in rows]
+        return "\n".join([_b(heading) if where == "telegram" else heading] + rows)
     return "\n".join(x for x in (no_ids(head), _verbatim(opening_)) if x)
 
 

@@ -587,7 +587,7 @@ ORIGINALS: Dict[str, Dict[str, Any]] = {
     "item": {"thing": "item", "headers": ("Source", "From", "Date"), "must": ("Source",), "words": "Description"},
 }
 # The original's words are not required for these (an alert or an event may be only its header lines).
-WORDS_OPTIONAL = ("event", "alert", "deadline")
+WORDS_OPTIONAL = ("event", "alert", "deadline", "task")
 # What the work produced, headed by what the assistant would do with it on his yes (writekinds.WOULD): its header
 # lines, which it must have, the label its content goes under ("" when each content line is its own labelled line:
 # a change's "Title: Captain → Commodore", a file's "File: <name>"), and whether content is required.
@@ -725,13 +725,18 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
         body = text
         if kind in ("meeting note", "assignment") and "\n\n" in text:
             body = text.split("\n\n", 1)[1]      # its own header lines are the lines above (originals.note_original)
-    if not body.strip():
+    if not body.strip() and not att.get("labelled"):
         body = str(fact.get("says") or "")
-    if not body.strip() and kind not in ("event", "alert", "deadline"):
+    if not body.strip() and kind not in ("event", "alert", "deadline") and not att.get("labelled"):
         return None
     who = " ".join(str(fact.get("from") or item.get("from") or "").split())
     when = str(fact.get("when") or item.get("when") or "")
     title = " ".join(str(item.get("title") or fact.get("subject") or "").split())
+    labelled_item = bool(att.get("labelled"))
+    if labelled_item:
+        # Code already chose what of this item is real (originals.item_original): its sender, and words of its own.
+        who = str(att.get("sender") or "")
+        body = str(att.get("note") or "") or ("" if kind == "task" else title)
     system = _system_of(source)
     v: Dict[str, str] = {}
     if kind == "email" and msg is not None:
@@ -1917,7 +1922,36 @@ CHANNEL_RULES: Dict[str, str] = {
     "missing": "no {field!r} line in the {block!r} block: {channel} has one",
     "talk": "a chat message not shown as who, when and their words ({line!r})",
     "raw time": "a raw timestamp on the card ({line!r})",
+    "bare": "a line of the original with no label ({line!r})",
 }
+
+# The originals code makes from an item's own fields: every line under the heading is one of its labelled fields.
+_FIELD_ORIGINALS = tuple(ORIGINAL_OPENING + ORIGINALS[k]["thing"] for k in ("task", "item"))
+
+
+def _original_faults(stripped: Sequence[str]) -> List[Tuple[int, str]]:
+    """(line, rule) for every line that no original may show: under the heading of an original made from an item's
+    fields, a line with no label or with a raw timestamp; and, in the block right after the ↩ line (where an original
+    with no heading would stand), a line that is nothing but a raw timestamp."""
+    out: List[Tuple[int, str]] = []
+    for i, ln in enumerate(stripped):
+        headed = ln in _FIELD_ORIGINALS and (i == 0 or not stripped[i - 1])
+        sourced = ln.startswith("↩")
+        if not headed and not sourced:
+            continue
+        j = i + 1
+        while sourced and j < len(stripped) and not stripped[j]:
+            j += 1
+        start = j
+        while j < len(stripped) and stripped[j]:
+            if headed and not (_LABELLED_RE.match(stripped[j]) or _LABEL_ALONE_RE.match(stripped[j])):
+                out.append((j, "bare"))
+            elif headed and _RAW_TIME_RE.search(stripped[j]):
+                out.append((j, "raw time"))
+            elif sourced and j >= start and _RAW_TIME_RE.fullmatch(stripped[j]):
+                out.append((j, "raw time"))
+            j += 1
+    return out
 
 
 def channel_rule(name: str, **kw: Any) -> str:
@@ -1994,6 +2028,7 @@ def channel_problems(lines: Sequence[str], *, task: Optional[Dict[str, Any]] = N
                    for f in fields if f in dch.draft_never)
         out.extend(channel_rule("missing", field=f, block=stripped[i], channel=dch.word)
                    for f in dch.draft_must if f not in fields)
+    out.extend(channel_rule(rule, line=stripped[i][:60]) for i, rule in _original_faults(stripped))
     # A raw timestamp is refused where the card itself says when something was said: its ↩ line and the frame of its
     # original. Someone's own words, and what a held call carries, may hold one.
     own = " ".join(str(x or "") for x in (orig.get("body"), (reply or {}).get("original")))
@@ -2150,6 +2185,8 @@ def _plain_parts(text: str) -> str:
     rows = s.split("\n")
     for at, stop in reversed(permission_blocks([t.visible(ln) for ln in rows])):
         del rows[at:stop + 1]
+    for i in sorted({i for i, _rule in _original_faults([t.visible(ln).strip() for ln in rows])}, reverse=True):
+        del rows[i]
     s = "\n".join(rows)
     return "\n".join(ln for ln in s.split("\n") if not t.visible(ln).lstrip().startswith(CLIP))
 
