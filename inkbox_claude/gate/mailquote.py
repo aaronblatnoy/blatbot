@@ -167,6 +167,28 @@ def invite_text(text: str) -> str:
     return "\n".join(f"{label}: {value}" for label, value in rows)
 
 
+_INVITE_SUBJECT = re.compile(r"(?i)^(?:updated[ \t]+)?invitation(?:[ \t]+with[ \t]+note)?:[ \t]*(.+?)(?:[ \t]+@[ \t].*)?$")
+
+
+def invite_title(subject: str) -> str:
+    """An invite's own title from its email subject: without the calendar's "Invitation:" opening and the time and
+    address it adds after "@". The subject as it is when it is not an invite's."""
+    subject = " ".join(str(subject or "").split())
+    m = _INVITE_SUBJECT.match(subject)
+    return m.group(1).strip() if m and m.group(1).strip() else subject
+
+
+def invite_lines(text: str) -> list[tuple[str, str]]:
+    """An invite's facts (invite_text) as (label, value) pairs, several notes joined; [] when the text is no invite."""
+    rows: dict[str, str] = {}
+    for line in invite_text(text).split("\n"):
+        label, sep, value = line.partition(": ")
+        if sep and value.strip():
+            value = re.sub(r"[ \t]*[\u2013\u2014][ \t]*", " to ", value.strip()) if label == "When" else value.strip()
+            rows[label] = (rows[label] + " " if label in rows else "") + value
+    return list(rows.items())
+
+
 def clean_body(body: str) -> str:
     """The new words of one email: no quoted earlier replies, no long signature or disclaimer."""
     text = _ZERO_WIDTH.sub("", str(body or "").replace("\r\n", "\n").replace("\r", "\n"))
