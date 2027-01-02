@@ -9,6 +9,7 @@ from inkbox_claude.gate import runguard, wording
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 
 from test_gate import HoldingExecutor, approver_meta, make_manager
+from tests.quiet import until_quiet
 
 
 def _start_running(m):
@@ -38,7 +39,7 @@ def test_plain_no_during_a_running_request_cancels_it_and_nothing_more_is_sent(t
         await s.handle_inbound("NO", "imessage", approver_meta())
         m.router.next = RouterOutput(reply="Done, told them.", task="T1")
         m.executor.release.set()
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     req = m.store.get_request(1)
     assert req.state == "rejected" and req.status.get("cancelled") is True
@@ -72,7 +73,7 @@ def test_mid_score_judgment_asks_instead_of_killing(tmp_path):
         assert m.store.get_request(1).state == "running"
         m.router.next = RouterOutput(reply="Done.", task="T1")
         m.executor.release.set()
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1).state == "done"
     assert wording.ask_stop_line(1) in [t for _, t, *_ in sent]

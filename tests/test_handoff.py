@@ -101,6 +101,7 @@ def test_the_agent_says_not_code_in_a_line_codework_can_read():
     assert "NOT_CODE:" in prompt and "ELSEWHERE:" in prompt and "NEVER merge the PR" in prompt
 
 
+@pytest.mark.slow
 def test_replayed_case_ends_in_one_held_card_not_i_could_not_finish(manager, monkeypatch, fake_github):
     _ask(manager)
     runs = _fake_preparing_run(manager)

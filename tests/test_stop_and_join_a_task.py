@@ -13,6 +13,7 @@ from test_convrecord import TG, owner_session
 from test_gate import HoldingExecutor
 from test_sent_context import OWNER_TG, make_manager
 from test_understand import decision, model, switch  # noqa: F401 - model is a fixture
+from tests.quiet import until_quiet
 
 GROUP = "tg:-100200300"
 
@@ -55,10 +56,10 @@ def words(sent):
     return [t for _, t, *_ in sent]
 
 
-async def say(m, text):
+async def say(m, text, cap=5.0):
     s = owner_session(m)
     await s.handle_inbound(text, "telegram", dict(s.reply_meta))
-    await asyncio.sleep(0.08)
+    await until_quiet(cap)
 
 
 # --- stop ---------------------------------------------------------------------------------------------------------
@@ -268,7 +269,7 @@ def test_another_piece_of_work_on_the_same_task_runs_beside_it(gate, monkeypatch
     on_his_list(m, t)
     r = work(m, t, chat=GROUP)
     model["answer"] = about(t, separate=True)
-    asyncio.run(say(m, "separately, what did the last tenant pay?"))
+    asyncio.run(say(m, "separately, what did the last tenant pay?", cap=0.3))      # the run beside it stays under way
     assert len(m.store.requests_for_task(t["id"])) == 2 and getattr(m.executor, "steers", []) == []
     assert m.store.get_request(r.id).state == "running"
 

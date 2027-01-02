@@ -3,6 +3,8 @@ and each fact read back only where one of the messages it came from may be read.
 
 import asyncio
 
+import pytest
+
 from inkbox_claude.gate import graphmem
 
 
@@ -287,6 +289,7 @@ def test_roles_accept_only_well_formed_memory_entries(tmp_path):
         console_api.upsert_role(store, {"name": "friend", "scopes": ["memory:everything"], "note": ""})
 
 
+@pytest.mark.slow
 def test_recall_waits_out_a_slow_owner_search(monkeypatch):
     # The owner's search spans every memory group and has been seen past 2 s; a search
     # that answers in 2.3 s must still reach the turn.

@@ -318,6 +318,7 @@ def _sends(node) -> bool:
     return False
 
 
+@pytest.mark.slow
 def test_nothing_reaches_his_chats_except_through_the_routing_function():
     found = set()
     for rel, node, src in _functions():

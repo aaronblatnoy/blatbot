@@ -13,6 +13,7 @@ from inkbox_claude.gate import manager as gm
 from inkbox_claude.gate import outcomes, permhook, runguard
 
 from test_gate import approver_meta, make_manager
+from tests.quiet import until_quiet
 
 ROBIN = "+15550100001"
 GROUP = "whatsapp:3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001"
@@ -67,7 +68,7 @@ def test_bare_yes_sends_the_newest_held_message_and_names_the_others(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("Yes", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
 
     assert [t for chat, t, mode, _ in sent if chat == GROUP] == ["Second answer."]
@@ -88,7 +89,7 @@ def test_bare_no_discards_the_newest_held_message(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("no", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert not [x for x in sent if x[0] == GROUP]
     assert m.store.get_request(hid).state == "rejected"
@@ -147,7 +148,7 @@ def test_held_tool_sends_end_the_run_waiting_and_yes_finishes_it(tmp_path, monke
 
     async def say(text):
         await m.get("robin").handle_inbound(text, "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(say(f"#{held[0].id} yes"))
     assert m.store.get_request(req.id).state == "waiting", "one held message is still open"
     asyncio.run(say(f"#{held[1].id} yes"))

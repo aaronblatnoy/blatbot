@@ -36,6 +36,9 @@ inkbox_claude = ["assets/*.png", "assets/fonts/*"]
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "slow: takes seconds (walks the whole package, renders, starts an interpreter, measures a real wait); -m 'not slow' leaves it out",
+]
 
 [dependency-groups]
 dev = [

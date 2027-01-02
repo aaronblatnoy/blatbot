@@ -15,6 +15,7 @@ from inkbox_claude.gate import askcard, dmfloor, ignoretask, otherbots, outcomes
 from test_convrecord import TG, owner_session
 from test_sent_context import OWNER_TG, make_manager
 from test_understand import decision, model, switch  # noqa: F401 - model is a fixture
+from tests.quiet import until_quiet
 
 CHOICES = ["Show the last 2 messages you sent out", "Show the lease letter's card", "Skip both open cards",
            "Nothing, sent by mistake"]
@@ -50,7 +51,7 @@ def asked(tmp_path, monkeypatch, model):    # noqa: F811
 async def say(m, text):
     s = owner_session(m)
     await s.handle_inbound(text, "telegram", dict(s.reply_meta))
-    await asyncio.sleep(0.08)
+    await until_quiet()
 
 
 def closed_with_one_line(m, sent, before):
@@ -82,7 +83,7 @@ def test_the_marked_button_ends_it(asked):
     async def tap():
         out = await m.decide_request(m.asked_id, "answer", actor="Robin", source="telegram card", note=CHOICES[3])
         assert out["ok"] and out["state"] == "rejected"
-        await asyncio.sleep(0.08)
+        await until_quiet()
     asyncio.run(tap())
     closed_with_one_line(m, sent, before)
 

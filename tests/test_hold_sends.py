@@ -14,6 +14,7 @@ from inkbox_claude.gate.router import RouterOutput, RouterRequest
 
 from test_gate import approver_meta, make_manager, stranger_meta
 import test_group_plain_talk as gpt
+from tests.quiet import until_quiet
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +38,7 @@ def _approved_stranger_request(m, sent):
 
     async def go():
         await m.get("robin").handle_inbound("yes", "imessage", approver_meta())
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     return rid
 
@@ -67,7 +68,7 @@ def test_yes_sends_exactly_that_text_once_and_no_sends_nothing(tmp_path):
 
     async def go(text):
         await m.get("robin").handle_inbound(text, "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go(f"#{hid} yes"))
     asyncio.run(go(f"#{hid} yes"))
     to_stranger = [t for chat, t, mode, _ in sent if mode == "email"]
@@ -81,7 +82,7 @@ def test_yes_sends_exactly_that_text_once_and_no_sends_nothing(tmp_path):
 
     async def go2():
         await m2.get("robin").handle_inbound(f"#{hid2} no", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go2())
     assert not [x for x in sent2 if x[2] == "email"]
     assert m2.store.get_request(hid2).state == "rejected"
@@ -95,7 +96,7 @@ def test_a_send_to_robin_is_not_held(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("what's my rate?", "imessage", approver_meta())
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert "Done: 47%." in [t for _, t, *_ in sent]
     assert _held(m) == []

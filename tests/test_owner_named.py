@@ -17,6 +17,7 @@ from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from inkbox_claude.gate.scopes import READ_SCOPES
 
 from test_gate import approver_meta, make_manager, stranger_meta
+from tests.quiet import until_quiet
 
 MAILBOX_ASK = "find Avery Example's address in my marlow email"
 
@@ -109,7 +110,7 @@ def _asking(m, chat_id=OWNER_THREAD, sender="+15550100001"):
 def _answer(m, req, words):
     async def go():
         out = await m.decide_request(req.id, "answer", actor="Robin", note=words)
-        await asyncio.sleep(0.05)
+        await until_quiet()
         return out
     return asyncio.run(go())
 

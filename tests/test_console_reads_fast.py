@@ -155,6 +155,7 @@ def _app(store: Store) -> web.Application:
     return app
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("path", READS)
 def test_each_read_answers_inside_its_budget_on_a_full_store(full_store, monkeypatch, path):
     monkeypatch.setattr(access, "is_tailnet_peer", lambda r: True)
@@ -179,6 +180,7 @@ def test_each_read_answers_inside_its_budget_on_a_full_store(full_store, monkeyp
     assert took < READ_BUDGET_S, f"{path} took {took:.2f}s (budget {READ_BUDGET_S}s)"
 
 
+@pytest.mark.slow
 def test_the_schedules_read_lists_every_schedule_and_timer(full_store, monkeypatch):
     monkeypatch.setattr(access, "is_tailnet_peer", lambda r: True)
 
@@ -191,6 +193,7 @@ def test_the_schedules_read_lists_every_schedule_and_timer(full_store, monkeypat
     assert sum(1 for r in rows if r.get("system")) == 300
 
 
+@pytest.mark.slow
 def test_the_inbox_read_names_and_follows_every_event_it_can(full_store, monkeypatch):
     """The inbox read on the full store works out a subject for the events whose records name them, and the
     request each became, inside the same budget as every other read (one batch of queries, never one per row)."""
@@ -209,6 +212,7 @@ def test_the_inbox_read_names_and_follows_every_event_it_can(full_store, monkeyp
     assert all(e["outcome"]["state"] for e in followed)
 
 
+@pytest.mark.slow
 def test_a_slow_read_does_not_hold_up_a_fast_one_or_the_loop(tmp_path, monkeypatch):
     """Two reads asked for at the same moment: the fast one answers at its own speed while the slow one is still
     building, and the event loop (where the bot handles its messages) keeps turning the whole time."""

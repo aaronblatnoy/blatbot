@@ -718,6 +718,7 @@ def test_a_tool_the_hook_holds_stays_held_though_most_deciders_call_it_a_read(mo
     assert permhook.decide(_req(), tool, {}, [tool], **_kw(_Manager(None)))[0] == "allow"   # his own: runs, as today
 
 
+@pytest.mark.slow
 def test_over_the_whole_registry_no_read_of_the_hook_is_seeded_otherwise_and_nothing_it_holds_is_a_read():
     wrong = []
     for tool in toolseed.instance_tools():

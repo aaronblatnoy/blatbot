@@ -19,6 +19,7 @@ from inkbox_claude.gate.router import RouterOutput
 from test_convrecord import TG, his_message, owner_session
 from test_sent_context import OWNER_TG, make_manager, sent_row
 from test_understand import decision
+from tests.quiet import until_quiet
 
 GROUP = "tg:-100777555"
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
@@ -184,7 +185,7 @@ def test_a_replied_to_clip_reaches_the_forward_handler_as_the_file_with_no_run(t
     async def go():
         s = owner_session(m)
         await s.handle_inbound("send this video to harbor team chat", "telegram", reply_meta(s, f"tg:{OWNER_TG}:530"))
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.ran == []                                       # no run started
     cards = [(t, meta) for _, t, _, meta in sent if meta.get("ask_request_id")]
@@ -308,7 +309,7 @@ def test_work_that_names_where_to_send_a_held_file_is_a_forward_and_an_album_ite
     async def go():
         s = owner_session(m)
         await s.handle_inbound("send this to the team chat", "telegram", reply_meta(s, f"tg:{OWNER_TG}:700"))
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.ran == []
     req = m.store.get_request(int([meta for *_, meta in sent if meta.get("ask_request_id")][0]["ask_request_id"]))

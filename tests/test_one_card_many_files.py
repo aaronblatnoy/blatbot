@@ -23,6 +23,7 @@ from test_convrecord import TG, owner_session
 from test_replyfiles import GROUP, clip, group, model, photo  # noqa: F401 - model is a fixture
 from test_sent_context import OWNER_TG, make_manager, sent_row
 from test_understand import decision
+from tests.quiet import until_quiet
 
 TEAM = "Harbor Team Chat"
 HEX = ("105b4c9af5d8428eb417d4e4a4f3fff6", "588da68ef6904ab99835104c78484d58", "09d7de5540aa49b796e6d44a34d7d5ca")
@@ -105,7 +106,7 @@ def test_three_files_for_one_chat_are_one_card_that_names_each_and_one_yes_sends
 
     async def yes():
         await m.decide_request(req.id, "yes", source="telegram card")
-        await asyncio.sleep(0.2)
+        await until_quiet()
     before = len(cards(sent))
     asyncio.run(yes())
     rows = m.store._db.execute("SELECT meta_json FROM outbox WHERE target LIKE ?", (f"%{GROUP[3:]}%",)).fetchall()
@@ -334,7 +335,7 @@ def test_a_change_the_held_call_cannot_carry_goes_back_to_the_work_never_to_a_ca
 
     async def go():
         await m.decide_request(req.id, "edit", source="telegram card", note="put them in one long film first")
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert len(ran) == 1 and ran[0][1]["resume_session"] == "s-1"
     told = ran[0][2]["deferred_decision"]

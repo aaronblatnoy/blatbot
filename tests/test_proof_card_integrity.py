@@ -54,6 +54,7 @@ def test_a_thin_strip_is_put_on_a_canvas_whole_and_is_then_a_valid_photo(tmp_pat
     assert src.exists()
 
 
+@pytest.mark.slow
 def test_a_tall_strip_and_a_huge_page_are_fitted_and_the_huge_one_is_scaled_down(tmp_path):
     from PIL import Image
     tall = telegram.fitted_photo(strip(tmp_path / "tall.png", (50, 1500)))

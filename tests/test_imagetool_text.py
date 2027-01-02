@@ -22,6 +22,7 @@ def test_bundled_font_text_becomes_paths_and_unknown_font_is_left_alone():
     assert it.outline_text(keep) == keep
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("family", ["Libre Baskerville", "Newsreader", "Inter"])
 def test_each_bundled_family_measures_and_italic_differs(family):
     a, wa = it.text_to_path("Brightpath", family.lower(), 48)
@@ -30,6 +31,7 @@ def test_each_bundled_family_measures_and_italic_differs(family):
     assert (a != b) or family == "Inter"
 
 
+@pytest.mark.slow
 def test_anchor_middle_and_weight_and_tspan():
     out = it.outline_text(_svg('<text x="200" y="80" text-anchor="middle" font-family="Newsreader" '
                                'font-size="40" font-weight="700">AB<tspan fill="red">C</tspan></text>'))

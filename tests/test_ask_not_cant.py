@@ -5,6 +5,7 @@ import asyncio
 import types
 
 from inkbox_claude.gate import askcard, askwords, executor, outcomes, permhook, replystyle
+from tests.quiet import until_quiet
 
 # The rule: a message that says what Blatbot cannot do is replaced by asking the owner for the thing.
 CANT = (
@@ -188,7 +189,7 @@ def test_the_exact_case_reaches_robin_as_the_one_question(tmp_path, monkeypatch)
 
     async def go():
         await m.get("robin").handle_inbound(ASKED_FOR, "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert any(t == "Maple and Cedar Podcast. Who is recording tomorrow?" for t in outbound), outbound

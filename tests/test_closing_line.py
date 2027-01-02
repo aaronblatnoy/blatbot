@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from inkbox_claude.gate import askwords, closingline, wording
 from tests.test_gate import ROBIN_PHONE, approver_meta, make_manager
+from tests.quiet import until_quiet
 
 DEFECT = "Stopping here per Robin's signal to wait."
 
@@ -380,7 +381,7 @@ def _drive_live(m, sent, status):
 
     async def go():
         await m.get("robin").handle_inbound("when is my flight", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     return [t for _, t, *_ in sent if t != "On it."]
 

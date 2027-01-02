@@ -18,6 +18,7 @@ from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from inkbox_claude.gate import vaultscopes
 from tests.test_gate import make_manager, phone_manager, voice_meta, ROBIN_PHONE
 from tests.test_vault_knowledge import _approved, _manager_with_vault
+from tests.quiet import until_quiet
 
 STRANGER_PHONE = "+15559990000"
 
@@ -172,7 +173,7 @@ def test_failed_call_after_hangup_is_delivered_once_on_one_channel(tmp_path):
 
     async def go():
         await m.get("p1").voice_consult("deploy the app for me", _voice_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
 
     delivered = [row for row in sent if "Coolify connection failed" in row[1]]
@@ -235,7 +236,7 @@ def test_a_second_usage_limit_failure_within_ten_minutes_is_told_once(tmp_path):
 
     async def go():
         await m.get("p1").voice_consult("what's on my schedule", _voice_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     first_told = [row for row in sent if "usage limit" in row[1].lower()]
     assert 1 <= len(first_told) <= 2          # the line he hears on the call, and the card with its two buttons
@@ -246,7 +247,7 @@ def test_a_second_usage_limit_failure_within_ten_minutes_is_told_once(tmp_path):
 
     async def go2():
         await m.get("p1").voice_consult("send the report to Bob", _voice_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go2())
     told_again = [row for row in sent if "usage limit" in row[1].lower()]
     assert len(told_again) == len(first_told), f"should not be told a second time, got {told_again}"

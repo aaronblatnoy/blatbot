@@ -19,6 +19,7 @@ from inkbox_claude.gate import scopes as sc
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from inkbox_claude.gate.store import Store
 from test_gate import FakePicker, approver_meta, make_manager, stranger_meta
+from tests.quiet import until_quiet
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -203,7 +204,7 @@ def owner_turn(tmp_path, meta, picker=True):
 
     async def go():
         await m.get("robin").handle_inbound(ASK, "imessage", meta)
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     return m
 

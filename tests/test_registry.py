@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -214,10 +215,14 @@ def test_harness_and_jev_agent_read_the_registry(bot):
     assert connections.existing_servers() == servers
 
 
-def test_cli_check_and_list_print_no_secret(bot):
-    env = dict(os.environ, HOME=str(bot), CONNECTIONS_HOME=str(bot / "bot" / "connections"))
-    run = lambda *a: subprocess.run([sys.executable, "-m", "inkbox_claude.cli", "connections", *a],  # noqa: E731
-                                    env=env, capture_output=True, text=True, timeout=120)
+def test_cli_check_and_list_print_no_secret(bot, capsys, caplog):
+    from inkbox_claude import cli
+    caplog.set_level("DEBUG")
+
+    def run(*a):
+        code = cli.main(["connections", *a])
+        said = capsys.readouterr()
+        return SimpleNamespace(returncode=code, stdout=said.out, stderr=said.err + caplog.text)
     imported = run("import")
     assert imported.returncode == 0, imported.stderr
     checked = run("check")
