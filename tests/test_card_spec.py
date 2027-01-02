@@ -23,6 +23,7 @@ from inkbox_claude import telegram, tgformat
 from inkbox_claude.gate import (arrive, askcard, cardrules, cardspec, emailcard, originals, prepare, readycard, replydraft,
                                 settings, suggestions as sg)
 from inkbox_claude.gate import scopes as scopes_mod
+import source_scan
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import _manager, _recorded, _world  # noqa: F401
 from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
@@ -671,7 +672,7 @@ def test_no_function_other_than_the_builder_produces_an_email_card():
     for path in sorted(GATE.rglob("*.py")):
         if path.name in ("cardspec.py", "emailcard.py", "writekinds.py"):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        _, tree = source_scan.parsed(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in LAYOUT \
                     and isinstance(node.func.value, ast.Name) and node.func.value.id == "emailcard":

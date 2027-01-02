@@ -276,6 +276,9 @@ def test_a_direct_draft_gives_none_to_a_caller_that_does_not_wait():
 def _exchange(tmp_path, monkeypatch, *, grounded, tool=READ, wrote=False, ok=True, told_before=False):
     """His message, a Claude run that meets the limit, the fallback caller's result, and the grounding check."""
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    # The limit below lifts on Dec 25, a Friday in 2026: the clock runs from the Tuesday before it.
+    real, began = time.time, time.time()
+    monkeypatch.setattr(time, "time", lambda: 1798000000.0 + real() - began)
     m, sent = make_manager(tmp_path)
     p = _jev_first(m, choice="new")
     p.action, p.scopes = True, ["web"]

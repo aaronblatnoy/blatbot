@@ -5197,6 +5197,8 @@ class GateSessionManager:
                 await asyncio.wait_for(self._outbox_wake.wait(), timeout=15)
             except asyncio.TimeoutError:
                 pass
+            if asyncio.current_task().cancelling():     # Python 3.11's wait_for loses a cancel that meets a wake
+                raise asyncio.CancelledError
             self._outbox_wake.clear()
 
     def _finish_outbox(self, row_id: int, result: Any = None, error: Optional[Exception] = None) -> None:
@@ -9427,6 +9429,7 @@ class GateSessionManager:
 
     SLOW_ACK_AFTER_S = 7.0      # the default; the live value is read per run below
 
+    BURST_WAIT_S = 1.5              # a request of his from a private Telegram chat waits this long for the rest of it
     PROGRESS_AFTER_S = 180.0
     PROGRESS_EVERY_S = 300.0
 
@@ -9968,7 +9971,7 @@ class GateSessionManager:
             if (fresh_ask and req.mode == "telegram" and not req.schedule_id
                     and self._is_owner_request(req) and not self.get(req.chat_id).in_group()):
                 self._run_sessions[req.id].typing_start()
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(self.BURST_WAIT_S)
             # Preserve the executor's refusal of a tampered caller-supplied prompt.
             # Only an intact snapshot may refresh to a legitimately merged brief.
             if sha256(req.prompt) == req.prompt_sha256:

@@ -16,6 +16,7 @@ import pytest
 
 from inkbox_claude.gate import codework, goalbeat, goals, ownerroute, ownertext, settings
 from inkbox_claude.gate.manager import OWNER_THREAD
+import source_scan
 from tests.test_owner_channel import IM, OWNER_TG, TG, build, where
 
 GROUP = "tg:-100777"
@@ -301,11 +302,10 @@ ALLOWED = {
 
 def _functions():
     for path in sorted(ROOT.rglob("*.py")):
-        src = path.read_text()
-        tree = ast.parse(src)
+        src, tree = source_scan.parsed(path)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                yield path.relative_to(ROOT).as_posix(), node, ast.get_source_segment(src, node) or ""
+                yield path.relative_to(ROOT).as_posix(), node, source_scan.segment(src, node)
 
 
 def _sends(node) -> bool:

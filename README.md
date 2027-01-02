@@ -1379,7 +1379,16 @@ The runner terminal is off until `CONSOLE_TERMINAL=1` is in the bot's env file (
 
 Standing instructions (tone, signature, house rules) go in `standing.md` next to the `.env`; it is read fresh every turn. Most other knobs are in the console's Settings and the database wins over the environment for them. Permissions live only in the console (or by text from me): everyone starts with none.
 
-Tests: `env -u GRAPHITI_URL python -m pytest -q` (unset it so tests never write to a live graph). The template-text change is checked against an isolated `origin/blatbot` checkout; see [first-pass validation](docs/template-text-validation.md) and [owner-delivery validation and baseline failures](docs/owner-delivery-validation.md).
+### Tests
+
+```bash
+uv run pytest -q -n auto            # everything, one worker per core
+uv run pytest -q tests/test_gate.py # one file while working on it
+```
+
+`uv run` installs the `dev` dependency group (pytest, its asyncio plugin, pytest-xdist) the first time. The suite is offline: made-up people and settings, a throwaway home folder, and no live graph, whatever the shell has set. Each worker has folders of its own, and what the gateway keeps in memory is cleared before every test (`tests/conftest.py`), so a test may not count on another one having run before it. A test waits for what it expects, never for a fixed time; where the code itself waits, shorten that wait in the test. The whole suite uses every core for about a minute, so a remote machine with many of them is a good place for it.
+
+The template-text change is checked against an isolated `origin/blatbot` checkout; see [first-pass validation](docs/template-text-validation.md) and [owner-delivery validation and baseline failures](docs/owner-delivery-validation.md).
 
 ### Settings for the unprompted work
 

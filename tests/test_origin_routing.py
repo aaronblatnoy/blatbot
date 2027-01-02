@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
 import logging
 import pathlib
@@ -456,6 +457,9 @@ def test_an_older_database_gains_the_two_fields(tmp_path):
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "inkbox_claude"
 
 
+_parse = functools.lru_cache(maxsize=None)(ast.parse)       # two tests walk the same modules; a tree is only read
+
+
 def _calls(tree, wanted):
     """{innermost function: [call, ...]} for each `x.<name>(...)` with (x's last name, name) in `wanted`."""
     out = {}
@@ -475,13 +479,13 @@ def _calls(tree, wanted):
 
 def senders(source, rel):
     owner = {"m", "manager"} | ({"self"} if rel == "gate/manager.py" else set())
-    return {f"{rel}:{fn}" for fn in _calls(ast.parse(source), {(o, "send") for o in owner})}
+    return {f"{rel}:{fn}" for fn in _calls(_parse(source), {(o, "send") for o in owner})}
 
 
 def bypasses(source, rel):
     """Functions that write to the Outbox or the channel without manager.send."""
     wanted = {(o, n) for o in ("self", "m", "manager", "store") for n in ("_send", "send_fn", "add_outbox")}
-    return {f"{rel}:{fn}" for fn in _calls(ast.parse(source), wanted)}
+    return {f"{rel}:{fn}" for fn in _calls(_parse(source), wanted)}
 
 
 # manager.send is the only caller of _send. The rest is the delivery of rows already checked, and rows no person reads.

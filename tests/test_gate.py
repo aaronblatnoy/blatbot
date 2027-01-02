@@ -733,7 +733,9 @@ def test_router_lookup_feeds_the_decision_and_is_scoped(tmp_path):
     assert m.router.calls[-1]["found_tasks"] == ""
 
 
-def test_everything_on_a_task_is_searchable(tmp_path):
+def test_everything_on_a_task_is_searchable(tmp_path, monkeypatch):
+    # "Tue 9/22" is read as the next one from today: the day is fixed, so the year stays the one asserted below.
+    monkeypatch.setattr(time, "time", lambda: 1789000000.0)
     from inkbox_claude.gate.store import Store, extract_dates
     s = Store(str(tmp_path / "g.db"))
     t = s.create_task("Venue for the spring mixer", [("eve@venue.example", "Eve Park")])

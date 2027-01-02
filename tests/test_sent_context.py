@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from inkbox_claude.gate import imagetool, localproof, manager as gm, sentcontext, taskpick, wording
+from inkbox_claude.gate import dmfloor, imagetool, localproof, manager as gm, sentcontext, taskpick, wording
 from inkbox_claude.gate.router import Router, RouterOutput, RouterRequest
 
 from test_gate import APPROVER_CONV, FakeExecutor, FakeRouter, approver_meta, stranger_meta
@@ -622,6 +622,10 @@ def test_a_turn_reads_the_outbox_once(tmp_path, monkeypatch):
     real = m.store.sent_outbox_since
     monkeypatch.setattr(m.store, "sent_outbox_since", lambda *a, **k: reads.append(1) or real(*a, **k))
     m.router.next = RouterOutput(reply="Sure.", request=None)
+
+    async def quiet(*a, **k):       # the floor under the work this turn starts is a send of its own, after the turn
+        return ""
+    monkeypatch.setattr(dmfloor, "after_request", quiet)
     asyncio.run(m.get("robin").handle_inbound("what is live?", "imessage", approver_meta()))
     assert len(reads) == 1
     assert sum(len(v) for v in m.task_picker.seen.values()) >= 4          # several judgments, one read

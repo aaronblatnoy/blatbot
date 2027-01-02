@@ -5,6 +5,7 @@ import ast
 import hashlib
 import json
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,7 +140,9 @@ class Inventory(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+@lru_cache(maxsize=None)
 def inventory(root=ROOT):
+    """Read once per test process: the result is shared, a test only reads it."""
     rows = {k: {} for k in ('channel', 'inbound', 'old', 'decisions', 'work', 'writes', 'carry')}
     lines = {}
     fingerprints = {}

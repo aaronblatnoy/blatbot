@@ -6,5 +6,10 @@ docs/inkbox-plugin-README.md home-path 48ea5262c663  # upstream README: the cont
 docs/inkbox-plugin-README.md home-path f526c78294f8  # upstream README: the container's own user
 uv.lock phone eace71fb3a07  # a package hash
 uv.lock phone 03379c1a8f20  # a package hash
+uv.lock phone c87fd1528f1b  # a package hash
+uv.lock phone dcb73689b740  # a package hash
+uv.lock phone a8d34d6abbd7  # a package hash
+uv.lock phone b7d6574739b7  # a package hash
+uv.lock phone 35471c15268e  # a package hash
 tests/test_console_prepared.py email 73e53d4134ba  # a public mail provider: the rule for personal addresses
 tests/test_console_prepared.py email dd56baec88b9  # a public two-part suffix: the rule for organization domains

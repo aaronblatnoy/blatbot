@@ -14,6 +14,7 @@ import pytest
 from inkbox_claude.console import api
 from inkbox_claude.gate import callclass, carry, permhook, taskpick
 
+import source_scan
 from test_gate import make_manager
 
 PW = "mcp__playwright__"
@@ -457,8 +458,7 @@ def test_every_call_of_permhook_decide_handles_carry():
     root = pathlib.Path(inkbox_claude.__file__).parent
     found, bad = [], []
     for path in sorted(root.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
+        source, tree = source_scan.parsed(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("permhook") and \
                     any(a.name == "decide" for a in node.names):
@@ -475,7 +475,7 @@ def test_every_call_of_permhook_decide_handles_carry():
                 for f in ast.walk(node))]
             if not calls:
                 continue
-            body = ast.get_source_segment(source, node) or ""
+            body = source_scan.segment(source, node)
             for c in calls:
                 found.append(f"{path.name}:{c.lineno}")
                 handled = ('kind == "carry"' in body and "carry.confirm(" in body) or \
