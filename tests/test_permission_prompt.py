@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
 
+from inkbox_claude.telegram import BOLD
 from inkbox_claude.gate import localproof, ownerroute, permprompt
 from tests.test_stale_buttons import Telegram, owner_manager, put, stored, tap
 
+B0, B1 = BOLD
 PID, OTHER = "a" * 32, "b" * 32
 ASK = {"op": "ask", "id": PID, "session": "Garden plans", "tool": "Bash", "what": "Print one word",
        "command": "echo pineapple"}
@@ -51,28 +54,56 @@ def press(m, letter="y", pid=PID, mid="17", **over):
 def test_the_text_names_the_session_and_the_command_and_carries_yes_and_no(env):
     assert ask(env)["ok"]
     text, kw = env.texts[0]
-    assert text == ("Garden plans is waiting for your yes in the terminal.\nBash: Print one word\n"
-                    "Command: echo pineapple")
+    assert text == (f"{B0}Garden plans needs a yes{B1}\n\n{B0}Tool:{B1} Bash\n{B0}Does:{B1} Print one word\n"
+                    f"{B0}Command:{B1} echo pineapple")
+    assert permprompt.text_of(permprompt.get(env.store, PID)) == telegram_words(text), "the plain form is the same lines"
     assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes", "No"]]
     assert kw["exact"] and kw["channel"] == "telegram"
     assert poll(env) == "open"
 
 
-def test_a_prompt_held_for_his_tap_does_not_send_him_to_the_terminal(env):
+def test_a_subagents_prompt_says_so_on_its_own_line_and_never_sends_him_to_the_terminal(env):
     """2026-12-29: a subagent's prompt is not on screen while the machine waits for his tap, so its text is the
-    prompt: it carries Yes and No and never says the terminal has it or the whole command."""
-    long = "echo " + "pineapple " * 80
-    assert ask(env, agent=True, held=True, command=long)["ok"]
+    prompt: it carries Yes and No and never says the terminal has it."""
+    assert ask(env, agent=True, held=True)["ok"]
     text, kw = env.texts[0]
-    assert text.split("\n")[0] == "Garden plans is waiting for your yes (asked by one of its agents)."
+    lines = telegram_words(text).split("\n")
+    assert lines[0] == "Garden plans needs a yes" and lines[-1] == "Asked by: one of its agents"
     assert "terminal" not in text and [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes", "No"]]
     assert press(env, "y") == {"result": "yes"} and poll(env) == "yes"
-    assert telegram_words(env.tg.edits[-1].text).startswith("Answered Yes: Garden plans (asked by one of its agents).")
-    # Only the machine's own true marks it: anything else is a prompt that is on screen.
-    for i, value in enumerate(("yes", 1, None)):
-        pid = f"{i + 1}" * 32
-        ask(env, id=pid, agent=True, held=value)
-        assert env.texts[-1][0].startswith("Garden plans is waiting for your yes in the terminal (asked by one of its")
+    assert telegram_words(env.tg.edits[-1].text).split("\n") == [
+        "Answered Yes", "", "Session: Garden plans", "Tool: Bash", "Does: Print one word", "Command: echo pineapple",
+        "Asked by: one of its agents"]
+
+
+SCRIPT = "cd ~/garden && python3 - <<'EOF'\n" + "\n".join(f"print({i})" for i in range(9)) + "\n\nEOF"
+
+
+@pytest.mark.parametrize("settle", [False, True])
+def test_a_script_is_its_first_line_and_how_many_it_has(env, settle):
+    ask(env, command=SCRIPT)
+    if settle:
+        press(env, "n")
+    text = telegram_words(env.tg.edits[-1].text if settle else env.texts[-1][0])
+    assert "Command: cd ~/garden && python3 - <<'EOF'\nWhole command: 11 lines" in text and "print(" not in text
+    assert text.startswith("Answered No\n\nSession: Garden plans\n" if settle else "Garden plans needs a yes\n\nTool: ")
+
+
+def test_every_line_of_a_prompt_is_labelled_and_only_labels_and_the_first_line_are_bold(env):
+    ask(env, command=SCRIPT, agent=True)
+    ask(env, id=OTHER, what="", command="/srv/garden/plan.txt", tool="Write")
+    for text, _ in env.texts:
+        head, blank, *rest = text.split("\n")
+        assert head == f"{B0}Garden plans needs a yes{B1}" and blank == ""
+        assert rest and all(re.fullmatch(rf"{B0}[A-Z][a-z ]+:{B1} [^{B0}{B1}]+", ln) for ln in rest), rest
+    assert telegram_words(env.texts[1][0]).endswith("Tool: Write\nCommand: /srv/garden/plan.txt")
+
+
+def test_a_record_from_before_this_layout_still_reads(env):
+    rec = {"state": "open", "at": 0, "words": {"session": "Garden plans", "agent": False, "tool": "Bash", "what": "Dig",
+                                               "command": "dig the bed " * 30, "whole": False, "held": True}}
+    lines = permprompt.text_of(rec).split("\n")
+    assert lines[:4] == ["Garden plans needs a yes", "", "Tool: Bash", "Does: Dig"] and len(lines[4]) <= 130
 
 
 @pytest.mark.parametrize("letter,state,word", [("y", "yes", "Yes"), ("n", "no", "No")])
@@ -81,7 +112,8 @@ def test_his_tap_is_the_answer_and_the_message_says_so(env, letter, state, word)
     assert press(env, letter) == {"result": state}
     assert poll(env) == state
     edit = env.tg.edits[-1]
-    assert telegram_words(edit.text).startswith(f"Answered {word}: Garden plans.") and "echo pineapple" in edit.text
+    assert edit.text.startswith(f"{B0}Answered {word}{B1}\n\n{B0}Session:{B1} Garden plans\n")
+    assert "echo pineapple" in edit.text
     assert edit.buttons == [] and stored(env)["telegram_buttons"] == []
 
 
@@ -132,8 +164,8 @@ def test_after_a_restart_the_prompt_is_still_answerable_once_its_hook_polls(env)
     assert press(env)["result"] == "yes"
 
 
-@pytest.mark.parametrize("how,head", [("terminal", "Answered in the terminal: Garden plans."),
-                                      ("gone", "No longer waiting: Garden plans.")])
+@pytest.mark.parametrize("how,head", [("terminal", "Answered in the terminal\n\nSession: Garden plans\n"),
+                                      ("gone", "No longer waiting\n\nSession: Garden plans\n")])
 def test_answered_there_first_the_buttons_die(env, how, head):
     ask(env)
     run(permprompt.handle(env, {"op": "close", "id": PID, "how": how}))
@@ -146,7 +178,7 @@ def test_a_tap_that_came_too_late_is_put_right(env):
     ask(env)
     press(env)
     run(permprompt.handle(env, {"op": "close", "id": PID, "how": "terminal"}))
-    assert telegram_words(env.tg.edits[-1].text).startswith("Answered in the terminal: Garden plans.")
+    assert telegram_words(env.tg.edits[-1].text).startswith("Answered in the terminal\n\nSession: Garden plans\n")
     assert poll(env) == "terminal"
 
 
@@ -167,17 +199,25 @@ def test_asked_again_after_a_lost_answer_is_one_text(env):
     assert len(env.texts) == 1
 
 
-def test_a_long_or_masked_command_says_where_the_whole_one_is(env):
-    ask(env, command="echo " + "x" * 900)
-    assert env.texts[-1][0].endswith(permprompt.WHOLE) and len(env.texts[-1][0]) < 700
+def test_a_long_or_masked_command_says_it_is_not_all_there(env):
+    ask(env, command="echo " + "pineapple " * 90)
+    shown = telegram_words(env.texts[-1][0]).split("\n")
+    assert shown[-1] == "Whole command: 1 line" and len(shown[-2]) <= len("Command: ") + 120
+    assert shown[-2].endswith(" pineapple …"), "cut at the end of a word"
     ask(env, id=OTHER, command="curl -H 'Authorization: Bearer sk-ant-" + "a1B2" * 12 + "' https://example.test")
-    assert "a1B2a1B2" not in env.texts[-1][0] and env.texts[-1][0].endswith(permprompt.WHOLE)
+    assert "a1B2a1B2" not in env.texts[-1][0] and telegram_words(env.texts[-1][0]).endswith("Whole command: 1 line")
+
+
+def test_a_credential_over_two_lines_is_masked_in_the_first(env):
+    ask(env, command="export KEY=sk-ant-" + "a1B2" * 12 + " \\\n  && echo done")
+    assert "a1B2a1B2" not in env.texts[-1][0] and telegram_words(env.texts[-1][0]).endswith("Whole command: 2 lines")
 
 
 def test_no_character_can_make_a_command_read_as_another(env):
     ask(env, command="echo safe\u202e fdsa\u200b \ue000x\ue001")
     text = env.texts[-1][0]
-    assert not any(c in text for c in "\u202e\u200b\ue000\ue001") and text.endswith(permprompt.WHOLE)
+    assert not any(c in text for c in "\u202e\u200b\ue000\ue001")
+    assert telegram_words(text).endswith("Whole command: 1 line"), "what he reads is not all that would run"
 
 
 @pytest.mark.parametrize("bad", [{"id": "short"}, {"id": PID.upper()}, {"op": "yes"}, {"op": "approve"},
@@ -260,8 +300,10 @@ def test_the_real_send_shows_exactly_what_would_run(tmp_path, monkeypatch, comma
     s = Sent(tmp_path, monkeypatch)
     deliver_all(s, monkeypatch)
     assert run(permprompt.handle(s.m, {**ASK, "command": command}))["ok"]
-    want = f"Garden plans is waiting for your yes in the terminal.\nBash: Print one word\nCommand: {command}"
+    want = f"Garden plans needs a yes\n\nTool: Bash\nDoes: Print one word\nCommand: {command}"
     shown = s.tg.edits[-1].text if s.tg.edits else s.row()["text"]
+    plain = json.loads(s.row()["meta_json"]).get("_fallback", {"text": want})["text"]
+    assert plain.startswith("Garden plans needs a yes\n\nTool: Bash\nDoes: Print one word\nCommand: "), "iMessage: no marks"
     assert telegram_words(shown) == want
     assert [b["text"] for r in json.loads(s.row()["meta_json"])["telegram_buttons"] for b in r] == ["Yes", "No"]
     assert not s.tg.edits or [b["text"] for r in s.tg.edits[-1].buttons for b in r] == ["Yes", "No"]
@@ -325,17 +367,46 @@ def answer(m, text, mid="17", **over):
     return run(permprompt.reply(m, u))
 
 
-def test_a_question_has_a_bold_header_a_line_a_choice_and_a_button_each(env):
-    from inkbox_claude.telegram import BOLD
-    assert quiz(env)["ok"]
+CONTEXT = ["The hedge is cut.", "The paint shop closes at five."]
+ONE_LINE = "Should the shed be green? Context: \u2022 " + " \u2022 ".join(CONTEXT)
+YES_NO = [{"label": "Yes", "description": ""}, {"label": "No", "description": ""}]
+
+
+@pytest.mark.parametrize("over", [{"question": "Should the shed be green?", "context": CONTEXT}, {"question": ONE_LINE}])
+def test_a_question_says_who_asks_then_the_question_then_a_line_each_he_needs(env, over):
+    """The owner, 2027-01-01, of one bold paragraph over "Yes", "No" as text and the same two as buttons: "this is
+    formatted poorly". The context as a list, and as an older hook writes it, inside the question."""
+    assert quiz(env, options=YES_NO, **over)["ok"]
     text, kw = env.texts[0]
-    assert text == ("Garden plans asks: Which color should the shed be?\nGreen: matches the hedge\n"
-                    "Blue: matches the door\nOther: your reply to this message")
+    assert text == (f"{B0}Garden plans asks{B1}\n\n{B0}Question:{B1} Should the shed be green?\n{B0}Context:{B1}\n"
+                    "\u2022 The hedge is cut.\n\u2022 The paint shop closes at five.\n"
+                    "Reply to this message to answer in your own words")
+    assert permprompt.text_of(permprompt.get(env.store, PID)) == telegram_words(text)
+    assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes"], ["No"]]
+    assert env.tg.edits == [], "it goes as it should read: nothing is put right after"
+
+
+def test_a_choice_is_listed_only_when_its_button_does_not_say_it_all(env):
+    quiz(env)
+    text, kw = env.texts[0]
+    assert telegram_words(text) == ("Garden plans asks\n\nQuestion: Which color should the shed be?\n"
+                                    "Green: matches the hedge\nBlue: matches the door\n"
+                                    "Reply to this message to answer in your own words")
     assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Green"], ["Blue"]]
-    shown = env.tg.edits[-1]
-    assert shown.text.startswith(f"{BOLD[0]}Garden plans asks: Which color should the shed be?{BOLD[1]}\n")
-    assert f"{BOLD[0]}Green{BOLD[1]}: matches the hedge" in shown.text and len(shown.buttons) == 2
     assert polled(env) == {"ok": True, "state": "open"}
+
+
+def test_the_context_is_three_short_lines_cut_at_a_word(env):
+    long = "the bed by the wall needs water " * 9
+    quiz(env, context=[long, "token sk-abcdefghijklmnopqrstuvwxyz0123456789", 7, "", "c", "d"])
+    kept = permprompt.get(env.store, PID)["words"]["context"]
+    assert len(kept) == 3 and kept[2] == "c" and "abcdefghij" not in kept[1]
+    assert len(kept[0]) <= 140 and kept[0].endswith(" \u2026") and long.startswith(kept[0][:-2] + " ")
+
+
+def test_a_question_that_only_mentions_context_is_left_whole(env):
+    quiz(env, question="Is this enough Context: or do you want more?")
+    assert "Question: Is this enough Context: or do you want more?" in telegram_words(env.texts[0][0])
 
 
 def test_a_tap_is_the_answer_to_a_question(env):
@@ -343,7 +414,8 @@ def test_a_tap_is_the_answer_to_a_question(env):
     assert press(env, "1") == {"result": "answered"}
     assert polled(env) == {"ok": True, "state": "answered", "picked": [1], "text": ""}
     edit = env.tg.edits[-1]
-    assert telegram_words(edit.text) == ("Answered: Garden plans: Which color should the shed be?\nAnswer: Blue")
+    assert telegram_words(edit.text) == ("Answered\n\nSession: Garden plans\n"
+                                         "Question: Which color should the shed be?\nAnswer: Blue")
     assert edit.buttons == [] and stored(env)["telegram_buttons"] == []
     assert press(env, "0")["result"] == "already" and polled(env)["picked"] == [1]
 
@@ -353,7 +425,7 @@ def test_several_choices_are_picked_and_then_done(env):
     assert [b["text"] for r in env.texts[0][1]["buttons"] for b in r] == ["Green", "Blue", "Done"]
     assert press(env, "d")["result"] == "nothing"
     assert press(env, "1")["result"] == "picked" and press(env, "0")["result"] == "picked"
-    assert telegram_words(env.tg.edits[-1].text).endswith("Picked: Green, Blue")
+    assert "\nPicked: Green, Blue\n" in telegram_words(env.tg.edits[-1].text)
     assert len(env.tg.edits[-1].buttons) == 3 and polled(env)["state"] == "open"
     press(env, "1")
     assert press(env, "d") == {"result": "answered"}
@@ -383,16 +455,18 @@ def test_a_reply_to_a_yes_or_no_prompt_is_an_ordinary_message(env):
     assert answer(env, "yes") is False and poll(env) == "open"
 
 
-def test_a_reply_with_nobody_there_answers_nothing_and_says_so(env):
+def test_an_answer_while_the_machine_sleeps_is_kept_and_handed_over_when_it_is_back(env):
     quiz(env)
     permprompt._seen[PID] -= permprompt.ALIVE_S + 1
-    said = []
+    assert press(env, "1") == {"result": "answered"} and env.tg.said[-1] == permprompt.KEPT
+    assert polled(env) == {"ok": True, "state": "answered", "picked": [1], "text": ""}
 
-    async def send(text, **kw):
-        said.append(text)
-    env.send_to_approver = send
-    assert answer(env, "Red") is True and said == [permprompt.UNREACHABLE]
-    assert permprompt.get(env.store, PID)["state"] == "open"
+
+def test_a_reply_while_the_machine_sleeps_is_kept_too(env):
+    quiz(env)
+    permprompt._seen.clear()                # and the service itself started again since
+    assert answer(env, "Red") is True
+    assert polled(env) == {"ok": True, "state": "answered", "picked": [], "text": "Red"}
 
 
 @pytest.mark.parametrize("letter", ["y", "n", "2", "7", "d"])
@@ -407,8 +481,8 @@ def test_a_number_does_not_answer_a_yes_or_no_prompt(env):
     assert press(env, "0")["result"] == "unknown" and poll(env) == "open"
 
 
-@pytest.mark.parametrize("how,head", [("terminal", "Answered in the terminal: Garden plans: Which color"),
-                                      ("gone", "No longer waiting: Garden plans: Which color")])
+@pytest.mark.parametrize("how,head", [("terminal", "Answered in the terminal"),
+                                      ("gone", "No longer waiting")])
 def test_a_question_answered_there_loses_its_buttons(env, how, head):
     quiz(env)
     run(permprompt.handle(env, {"op": "close", "id": PID, "how": how}))
@@ -426,11 +500,9 @@ def test_a_question_that_cannot_be_shown_is_refused(env, bad):
 
 
 def test_the_real_send_shows_a_question_with_its_buttons(tmp_path, monkeypatch):
-    from inkbox_claude.telegram import BOLD
     s = Sent(tmp_path, monkeypatch)
     deliver_all(s, monkeypatch)
     assert run(permprompt.handle(s.m, {**QUESTION, "question": "Should the *shed* be green?"}))["ok"]
-    shown = s.tg.edits[-1].text
-    assert shown.startswith(f"{BOLD[0]}Garden plans asks: Should the *shed* be green?{BOLD[1]}\n")
-    assert [b["text"] for r in s.tg.edits[-1].buttons for b in r] == ["Green", "Blue"]
+    assert s.row()["text"].startswith(f"{B0}Garden plans asks{B1}\n\n{B0}Question:{B1} Should the *shed* be green?\n")
+    assert s.tg.edits == []
     assert [b["text"] for r in json.loads(s.row()["meta_json"])["telegram_buttons"] for b in r] == ["Green", "Blue"]
