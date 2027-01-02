@@ -1915,6 +1915,8 @@ class InkboxGateway:
             from .gate import prepare
             report["prepared"] = prepare.health(store)
         report["owner_quiet_s"] = self._owner_quiet_s()
+        from .gate import ownergate
+        report["cards"] = ownergate.report()        # what the gate did to what was sent to him since the start
         return web.json_response(report)
 
     def _owner_quiet_s(self) -> Optional[int]:

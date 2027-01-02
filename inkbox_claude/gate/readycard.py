@@ -42,7 +42,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import ownertext
 
@@ -471,6 +471,34 @@ def original_of(req: Any) -> Optional[Dict[str, Any]]:
     """The original the card's work was done from, as code read it when the work started (gate/originals.py)."""
     got = prepared(req).get("original")
     return got if isinstance(got, dict) else None
+
+
+def original_text(req: Any, where: str = "telegram") -> str:
+    """The original the work rests on, as every card shows one: under its heading, its own labelled lines, its words
+    whole (cardspec.original_block, whatever kind it is). "" when there is none or code could not read it."""
+    from . import askcard, cardids, cardspec, originals
+    att = original_of(req)
+    if att and att.get("missing"):
+        return ""
+    if att and att.get("of") == "item" and not att.get("labelled") and not att.get("email"):
+        # A record kept before its lines were labelled: made again from the item it came as.
+        att = originals.item_original(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
+    if not att:
+        return ""
+    block = ""
+    if not att.get("labelled"):
+        try:
+            item = prepared(req).get("item") or {}
+            orig = cardspec.original_of(str(_status(req).get("feed_source") or ""), item, att)
+            block = cardspec.original_block(orig, where)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ready] #%s its original could not be laid out (%s)", getattr(req, "id", "?"),
+                           type(exc).__name__)
+    if not block:
+        block = askcard.original_part(att, where)
+        if block and not att.get("labelled"):
+            block = cardspec.original_block({"kind": "item", "lines": [], "body": block}, where)
+    return cardids.guard(block, req, where="result card") if block else ""
 
 
 def card_attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, content: str = "",
@@ -1439,6 +1467,11 @@ def result_words(result: Dict[str, Any]) -> str:
     return _RESULT_TAG_RE.sub("", body).strip()
 
 
+def write_up_words(result: Dict[str, Any]) -> str:
+    """The text he needs whole that goes with a result, as plain text ("" when there is none)."""
+    return result_words({"result": result.get("write_up") or ""}) if result.get("write_up") else ""
+
+
 def result_text(req: Any, result: Dict[str, Any]) -> str:
     """A result for him alone (a write-up, a lookup, a study plan): its header, source and what was done, then the
     result and the files that go with it. No button: there is nothing to approve.
@@ -1451,10 +1484,11 @@ def result_text(req: Any, result: Dict[str, Any]) -> str:
     if result.get("closing"):
         f.update(header=str(result["header"]), plan=[])
     body = cardids.guard(result_words(result), req, where="result card")
+    whole = cardids.guard(write_up_words(result), req, where="result card")
     if own_email(req):
         # A result for his own email: no reply to himself; what was done and the result, through the one builder.
         from . import cardspec
-        data = {**own_result_data(req, result), "result": body}
+        data = {**own_result_data(req, result), "result": "\n\n".join(x for x in (body, whole) if x)}
         return cardspec.email_card(data, "telegram", req=req)[0]
     if email_item(req):
         # A result about an email carries its response too, through the one builder of email cards.
@@ -1465,32 +1499,78 @@ def result_text(req: Any, result: Dict[str, Any]) -> str:
                 "source": f["source"], "original": orig, "missing": missing,
                 "link": email_link_of(prepared(req).get("item") or {}),
                 "response": replydraft.as_message(resp, frm=_account(req)), "steps": f["plan"], "notes": [],
-                "writes": [], "result": body}
+                "writes": [], "result": "\n\n".join(x for x in (body, whole) if x)}
         return cardspec.email_card(data, "telegram", req=req)[0]
+    from . import ownergate
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
-    head = askcard._b(askcard.no_ids(f["header"]))
-    att = original_of(req)
-    if att and att.get("of") == "item" and not att.get("labelled") and not att.get("email"):
-        # A record kept before its lines were labelled: made again from the item it came as.
-        att = originals.item_original(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
-    quote = ""
-    try:
-        from . import cardspec
-        item = prepared(req).get("item") or {}
-        orig = cardspec.original_of(str(_status(req).get("feed_source") or ""), item, att)
-        if (orig or {}).get("kind") == "chat":
-            # What was said in a chat: under its own heading, one labelled line a message (never who and when twice).
-            quote = cardids.guard(cardspec.original_block(orig, "telegram"), req, where="result card")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[ready] #%s its original could not be laid out (%s)", getattr(req, "id", "?"), type(exc).__name__)
-    quote = quote or askcard.original_part(att, "telegram")
+    head = askcard._b(cardrules.fixed_header(askcard.no_ids(f["header"]), body, kind="done", where="result card",
+                                             short_ok=True))
+    quote = original_text(req)
     clips = "\n".join(originals.lines(originals.built(None, None, result_files(req))))
 
     def laid(words: str) -> str:
         # The steps stay in the record (the plan), never on the card: a result is what was found, not how.
         return "\n\n".join(x for x in (head, askcard._i(trig) if trig else "", quote, words, clips) if x)
 
-    return cardids.guard(laid(body), req, where="result card")
+    # The bottom line first, then labelled lines, then a text he needs whole, then the files.
+    return cardids.guard(laid(ownergate.result_body(body, whole)), req, where="result card")
+
+
+def ask_label(req: Any) -> str:
+    """The thing this run was asked for, short, as the label of its line on its message's one card."""
+    from . import asks, cardrules
+    what = ownertext.one_line(str((prepared(req).get(asks.ASK) or {}).get("what") or prepared(req).get("task") or
+                                  getattr(req, "summary", "") or "This"))
+    return " ".join(cardrules._fit_words(what.split(), 7)).rstrip(".,:;") or "This"
+
+
+def joined_text(reqs: Sequence[Any]) -> str:
+    """The one card for a message that asked several things (gate/resultjoin.py): the message once, then a labelled line
+    for each thing it asked with what came of it, the rest of what was found under that line."""
+    from . import askcard, cardids, cardtemplates, originals, ownergate, resultjoin
+    first = reqs[0]
+    item = prepared(first).get("item") or {}
+    from .prepare import item_who
+    who = (item_who(item, str(_status(first).get("feed_source") or "")) or "").split()
+    head = f"What came of the {len(reqs)} things {who[0] if who and who[0] != 'An' else 'they'} asked"
+    src = code_source(first)
+    parts = [askcard._b(head)]
+    if src:
+        parts.append(askcard._i(f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(src)}"))
+    parts.append(original_text(first))
+    for req in reqs:
+        p = prepared(req)
+        kept = p.get(resultjoin.WAITS) or {}
+        result = p.get(RESULT) or {}
+        words = result_words(result) if kept.get("as") == resultjoin.RESULT else str(kept.get("why") or "")
+        words = cardids.guard(words or "It ended without a result.", req, where="result card")
+        parts.append(ownergate.asked_part(ask_label(req), words, write_up_words(result)))
+        clips = "\n".join(originals.lines(originals.built(None, None, result_files(req))))
+        if clips:
+            parts.append(clips)
+    return "\n\n".join(x for x in parts if x)
+
+
+async def send_joined(manager: Any, reqs: Sequence[Any]) -> None:
+    """Send the one card for these endings (one of them: its own card, as ever)."""
+    from . import notdone, resultjoin
+    from .workactions import send_files
+    first = reqs[0]
+    p = prepared(first)
+    origin = dict((p.get(MARK) or {}).get("origin") or {})
+    if len(reqs) == 1:
+        kept = p.get(resultjoin.WAITS) or {}
+        if kept.get("as") != resultjoin.RESULT:
+            if not await notdone.send(manager, first, str(kept.get("why") or ""), origin=origin):
+                raise RuntimeError("the notice did not go")
+            return
+        text = result_text(first, p.get(RESULT) or {})
+    else:
+        text = joined_text(reqs)
+    files = [f for r in reqs for f in result_files(r) if _readable(f)]
+    await send_files(manager, text, files, kind="proactive", exact=True, card_kind="result", about=first,
+                     extra_meta={"origin": origin, "ready_result": int(first.id),
+                                 "ready_results": [int(r.id) for r in reqs]})
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
@@ -1519,11 +1599,21 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
         manager.store.set_thread(req.chat_id, "idle")
         await fallback_offer(manager, shown, "its file was missing, empty or unreadable")
         return True
+    from . import resultjoin
+    if resultjoin.parts_of(shown):
+        # One of several things one message asked: its ending is on that message's one card.
+        manager.store.set_state(req.id, "done", status=status)
+        prepare.record(manager.store, req.id, "delivered")
+        manager.store.set_thread(req.chat_id, "idle")
+        _record_item(manager.store, p, "result", "the work was done first: its result", int(req.id))
+        if await resultjoin.hold(manager, shown, resultjoin.RESULT):
+            return True
     try:
         card_text = result_text(shown, result)
         sent_files = [f for f in result_files(shown) if _readable(f)]
         meta = {"origin": dict((p.get(MARK) or {}).get("origin") or {}), "ready_result": int(req.id)}
-        await send_files(manager, card_text, sent_files, kind="proactive", exact=True, extra_meta=meta)
+        await send_files(manager, card_text, sent_files, kind="proactive", exact=True, extra_meta=meta,
+                         card_kind="result")
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its result could not be sent (%s)", req.id, type(exc).__name__)
         return False

@@ -564,7 +564,7 @@ def test_a_long_result_is_whole_over_several_messages(manager, monkeypatch, tmp_
     result = {'header': 'Summary and filing research for the supplier deal are ready',
               'source': 'Your meeting note · 11:11 PM',
               'plan': ['Read the full meeting note', 'Wrote the summary', 'Researched the filing rules'],
-              'result': words}
+              'result': 'The summary is ready.', 'write_up': words}
     got, problems = hosttools.result_inputs(result, req)
     assert problems == [] and manager.store.note_prepared_result(req.id, got)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
@@ -640,7 +640,8 @@ def test_quiet_lookup_delivers_its_closing_words_as_result(manager, monkeypatch)
     call = manager.send_to_approver.call_args
     shown = telegram.visible(call.args[0])
     assert shown.splitlines()[0] == 'Find the vendor review notes'
-    assert reason in shown and 'Suggested task:' not in shown
+    assert all(x in shown for x in ('\u2022 I searched the meeting notes and chat history.', '\u2022 No vendor review notes were found.',
+                                    '\u2022 The archive was unavailable.')) and 'Suggested task:' not in shown
     assert 'Dana Lee' in shown and 'Can you find what was said' in shown
     assert not call.kwargs.get('buttons') and 'ask' not in call.kwargs
     offer.assert_not_called()

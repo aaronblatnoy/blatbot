@@ -84,6 +84,12 @@ async def test_group_followup_proposal_and_yes_in_the_group(tmp_path, monkeypatc
     monkeypatch.setenv("GATE_APPROVER_TELEGRAM_ID", "1")
     m, sent = make_manager(tmp_path)
     now = _at(1, 15)
+
+    class Then(datetime):           # the question says "today" by the same clock the proposal was made on
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(now, tz)
+    monkeypatch.setattr(schedprop, "datetime", Then)
     schedule = await _propose_group_followup(m, monkeypatch, now)
 
     assert schedule.scopes == ["telegram_read"]

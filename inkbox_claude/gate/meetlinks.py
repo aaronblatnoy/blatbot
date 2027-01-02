@@ -334,9 +334,10 @@ def render(m: Meeting, where: str, now: Optional[float] = None) -> Tuple[str, Op
     title = re.sub(r"\s+", " ", m.title).strip() or "Meeting"
     if len(title) > 120:
         title = title[:119].rstrip() + "…"
-    text = f"{title} at {time_text(m.start, now)}\n{m.link}"
     if where != "telegram":
-        return text, None
+        return f"{title} at {time_text(m.start, now)}\n{m.link}", None
+    from . import ownergate
+    text = ownergate.message(f"{title} at {time_text(m.start, now)}", [("Link", m.link)])
     name = provider(m.link)
     return text, [[{"text": f"Join {name}" if name else "Join", "url": m.link}]]
 
@@ -551,7 +552,8 @@ class MeetLinks:
         where = ownerroute.updates_channel(self.manager) or "imessage"
         text, buttons = render(m, where, now)
         try:
-            await self.manager.send_to_approver(text, exact=True, buttons=buttons, channel=where)
+            await self.manager.send_to_approver(text, exact=True, buttons=buttons, channel=where,
+                                                card_kind="meeting")
         except Exception as exc:
             mark(store, m, "failed", now)
             logger.warning("[meetlinks] reminder could not be sent (%s)", type(exc).__name__)

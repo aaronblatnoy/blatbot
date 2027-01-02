@@ -190,7 +190,7 @@ def test_no_row_has_more_than_three_buttons_or_a_label_too_wide_for_it(labels, r
 def test_a_reply_that_is_a_runs_closing_json_reaches_him_as_its_sentence(phone):
     asyncio.run(phone.m.send_to_approver('{"done": true, "progress": "The two stations are on the list.", "found": ""}',
                                          kind="notice"))
-    assert phone.last()[0] == "The two stations are on the list."
+    assert telegram.visible(phone.last()[0]) == "The two stations are on the list"
 
 
 def test_the_guard_leaves_what_he_approves_and_plain_words_alone():

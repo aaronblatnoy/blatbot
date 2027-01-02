@@ -51,8 +51,9 @@ def text(*, who: str, what: str, source: str, original: Optional[Dict[str, Any]]
         parts.append(bold(label) + "\n" + "\n".join(channels.talk_line(*said) for said in original["talk"]))
     elif isinstance(original, dict) and str(original.get("body") or "").strip():
         parts.append(bold(label or cardspec.ORIGINAL) + "\n" + cardspec.email_lines(original, where, whole=True))
-    parts.append(ital(WHY_LINE.format(why=ownertext.one_line(why or "no reply that holds was written", 160)
-                                      .rstrip("."))))
+    label, _, said = WHY_LINE.format(why=ownertext.one_line(why or "no reply that holds was written", 160)
+                                     .rstrip(".")).partition(": ")
+    parts.append(f"{bold(label + ':')} {said}")
     return "\n\n".join(p for p in parts if p)
 
 
@@ -69,7 +70,7 @@ async def send(manager: Any, *, who: str, what: str, source: str, original: Opti
                             "reply_not_drafted": True}
     try:
         await manager.send_to_approver(text(who=who, what=what, source=source, original=original, label=label,
-                                            why=why), kind="proactive", channel="telegram", exact=True,
+                                            why=why), kind="proactive", channel="telegram", exact=True, card_kind="not done",
                                        buttons=replystyle.offer_rows(action, "offer:o0"), extra_meta=meta)
         return True
     except Exception as exc:  # noqa: BLE001

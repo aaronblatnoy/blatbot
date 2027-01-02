@@ -124,7 +124,10 @@ def ask_line(body: str, history: Optional[List[Dict[str, Any]]], sender: str = "
 def compose(person: str, chat: str, ask: str) -> str:
     where = (chat or "").strip() or "A group chat"
     who = (person or "").strip() or "Someone"
-    return f"**{where}.** {who} asked: {ask}. Working on it."
+    from . import ownergate
+    first = who.split()[0]
+    return ownergate.message(f"{first} asked for something in {where}",
+                             [("Who", who), ("Asked", ask), ("Now", "Working on it")])
 
 
 async def tell(manager: Any, session: Any, req: Any, body: str) -> None:
@@ -142,7 +145,7 @@ async def tell(manager: Any, session: Any, req: Any, body: str) -> None:
         chat = " ".join(str((session.reply_meta or {}).get("group_title") or "").split())
         text = compose(session._sender_name() or "", chat, ask_line(body, history, session._sender_name() or ""))
         await manager.send_to_approver(
-            text, kind=KIND, unprompted=True,
+            text, kind=KIND, unprompted=True, card_kind="heads-up", exact=True,
             extra_meta={"headsup_for": int(req.id), "headsup_chat": str(session.chat_id)})
         logger.info("[headsup] told the owner about request #%s in %s", req.id, session.chat_id)
     except Exception:  # noqa: BLE001  (a missing heads-up never stops the work)

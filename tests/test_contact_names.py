@@ -16,6 +16,13 @@ from inkbox_claude.gate import contactnames, macmessages
 from inkbox_claude.gate.store import Store
 
 
+@pytest.fixture(autouse=True)
+def no_mail_of_this_machine(monkeypatch):
+    # The correspondents this machine's own mail ledger holds are never part of a test.
+    from inkbox_claude.gate import personkeys
+    monkeypatch.setattr(personkeys, "mail_rows", lambda: [])
+
+
 @pytest.fixture
 def store():
     path = tempfile.mktemp(suffix=".db")

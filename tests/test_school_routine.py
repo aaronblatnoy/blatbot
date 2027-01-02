@@ -192,7 +192,7 @@ def test_a_quiz_that_is_proctored_locked_or_used_up_is_never_started(school, cha
     now = time.time()
     asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
     assert ops(school.page) == ["status"]          # read the summary page, never opened
-    told = [s for s in sends(school.m) if s[1].startswith("Due soon")]
+    told = [s for s in sends(school.m) if telegram.visible(s[1]).startswith("Due soon")]
     assert len(told) == 1 and "Not started by me:" in told[0][1] and reason in told[0][1]
 
 
@@ -202,7 +202,7 @@ def test_an_exam_is_never_touched_only_told(school):
     asyncio.run(poll(school.m, [item], now))
     asyncio.run(poll(school.m, [item], now + 600))       # nor on a later poll
     assert school.page.ops == []
-    told = [s for s in sends(school.m) if s[1].startswith("Due soon")]
+    told = [s for s in sends(school.m) if telegram.visible(s[1]).startswith("Due soon")]
     assert len(told) == 1 and "Not started by me" in told[0][1]
 
 
@@ -298,7 +298,7 @@ def test_questions_the_routine_does_not_answer_are_left_to_the_notice(school):
     now = time.time()
     asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
     assert ops(school.page) == ["status", "open"]
-    told = [s for s in sends(school.m) if s[1].startswith("Due soon")]
+    told = [s for s in sends(school.m) if telegram.visible(s[1]).startswith("Due soon")]
     assert len(told) == 1 and "single choice" in told[0][1]
 
 
@@ -518,7 +518,7 @@ def test_a_timer_too_short_to_answer_in_is_left_to_the_notice(school):
     now = time.time()
     asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
     assert ops(school.page) == ["status"]
-    told = [x for x in sends(school.m) if x[1].startswith("Due soon")]
+    told = [x for x in sends(school.m) if telegram.visible(x[1]).startswith("Due soon")]
     assert len(told) == 1 and "too short" in told[0][1]
 
 
@@ -568,7 +568,7 @@ def test_an_assignment_due_soon_is_checked_for_a_submission_first(school, monkey
     asyncio.run(poll(school.m, [item], now))
     asyncio.run(poll(school.m, [item], now + 600))
     assert calls == [("mcp__brightspace__bs_my_submissions", {"course": "9101", "assignment": "7701"})]
-    assert len([x for x in sends(school.m) if x[1].startswith("Due soon")]) == told
+    assert len([x for x in sends(school.m) if telegram.visible(x[1]).startswith("Due soon")]) == told
 
 
 def test_an_assignment_with_a_prepared_card_gets_no_notice(school, monkeypatch):
@@ -639,5 +639,5 @@ def test_an_attempt_he_started_himself_is_never_overwritten(school):
     now = time.time()
     asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
     assert ops(school.page) == ["status", "open"]      # read, never filled
-    told = [x for x in sends(school.m) if x[1].startswith("Due soon")]
+    told = [x for x in sends(school.m) if telegram.visible(x[1]).startswith("Due soon")]
     assert len(told) == 1 and "answers in it" in told[0][1]

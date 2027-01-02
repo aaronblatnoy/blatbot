@@ -311,7 +311,8 @@ async def _ask(manager: Any, pid: str, payload: Dict[str, Any]) -> Dict[str, Any
     _seen[pid] = time.monotonic()
     sent = as_card(rec)
     await manager.send_to_approver(sent, kind="approval", exact=True, channel="telegram", unprompted=True,
-                                   buttons=buttons(pid, rec))
+                                   buttons=buttons(pid, rec),
+                                   card_kind="session question" if is_question(rec) else "session prompt")
     from . import stalebuttons
     rows_sent = stalebuttons.rows_matching(manager, f'"callback_data": "{PREFIX}{pid}:', _ours(pid))
     if not rows_sent:

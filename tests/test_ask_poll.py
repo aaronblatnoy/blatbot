@@ -197,7 +197,7 @@ def test_the_next_text_after_a_question_is_its_answer(tmp_path):
               "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
     asyncio.run(m.handle_ask(req, status))
     ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
-    assert ask == ("Sam Lee, iMessage group\n\nWhich folder?\n\n"
+    assert ask == ("Sam Lee, iMessage group: your answer is needed\n\nWhich folder?\n\n"
                    "“Check ur shared with me folder”")
     assert not re.search(r"(?m)^#\d+ and your answer", ask)
     resumed = []

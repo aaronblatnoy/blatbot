@@ -288,7 +288,7 @@ async def tell_limit(manager: Any, req: Any, limit: Dict[str, Any]) -> None:
         title = "The agent"
     await manager.send_to_approver(f"{title}: {run_line(limit)}.", about=fresh,
                                    unprompted=ownerroute.unprompted(manager, fresh),
-                                   buttons=buttons(fresh.id, limit))
+                                   buttons=buttons(fresh.id, limit), card_kind="limit")
 
 
 def can_rerun(req: Any) -> bool:

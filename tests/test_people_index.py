@@ -126,9 +126,9 @@ def _owner_texts(sent):
 
 
 def told(head, *lines):
-    """The one People text in the house format (gate/ownertext.py)."""
-    body = lines[0] if len(lines) == 1 else "\n\n".join(lines)
-    return f"{head}\n\n{body}\n\nNothing needed from you."
+    """The one People text (gate/peopleindex.py notice_text), as iMessage shows it: the record as it stands."""
+    lines = [x.removeprefix("\u2022 ") for ln in lines for x in ln.split("\n") if x]
+    return f"{head}\n\n" + (f"Record: {lines[0]}" if len(lines) == 1 else "Records:\n" + "\n".join("\u2022 " + x for x in lines))
 
 
 def test_the_notice_states_the_record_once_and_never_again(tmp_path):

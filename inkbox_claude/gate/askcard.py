@@ -4533,6 +4533,8 @@ async def _dry_render(manager: Any, rid: int, *, reader: Any = None) -> Dict[str
                                                       options=options or None, req=req, manager=manager,
                                                       more_follow=later)
         im, _ = deliverable(text, req.id, "imessage", edit=False, answer=True, req=req, manager=manager)
+        from . import cardspec
+        tg = cardspec.as_sent(req, tg, markup)
         return {"telegram": telegram.visible(tg), "telegram_html": telegram.to_html(tg), "buttons": markup,
                 "telegram_opened": telegram.visible(opened_text), "imessage": im, "options": options,
                 "telegram_follow": [telegram.visible(f) for f in follow],
@@ -4551,6 +4553,8 @@ async def _dry_render(manager: Any, rid: int, *, reader: Any = None) -> Dict[str
     later: List[str] = []
     tg, markup, opened_text, follow = render_card(text, req.id, "telegram", req=req, manager=manager, more_follow=later)
     im, _ = deliverable(text, req.id, "imessage", req=req, manager=manager)
+    from . import cardspec
+    tg = cardspec.as_sent(req, tg, markup)
     if telegram.is_card(tg):
         return {"telegram": telegram.visible(tg), "telegram_html": telegram.to_html(tg), "buttons": markup,
                 "telegram_opened": telegram.visible(opened_text),
@@ -4790,7 +4794,8 @@ async def _card_view(manager: Any, req: Any) -> Dict[str, Any]:
                                                           more_follow=later)
             finally:
                 _WHOLE.reset(token)
-            return b_rest, b_markup or [], b_full, later
+            from . import cardspec
+            return cardspec.as_sent(req, b_rest, b_markup or []), b_markup or [], b_full, later
         sent_rest = lay(False)[0]                    # as Telegram got it: the first message of a long one
         rest_, markup_, full_, later_ = lay(True)    # whole: what went right under it is part of it here
         built = {"sent": sent_rest, "rest": rest_, "markup": markup_, "full": full_, "later": later_,

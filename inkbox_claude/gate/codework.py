@@ -528,7 +528,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         manager.store.put_status(req_id, "code_round", round_)
         await manager.send_to_approver(f"{title} didn't reach a PR{wording.another_time(round_)} — {reason}.{tail}",
                                        unprompted=ownerroute.unprompted(manager, fresh), about=fresh,
-                                       buttons=retry_buttons(req_id, code))
+                                       buttons=retry_buttons(req_id, code), card_kind="build")
         return
     summary = " ".join((result.summary or "").split()).rstrip(".")
     then = (fresh.status or {}).get(UPDATE_KEY) or {}
@@ -755,7 +755,7 @@ async def update_and_merge(manager: Any, req: Any) -> bool:
         await askcard.settle(manager, int(req.id), line)
         return True
     from . import ownerroute
-    await manager.send_to_approver(line, about=req,
+    await manager.send_to_approver(line, about=req, card_kind="build",
                                    unprompted=ownerroute.unprompted(manager, req))
     return True
 

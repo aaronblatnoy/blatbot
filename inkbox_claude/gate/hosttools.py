@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from . import imagetool, pages
+from . import imagetool, ownergate, pages
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,8 @@ RESULT_RULE = (
     "what he has to do and by when. Then only what you found that the original does not already tell him, as short "
     "lines that each start with a label and a colon (Found:, Due:, Needs you:, Next:). What stopped the work is ONE "
     "line starting \"Blocked:\" with what would unblock it. Never where you looked, what you did not check, what "
-    "you did not do, or your steps. A write-up or a plan he needs in full keeps its own length under the bottom line.")
+    "you did not do, or your steps. No paragraph over {n} characters. A text he needs whole (a script, a plan, a write-up) "
+    "goes in write_up, never here.").replace("{n}", str(ownergate.PROSE_MAX))
 _NOT_DONE_RE = re.compile(
     r"(?i)\b(?:could not|couldn[\u2019']t|cannot|can[\u2019']t|(?:was|were|is|are) blocked|no way to|"
     r"(?:have|has|had) not (?:checked|replied|opened|looked|been)|did not (?:check|open|look|find)|"
@@ -89,6 +90,10 @@ def result_problems(result: str) -> List[str]:
         out.append(f"result says {len(sentences)} times what was not done, not checked or not found: keep ONE line "
                    "starting \"Blocked:\" that says what stops the work and what would unblock it, and otherwise only "
                    "what you found that the original does not already tell him")
+    long = [p for p in re.split(r"\n+", str(result or "")) if len(re.sub(r"https?://\S+", "", p)) > ownergate.PROSE_MAX]
+    if long:
+        out.append(f"result has a paragraph of {len(long[0])} characters: say it in short labelled lines, or put a text "
+                   "he needs whole in write_up")
     return out
 
 
@@ -107,6 +112,8 @@ DELIVER_RESULT_SCHEMA = {"type": "object", "required": ["header", "source", "pla
     "plan": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5,
              "description": "2 to 5 steps saying what you did, each starting with a verb, at most 110 characters"},
     "result": {"type": "string", "description": RESULT_RULE},
+    "write_up": {"type": "string", "description": "Only when he needs a text whole (a script, a plan, a write-up): that "
+                                                  "text, exactly as he would use it. Else leave it out."},
     "reply": {"type": "object", "description": "Only for a reply its mailbox allows no draft or send of: the reply "
                                                "exactly as it would go out",
               "properties": {"to": {"type": "array", "items": {"type": "string"}},
@@ -212,6 +219,8 @@ def result_inputs(args: Dict[str, Any], request: Any) -> tuple:
         return None, problems
     out = {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
            "plan": cardrules.clean_plan(args["plan"]), "result": result[:6000]}
+    if str(args.get("write_up") or "").strip():
+        out["write_up"] = str(args["write_up"]).strip()[:20000]
     if reply is not None:
         out["reply"] = replydraft.clean(reply)
     return out, []

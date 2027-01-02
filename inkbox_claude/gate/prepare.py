@@ -887,6 +887,7 @@ def _messages(source: str, item: dict) -> list[dict]:
     if source in CHAT_SOURCES:
         title = str(item.get("title") or "")
         sender, text = title.split(":", 1) if ":" in title else ("", title)
+        text = str(item.get("said") or text)            # the message whole, never the title's short form
         return [{"key": item.get("key"), "sender": sender.strip(), "text": text.strip(), "when": item.get("when")}]
     return [{"key": item.get("key"), "sender": str(item.get("detail") or ""),
              "text": str(item.get("title") or ""), "when": item.get("when")}]
@@ -901,6 +902,7 @@ def merge_items(source: str, first: dict, later: dict) -> dict:
             seen.add(m.get("key"))
             messages.append(m)
     merged = {**first, **{k: v for k, v in later.items() if k not in ("detail", "messages")}}
+    merged.pop("said", None)                            # each message's own words are in `messages`
     merged["messages"] = messages
     merged["key"] = str(later.get("key") or first.get("key"))
     if source in CHAT_SOURCES:
@@ -1093,8 +1095,8 @@ def item_words(item: dict, source: str = "") -> str:
         return ownertext.clean(ownertext.scrub("\n".join(l.strip() for l in lines if l.strip())))[:600]
     elif source in CHAT_SOURCES:
         title = str(item.get("title") or "")
-        said = title.split(":", 1)[1] if ":" in title else title
-        return ownertext.one_line(ownertext.scrub(said.strip()), 280)
+        said = str(item.get("said") or "") or (title.split(":", 1)[1] if ":" in title else title)
+        return ownertext.one_line(ownertext.scrub(said.strip()), 600 if item.get("said") else 280)
     else:
         keys = ("subject", "title", "gist", "detail")
     return ownertext.one_line(ownertext.scrub(". ".join(str(item.get(k) or "") for k in keys

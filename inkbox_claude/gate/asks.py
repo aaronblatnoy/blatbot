@@ -38,6 +38,7 @@ WORK = ("deliver", "do")
 ASK = "ask"                 # prepare status (and a reading's row): the one ask this run is for
 OF = "of"                   # a reading's row: the key of the item it came from, when its own key names one ask of it
 ONLY = "only_asks"          # an item that waited: the asks of it still to be done, when its others went on
+PARTS = "parts"             # a decision: the keys of every task made from its one item, when there is more than one
 PART = "part_asks"          # a decision that is one part of its item: the asks that part is for
 MARK = "#ask-"              # K#ask-2: the second ask of item K
 MAX_ASKS = 6
@@ -216,6 +217,12 @@ def expand(source: str, d: Dict[str, Any]) -> List[Dict[str, Any]]:
                 [a for a in found if a["type"] != "remind"]
         if i:
             part.update(key=f"{part['key']}{MARK}{i + 1}", ref=f"{part['ref']}{MARK}{i + 1}")
+    runs = [str(p["ref"]) for p in parts if p["outcome"] != "remind"]
+    if len(runs) > 1:
+        # Their results are one card (gate/resultjoin.py): he sent nothing twice, so he reads nothing twice.
+        for part in parts:
+            if part["outcome"] != "remind":
+                part[PARTS] = runs
     if work and not mail and _offers_reply(d.get("offer")):
         logger.info("[arrive] %s: work was asked, so no reply stands in for it: %d task(s)", d["ref"], len(work))
     return parts

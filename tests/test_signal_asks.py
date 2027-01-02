@@ -102,7 +102,8 @@ def test_two_asks_are_a_reminder_to_him_and_the_send_for_his_yes_and_no_reply_ta
     texts = said(channel)
     assert not any("Reply to" in t for t in texts), texts
     told, card = texts[-1] if "asked you to" in texts[-1] else texts[0], next(t for t in texts if "Suggested task" in t)
-    assert "Dana Reyes asked you to share the roadmap document from its menu" in told
+    assert told.startswith("Dana Reyes asked you to share the roadmap document\n\n\u21a9 Dana Reyes")
+    assert "To do: Share the roadmap document from its menu so Dana's system can read it" in told
     assert len(texts) == 2 and len(_cards(channel)) == 1            # the reminder asks nothing: it is no card
     assert card.startswith("Suggested task: Send Dana Reyes the weather API key")
     assert "Here is the weather API key: [the weather API key]" in card and "Left blank: the weather API key" in card

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from inkbox_claude import telegram
 from inkbox_claude.gate import arrive, limithold, prepare, readycard, replydraft, schoolwork, settings, understand
 from inkbox_claude.gate import suggestions as sg
 from inkbox_claude.gate.executor import Executor, is_usage_limit_error, vision_answer
@@ -18,7 +20,9 @@ from tests.test_arrive import BODY, KEY, MAIL, WORK, _cards, _manager, _recorded
 from tests.test_gate import _jev_first, approver_meta, make_manager
 from tests.quiet import until_quiet
 
-TEXT = ("Claude Code returned an error result: You've hit your weekly limit · resets Dec 25, 3am (America/New_York) "
+_RESETS = datetime.now() + timedelta(days=3)            # always ahead, whatever day the suite runs
+RESET, HELD_TILL = f"{_RESETS:%b} {_RESETS.day}, 3am", f"Held till {_RESETS:%a} 3am"
+TEXT = (f"Claude Code returned an error result: You've hit your weekly limit · resets {RESET} (America/New_York) "
         "(exit code: 1)")
 LIMIT = RuntimeError(TEXT)
 PREPARE_ASK = prepare.ask_model         # the real one: the suite replaces it with a refusal
@@ -48,7 +52,8 @@ def _limited(m, tmp_path):
 
 
 def _notices(channel):
-    return [t for t in (c[1] if str(c[1]).startswith("Held") else c[0] for c in channel.sent) if str(t).startswith("Held till")]
+    said = [telegram.visible(str(c[1])) for c in channel.sent if len(c) > 1] + [telegram.visible(str(c[0])) for c in channel.sent]
+    return [t for t in said if t.startswith("Held till")]
 
 
 def _handle(m, items, model, **kw):
@@ -110,7 +115,7 @@ def test_every_direct_call_records_the_limit_and_he_is_told_once(tmp_path, monke
         for _ in range(2):
             with pytest.raises(limithold.UsageLimited) as hit:
                 await calls[call]()
-            assert "Dec 25, 3am" in hit.value.reset
+            assert RESET in hit.value.reset
         await until_quiet()
     asyncio.run(go())
     assert m.executor.quota_state()["state"] == "exhausted"
@@ -291,8 +296,8 @@ def _exchange(tmp_path, monkeypatch, *, grounded, tool=READ, wrote=False, ok=Tru
     claude = Executor(mcp_server=None, cwd=str(tmp_path), manager=m)
 
     async def run(req, *a, **kw):
-        claude.note_quota_hit(time.time(), "Dec 25, 3am (America/New_York)")
-        return {"ok": False, "quota_error": True, "reset_time": "Dec 25, 3am (America/New_York)", "error": TEXT,
+        claude.note_quota_hit(time.time(), f"{RESET} (America/New_York)")
+        return {"ok": False, "quota_error": True, "reset_time": f"{RESET} (America/New_York)", "error": TEXT,
                 "tool_calls": []}
     claude.run = run
     m.executor = claude
@@ -307,7 +312,7 @@ def _exchange(tmp_path, monkeypatch, *, grounded, tool=READ, wrote=False, ok=Tru
     m.caller = Caller()
     monkeypatch.setattr("inkbox_claude.gate.toolclass.class_of", lambda t, a=None, **k: SimpleNamespace(read=t == READ))
     if told_before:
-        claude.note_quota_hit(time.time(), "Dec 25, 3am (America/New_York)")
+        claude.note_quota_hit(time.time(), f"{RESET} (America/New_York)")
         m.store.set_setting(limithold.TOLD_KEY, claude.quota_state()["window"])
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="See Dana's email",
                                  request=RouterRequest(prompt="read it", scopes=["web"], summary="See Dana's email"))
@@ -322,14 +327,14 @@ def _exchange(tmp_path, monkeypatch, *, grounded, tool=READ, wrote=False, ok=Tru
         await m.get("robin").handle_inbound("see dana's email today", "imessage", approver_meta())
         await until_quiet()
     asyncio.run(go())
-    return m, [t for _, t, *_ in sent], calls
+    return m, [telegram.visible(t) for _, t, *_ in sent], calls
 
 
 def test_a_refused_fallback_answer_is_held_with_the_plain_line(tmp_path, monkeypatch):
     m, said, calls = _exchange(tmp_path, monkeypatch, grounded=False)
     held = limithold.held_requests(m.store)
     assert len(held) == 1 and len(calls) == 1
-    assert [t for t in said if t.startswith("Held till Fri 3am")] == ["Held till Fri 3am — usage limit."], said
+    assert [t for t in said if t.startswith(HELD_TILL)] == [f"{HELD_TILL} — usage limit"], said
     assert not any("try again" in t.lower() or "could not put an answer" in t for t in said)
     assert m.executor.quota_state()["state"] == "exhausted", "the fallback's answer does not lift the limit"
     # Its next run waits for Claude: the caller is not asked again, and it is held as before, from its first time.
@@ -345,7 +350,7 @@ def test_a_refused_fallback_answer_is_held_with_the_plain_line(tmp_path, monkeyp
 
 def test_a_held_request_is_answered_when_the_limit_lifts(tmp_path, monkeypatch):
     m, said, _ = _exchange(tmp_path, monkeypatch, grounded=False, told_before=True)
-    assert "Held till Fri 3am — usage limit." in said, "told earlier in the window: he still hears it on his question"
+    assert f"{HELD_TILL} — usage limit" in " ".join(said), "told earlier in the window: he still hears it on his question"
     sent_before = len(said)
 
     async def run(req, *a, **kw):

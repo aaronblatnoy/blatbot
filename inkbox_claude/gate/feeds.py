@@ -243,9 +243,15 @@ def snapshot_text(server: str, now: float | None = None, per_source: int = 60) -
     return '\n\n'.join(parts)
 
 
-def item(key: Any, title: Any, when: Any = '', detail: Any = '') -> dict:
-    return {'key': str(key), 'title': lookahead._clip(str(title), 240),
-            'when': str(when or ''), 'detail': lookahead._clip(str(detail), 400)}
+def item(key: Any, title: Any, when: Any = '', detail: Any = '', *, said: Any = '') -> dict:
+    """One item of a source. `said`: a chat message's own words, whole; the title is a short form of them, and a
+    card or a run that shows or reads the message takes these (the owner, 2027-01-01, about an original that ended
+    in the middle of a sentence)."""
+    out = {'key': str(key), 'title': lookahead._clip(str(title), 240),
+           'when': str(when or ''), 'detail': lookahead._clip(str(detail), 400)}
+    if str(said or '').strip():
+        out['said'] = str(said).strip()
+    return out
 
 
 def accounts(calendar: bool = False) -> list[tuple[str, str]]:
@@ -687,16 +693,14 @@ def due_soon(items: list[dict], now: float, within: float = DUE_TELL_S) -> list[
 def due_text(it: dict, now: float) -> str:
     at = due_epoch(it.get('due_date') or it.get('when'))
     course = ' '.join(str(it.get('course_name') or it.get('detail') or '').split())
-    lines = ['Due soon', '', ' '.join(str(it.get('title') or it.get('name') or '').split()) or '(untitled)']
-    if course:
-        lines.append(course)
-    lines.append('Due ' + _clock(at, now))
-    return '\n'.join(lines)
+    from . import ownergate
+    title = ' '.join(str(it.get('title') or it.get('name') or '').split()) or '(untitled)'
+    return ownergate.message(f'Due soon: {title}', [('Course', course), ('Due', _clock(at, now))])
 
 
 async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float) -> int:
     """Send each due-soon coursework item once on his updates channel; returns how many went."""
-    from . import schoolwork
+    from . import ownergate, schoolwork
     if not schoolwork.is_coursework_source(source) or manager is None:
         return 0
     store = manager.store
@@ -721,8 +725,8 @@ async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float
             text = due_text(it, now)
             left = schoolwork.left_line(store, it)
             if left:
-                text += '\n' + left
-            await manager.send_to_approver(text, kind='proactive')
+                text += '\n' + ownergate.labelled_line(left)
+            await manager.send_to_approver(text, kind='proactive', card_kind='due', exact=True)
             told += 1
             logger.info('[feeds] told the owner about coursework due within 36 hours')
         except Exception as exc:  # noqa: BLE001

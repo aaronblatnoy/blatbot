@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from inkbox_claude import telegram
 from inkbox_claude.gate import codework, goalbeat, goals, outcomes, permhook, prepare, settings
 from inkbox_claude.gate.executor import Executor
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD
@@ -170,7 +171,7 @@ def test_met_only_when_the_check_reads_true(manager):
     out = beat(manager)
     assert out['goals'][0]['result'] == 'met'
     line = manager.send_to_approver.call_args.args[0]
-    assert line == f'Dana Whitfield can sign in to the club app now. I checked: #{req.id} finished.'
+    assert telegram.visible(line) == f'Dana Whitfield can sign in to the club app now\n\nI checked: #{req.id} finished.'
     assert 'Merged and deployed' not in line                # the run's own words are never pasted
     assert goals.get(manager.store, g['id'])['status'] == 'met'
 
@@ -231,7 +232,7 @@ def test_blocker_clears_then_the_approved_deploy_finishes_and_it_is_met(manager,
     goals._set(manager.store, g['id'], next_check_at=0)
     out = beat(manager)
     assert out['goals'][0]['result'] == 'met' and calls == ['npx vercel@latest deploy --prod']
-    assert manager.send_to_approver.call_args.args[0].startswith('Dana Whitfield can sign in to the club app now')
+    assert manager.send_to_approver.call_args.args[0].startswith(telegram.BOLD[0] + 'Dana Whitfield can sign in to the club app now')
     assert manager.store.get_request(req.id).state == 'done'
 
 
@@ -246,7 +247,7 @@ def test_standing_goal_off_track_once_per_crossing(manager, monkeypatch):
     beat(manager)
     beat(manager)
     texts = [c.args[0] for c in manager.send_to_approver.call_args_list]
-    assert len(texts) == 1 and texts[0].startswith('Club inbox is off track: waiting emails is 3 emails')
+    assert len(texts) == 1 and telegram.visible(texts[0]).startswith('Club inbox is off track: waiting emails is 3 emails')
     value['v'] = 0.0
     beat(manager)
     value['v'] = 2.0

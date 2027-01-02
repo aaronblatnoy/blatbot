@@ -300,7 +300,7 @@ async def test_it_still_goes_when_somebody_else_asks(tmp_path, monkeypatch, surf
     monkeypatch.setattr(type(m.store), "trust_for", lambda self, handles: {"scopes": ["web"], "level": "trusted"},
                         raising=False)
     await ask_in_group(m, surface, "@blatbot find lunch places near Elm Park", sender=sender, name="Dana Ruiz")
-    assert [x for x in private(channel) if "Dana Ruiz asked: find lunch places near Elm Park" in x[1]], channel.sent
+    assert [x for x in private(channel) if "Who: Dana Ruiz\nAsked: find lunch places near Elm Park" in telegram.visible(x[1])], channel.sent
     await m.close_all()
 
 

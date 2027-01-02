@@ -64,8 +64,8 @@ def test_bad_profile_never_raises(tmp_path):
 
 
 def test_blatbot_profile_is_todays_environment(tmp_path, monkeypatch):
-    """Blatbot's profile loads ~/blatbot/.env and nothing else: on top of the environment the
-    live unit already has (that same file), it changes nothing."""
+    """Blatbot's profile loads ~/blatbot/.env, its own name and the two switches only this instance has on: on top of
+    the environment the live unit already has (that same file), it changes nothing else."""
     home = tmp_path / "home"
     (home / "blatbot").mkdir(parents=True)
     (home / "blatbot" / ".env").write_text("ASSISTANT_NAME=Blatbot\nINKBOX_BRIDGE_PORT=8771\n")
@@ -73,8 +73,10 @@ def test_blatbot_profile_is_todays_environment(tmp_path, monkeypatch):
     live = dict(profile.parse_env_file(str(home / "blatbot" / ".env")))
     live["CLAUDE_MODEL"] = "sonnet"            # exported by ~/blatbot/watchdog.sh
     environ = dict(live)
-    assert profile.apply(profile.read(str(INSTANCES / "blatbot.yaml")), environ) == {"INSTANCE_NAME": "profile name"}
-    environ.pop("INSTANCE_NAME")
+    assert profile.apply(profile.read(str(INSTANCES / "blatbot.yaml")), environ) == {
+        "INSTANCE_NAME": "profile name", "CLAUDE_SESSIONS_ENABLED": "profile env", "MAC_MESSAGES_ENABLED": "profile env"}
+    for name in ("INSTANCE_NAME", "CLAUDE_SESSIONS_ENABLED", "MAC_MESSAGES_ENABLED"):
+        environ.pop(name)
     assert environ == live
 
 

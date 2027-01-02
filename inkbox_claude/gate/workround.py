@@ -419,6 +419,7 @@ async def _send(manager: Any, watch: Dict[str, Any], text: str, files: List[str]
             **({destination.ABOUT: req.id} if req is not None else {})}
     if attach:
         meta["generated_files"] = attach
+    meta["_card_kind"] = "result"
     if dest["mode"] == "email":
         meta.setdefault("subject", watch["file"]["name"])
     try:

@@ -588,7 +588,7 @@ async def _events(manager: Any, reader: Reader, state: Dict[str, Any],
                         and m.get('out') is False):
                     it = feeds.item(f"{key}:{m['id']}",
                                     f"{m.get('sender_name') or 'someone'}: {m.get('text') or m.get('media') or ''}",
-                                    datetime.fromtimestamp(at, timezone.utc).isoformat())
+                                    datetime.fromtimestamp(at, timezone.utc).isoformat(), said=m.get('text') or '')
                     it['detail'] = str(chat.get('title') or '') + ('\n' + '\n'.join(context[-5:]) if context else '')
                     if last_out.get(key):
                         it['owner_last_at'] = float(last_out[key])
