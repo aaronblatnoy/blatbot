@@ -96,11 +96,83 @@ _SIGN_OFF = re.compile(
 _ZERO_WIDTH = re.compile(r"[​‌‍⁠﻿­]")
 
 
+# A link a mail filter rewrote to pass through its own checker: shown as the address it stands for.
+_REWRITTEN_V2 = re.compile(r"https?://urldefense(?:\.proofpoint)?\.com/v[12]/url\?u=([^&\s>\"']+)[^\s>\"']*", re.I)
+_REWRITTEN_V3 = re.compile(r"https?://urldefense\.com/v3/__(.+?)__;[^\s>\"']*", re.I)
+_REWRITTEN_SAFE = re.compile(r"https?://[\w.-]*safelinks\.protection\.outlook\.com/\?url=([^&\s>\"']+)[^\s>\"']*", re.I)
+_MEET_QUERY = re.compile(r"(https://meet\.google\.com/[a-z0-9-]+)\?[^\s>\"']*", re.I)
+
+
+def unwrap_links(text: str) -> str:
+    """The text with every link a mail filter rewrote put back as the address it leads to."""
+    from urllib.parse import unquote
+
+    def v2(m: "re.Match[str]") -> str:
+        return unquote(m.group(1).replace("-", "%").replace("_", "/"))
+
+    out = _REWRITTEN_V2.sub(v2, str(text or ""))
+    out = _REWRITTEN_V3.sub(lambda m: m.group(1), out)
+    out = _REWRITTEN_SAFE.sub(lambda m: unquote(m.group(1)), out)
+    return _MEET_QUERY.sub(r"\1", out)
+
+
+# A calendar invite's email: the calendar's own headings, and the lines it adds under every invite.
+_INVITE_END = re.compile(r"(?im)^[ \t]*(?:~~//~~|Invitation from Google Calendar\b|You are receiving this (?:email|courtesy)"
+                         r"|Forwarding this invitation\b)")
+_INVITE_MARK = re.compile(r"(?im)^[ \t]*(?:Invitation from Google Calendar\b|Join with Google Meet[ \t]*$)")
+_INVITE_DROP = re.compile(r"(?i)^(?:Join by phone|More phone numbers|Reply for .{0,200}|View all guest info|"
+                          r"Your attendance is optional\.?|Meeting link|Join with Google Meet)$")
+_URL_RE = re.compile(r"https?://[^\s>\"']+")
+
+
+def invite_text(text: str) -> str:
+    """A calendar invite's email as labelled lines (When, Join, Note, Organizer, Guests), without the dial-in numbers
+    and the calendar's own closing lines; "" when the text is no invite."""
+    text = str(text or "")
+    if not _INVITE_MARK.search(text):
+        return ""
+    end = _INVITE_END.search(text)
+    blocks = [[ln.strip() for ln in b.split("\n") if ln.strip()]
+              for b in re.split(r"\n[ \t]*\n", text[:end.start()] if end else text)]
+    blocks = [b for b in blocks if b]
+    if not blocks:
+        return ""
+    rows: list[tuple[str, str]] = []
+    first = blocks[0]
+    if len(first) > 1:
+        rows.append(("When", ", ".join(first[1:])))
+    notes: list[str] = []
+    for b in blocks[1:]:
+        head = b[0]
+        if head == "Join with Google Meet" or (head.lower().startswith("meeting link") and len(b) > 1):
+            url = next((m.group(0) for ln in b[1:] for m in [_URL_RE.search(ln)] if m), "")
+            if url:
+                rows.append(("Join", url))
+        elif head == "Organizer":
+            if len(b) > 1:
+                rows.append(("Organizer", b[1]))
+        elif head == "Guests":
+            guests = [ln for ln in b[1:] if not _INVITE_DROP.match(ln) and not _URL_RE.match(ln)]
+            if guests:
+                rows.append(("Guests", ", ".join(guests)))
+        elif _INVITE_DROP.match(head) or head.startswith(("(", "PIN:")):
+            continue
+        else:
+            words = " ".join(ln for ln in b if not _INVITE_DROP.match(ln) and not _URL_RE.match(ln))
+            if words:
+                notes.append(words)
+    order = {"When": 0, "Join": 1, "Note": 2, "Organizer": 3, "Guests": 4}
+    rows += [("Note", n) for n in notes]
+    rows.sort(key=lambda r: order[r[0]])
+    return "\n".join(f"{label}: {value}" for label, value in rows)
+
+
 def clean_body(body: str) -> str:
     """The new words of one email: no quoted earlier replies, no long signature or disclaimer."""
     text = _ZERO_WIDTH.sub("", str(body or "").replace("\r\n", "\n").replace("\r", "\n"))
     if _HTML_RE.search(text):
         text = html_text(text)
+    text = unwrap_links(text)
     raw = text
     cut = len(text)
     for pat in _QUOTE_HEAD:

@@ -1468,17 +1468,27 @@ def result_text(req: Any, result: Dict[str, Any]) -> str:
                 "writes": [], "result": body}
         return cardspec.email_card(data, "telegram", req=req)[0]
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
-    steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
     head = askcard._b(askcard.no_ids(f["header"]))
     att = original_of(req)
     if att and att.get("of") == "item" and not att.get("labelled") and not att.get("email"):
         # A record kept before its lines were labelled: made again from the item it came as.
         att = originals.item_original(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
-    quote = askcard.original_part(att, "telegram")
+    quote = ""
+    try:
+        from . import cardspec
+        item = prepared(req).get("item") or {}
+        orig = cardspec.original_of(str(_status(req).get("feed_source") or ""), item, att)
+        if (orig or {}).get("kind") == "chat":
+            # What was said in a chat: under its own heading, one labelled line a message (never who and when twice).
+            quote = cardids.guard(cardspec.original_block(orig, "telegram"), req, where="result card")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ready] #%s its original could not be laid out (%s)", getattr(req, "id", "?"), type(exc).__name__)
+    quote = quote or askcard.original_part(att, "telegram")
     clips = "\n".join(originals.lines(originals.built(None, None, result_files(req))))
 
     def laid(words: str) -> str:
-        return "\n\n".join(x for x in (head, askcard._i(trig) if trig else "", quote, words, steps, clips) if x)
+        # The steps stay in the record (the plan), never on the card: a result is what was found, not how.
+        return "\n\n".join(x for x in (head, askcard._i(trig) if trig else "", quote, words, clips) if x)
 
     return cardids.guard(laid(body), req, where="result card")
 

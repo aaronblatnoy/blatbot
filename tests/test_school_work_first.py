@@ -486,7 +486,6 @@ def test_the_study_plan_arrives_as_a_result_card_with_its_file(manager, monkeypa
     assert lines[0] == f'Study plan for Midterm Exam in {COURSE} is ready'
     when = askcard.when_text(schoolwork.due_at(exam))
     order = [text.index(x) for x in (f'↩ {COURSE} · exam {when}', 'Eight days, gears first',
-                                     "1. Read the midterm announcement", '3. Made Midterm study plan.pdf (4 pages)',
                                      '📎 Midterm study plan.pdf')]
     assert order == sorted(order)
     assert call.kwargs['files'] == [plan]                               # the file goes with the card

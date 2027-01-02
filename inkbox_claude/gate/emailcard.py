@@ -116,9 +116,14 @@ def body_text(body: Any, *, newest_only: bool = True) -> Tuple[str, bool]:
     raw = cardrules.unescape(str(body or "")).replace("\r\n", "\n").replace("\r", "\n")
     if mailquote._HTML_RE.search(raw):
         raw = mailquote.html_text(raw)
+    raw = mailquote.unwrap_links(raw)
     whole = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in raw.split("\n"))).strip()
     if not newest_only:
         return whole, False
+    invite = mailquote.invite_text(whole)
+    if invite:
+        # A calendar invite: its own facts as labelled lines, never the calendar's whole email.
+        return invite, False
     newest = mailquote.clean_body(raw)
     folded = bool(newest) and len(newest) < len(whole) and any(p.search(raw) for p in mailquote._QUOTE_HEAD) or \
         any(line.lstrip().startswith(">") for line in raw.split("\n"))
