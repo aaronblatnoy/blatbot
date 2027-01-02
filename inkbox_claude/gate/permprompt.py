@@ -17,7 +17,7 @@ never the tunnel).
     {"op": "ask", "id": "<32 hex>", "session": "<name>", "agent": true, "tool": "Bash", "what": "<its description>",
      "command": "<the command, or the main argument>"}      sends the text, once per id
                                    "held": true when the prompt is not on screen there while it waits (a subagent's,
-                                   which the machine holds back for his tap): the text then does not say it is
+                                   which the machine holds back for his tap); the text is the same either way
     {"op": "poll", "id": ...}      {"ok": true, "state": "open|yes|no|terminal|gone"}; polling is also how this
                                    module knows that someone is there to act on a tap
     {"op": "close", "id": ..., "how": "terminal|gone"}      the prompt was answered there, or went away
@@ -26,13 +26,33 @@ A tap (``perm:<id>:y`` / ``perm:<id>:n``) counts only from the owner's own accou
 the record is open and its hook is still polling. Everything else changes nothing. Nothing is ever answered by time
 passing: with no tap there is no answer.
 
+How both read (the owner, 2027-01-01, of a question sent as one bold paragraph with its choices listed over the same
+choices as buttons, and of an answered prompt with ten lines of script under it: "this is formatted poorly"): only the
+first line is bold, and the labels. Every other line is a labelled one or an item of a list. A choice is its button, listed
+as text only when it has something to say that its button does not. A command is its first line, and how many lines it has.
+
+    <bold> Garden plans asks </bold>                  <bold> Garden plans needs a yes </bold>
+
+    Question: Should the shed be green?               Tool: Bash
+    Context:                                          Does: Print one word
+    • The hedge is cut.                               Command: echo pineapple
+    Reply to this message to answer in                Whole command: 12 lines
+    your own words                                    Asked by: one of its agents
+
+Once settled, the first line says how it ended and the session has a line of its own ("Session: Garden plans").
+
+A question is different from a prompt when its machine is asleep: his answer to it is kept, and the hook is given it when
+it polls again. A yes to run something is not kept: it is only ever for the moment he gives it.
+
 A question the session asks him (several choices, not yes or no) goes the same way, one question a message:
 
     {"op": "ask", "id": ..., "session": ..., "question": "<the question>",
-     "options": [{"label": ..., "description": ...}], "multi": false}
+     "options": [{"label": ..., "description": ...}], "multi": false, "context": ["<a line>", ...]}
                                    one button an option (``perm:<id>:<n>``). With "multi" a tap picks or unpicks and
                                    a Done button (``perm:<id>:d``) sends what is picked. His reply to the message is
-                                   an answer in his own words.
+                                   an answer in his own words. "context": up to three short lines he needs to answer
+                                   it. A question whose own words carry them, after " Context: •" with a bullet
+                                   between them (an older hook), is read the same way.
     {"op": "poll", "id": ...}      once answered: {"ok": true, "state": "answered", "picked": [n, ...], "text": ""}
                                    "picked" counts from 0 in the order sent; "text" is his own words, when he replied
 """
@@ -52,27 +72,24 @@ PREFIX = "perm:"
 KEY = "PERMISSION_PROMPTS"
 KEEP_S = 3 * 24 * 3600           # a record older than this is forgotten (its buttons then say so)
 ALIVE_S = 20.0                   # a hook that has not polled for this long is not there to act on a tap
-WHAT_MAX, COMMAND_MAX = 200, 400
+WHAT_MAX, COMMAND_MAX = 200, 120
+CONTEXT_MAX, CONTEXT_LINE_MAX = 3, 140
+_CONTEXT_RE = re.compile(r"\s+Context:\s*(?=•)")     # where an older hook puts the context inside the question
 YES, NO = "Yes", "No"
 OPEN = "open"
 STATES = (OPEN, "yes", "no", "answered", "terminal", "gone")
 OPTIONS_MAX, LABEL_MAX, DESCRIPTION_MAX, QUESTION_MAX, REPLY_MAX = 8, 60, 300, 700, 2000
 DONE = "Done"
 UNREACHABLE = "The session can't be reached right now, so nothing was answered."
-WHOLE = "The whole command is in the terminal."
+KEPT = "Kept. The session gets it when its machine is back."
+OWN_WORDS = "Reply to this message to answer in your own words"
+BY_AGENT = "one of its agents"
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _DATA_RE = re.compile(r"^perm:([0-9a-f]{32}):([ynd0-7])$")
-HELD = "{session} is waiting for your yes{agent}."     # not on screen in the terminal: this text is the prompt
-_HEADS = {OPEN: "{session} is waiting for your yes in the terminal{agent}.",
-          "yes": "Answered Yes: {session}{agent}.",
-          "no": "Answered No: {session}{agent}.",
-          "terminal": "Answered in the terminal: {session}{agent}.",
-          "gone": "No longer waiting: {session}{agent}."}
-_ASK_HEADS = {OPEN: "{session} asks{agent}: {question}",
-              "answered": "Answered: {session}{agent}: {question}",
-              "terminal": "Answered in the terminal: {session}{agent}: {question}",
-              "gone": "No longer waiting: {session}{agent}: {question}"}
+_HEADS = {"yes": "Answered Yes", "no": "Answered No", "answered": "Answered", "terminal": "Answered in the terminal",
+          "gone": "No longer waiting"}
+_OPEN_PROMPT, _OPEN_QUESTION = "{session} needs a yes", "{session} asks"
 
 _seen: Dict[str, float] = {}     # id -> when its hook last polled (this process only: it polls again after a restart)
 
@@ -90,20 +107,46 @@ def _clean(value: Any) -> str:
     return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs", "Cn"))
 
 
+def _cut(text: str, limit: int) -> str:
+    """Within `limit` characters, cut at the end of a word, and showing that it was cut."""
+    if len(text) <= limit:
+        return text
+    room = text[:limit - 2]                 # the space before the mark, and the mark
+    at = len(room) if text[limit - 2].isspace() else room.rfind(" ")
+    return room[:at if at > limit // 2 else len(room)].rstrip(" ,;:") + " …"
+
+
 def _shown(value: Any, limit: int) -> tuple:
-    """(what is shown, whether that is all of it): credentials masked, ids out, cut at `limit`."""
+    """(what is shown, whether that is all of it): credentials masked, ids out, cut at a word within `limit`."""
     from .. import logredact
     from . import ownertext
     whole = " ".join(str(value or "").split())
-    text = " ".join(ownertext.strip_ids(logredact.redact(_clean(whole))).split())
-    if len(text) > limit:
-        text = text[:limit - 3].rstrip() + "..."
+    text = _cut(" ".join(ownertext.strip_ids(logredact.redact(_clean(whole))).split()), limit)
     return text, text == whole
+
+
+def _command(value: Any) -> tuple:
+    """(the command's first line as it is shown, how many lines the whole of it has when that is not all of it, else 0):
+    more lines, a longer one, a masked credential, a character that cannot be seen. Credentials are masked in the whole of
+    it first, so one that runs over a line is never half shown."""
+    from .. import logredact
+    lines = [ln for ln in logredact.redact(str(value or "")).split("\n") if ln.strip()]
+    if not lines:
+        return "", 0
+    first, _ = _shown(lines[0], COMMAND_MAX)
+    return first, 0 if first == " ".join(str(value).split()) else len(lines)
 
 
 def _question_words(fields: Dict[str, Any]) -> Dict[str, Any]:
     session, _ = _shown(fields.get("session"), 80)
-    question, _ = _shown(fields.get("question"), QUESTION_MAX)
+    asked, context = " ".join(str(fields.get("question") or "").split()), fields.get("context")
+    if context is None:
+        asked, *above = _CONTEXT_RE.split(asked, maxsplit=1)
+        context = above[0].split("•") if above else []
+    context = [_shown(c, CONTEXT_LINE_MAX)[0] for c in context if isinstance(c, str)] if isinstance(
+        context, (list, tuple)) else []
+    context = [c for c in context if c][:CONTEXT_MAX]
+    question, _ = _shown(asked, QUESTION_MAX)
     given = fields.get("options")
     if not question or not isinstance(given, list) or not 1 <= len(given) <= OPTIONS_MAX:
         raise Refused("a question has its words and its choices")
@@ -115,7 +158,7 @@ def _question_words(fields: Dict[str, Any]) -> Dict[str, Any]:
             raise Refused("every choice has a label")
         options.append({"label": label, "description": _shown(o.get("description"), DESCRIPTION_MAX)[0]})
     return {"session": session or "A session", "agent": bool(fields.get("agent")), "question": question,
-            "options": options, "multi": fields.get("multi") is True}
+            "options": options, "multi": fields.get("multi") is True, "context": context}
 
 
 def is_question(rec: Dict[str, Any]) -> bool:
@@ -129,59 +172,57 @@ def words(fields: Dict[str, Any]) -> Dict[str, Any]:
     session, _ = _shown(fields.get("session"), 80)
     tool, _ = _shown(fields.get("tool"), 80)
     what, _ = _shown(fields.get("what"), WHAT_MAX)
-    command, whole = _shown(fields.get("command"), COMMAND_MAX)
+    command, lines = _command(fields.get("command"))
     if not (what or command):
         raise Refused("a permission prompt names what it would do")
     return {"session": session or "A session", "agent": bool(fields.get("agent")), "tool": tool or "Tool",
-            "what": what, "command": command, "whole": whole, "held": fields.get("held") is True}
+            "what": what, "command": command, "lines": lines}
 
 
 def _labels(rec: Dict[str, Any]) -> str:
     return ", ".join(rec["words"]["options"][i]["label"] for i in rec.get("picked") or [])
 
 
-def _question_text(rec: Dict[str, Any], mark: tuple) -> str:
-    """A question's message; `mark` goes around the header and each choice's label."""
+def _laid(rec: Dict[str, Any], mark: tuple) -> str:
+    """The message as it stands now, one line for each thing it says; `mark` goes around the first line and the labels."""
     w, state = rec["words"], rec["state"]
-    head = _ASK_HEADS[state].format(session=w["session"], question=w["question"],
-                                    agent=" (one of its agents)" if w["agent"] else "")
-    lines = [f"{mark[0]}{head}{mark[1]}"]
-    if state == OPEN:
-        for o in w["options"]:
-            label = f"{mark[0]}{o['label']}{mark[1]}"
-            lines.append(f"{label}: {o['description']}" if o["description"] else label)
-        lines.append(f"{mark[0]}Other{mark[1]}: your reply to this message")
-        if rec.get("picked"):
-            lines.append(f"Picked: {_labels(rec)}")
-    elif state == "answered":
-        lines.append(f"Answer: {_shown(rec.get('reply'), 400)[0] if rec.get('reply') else _labels(rec)}")
-    return "\n".join(lines)
+    asks = is_question(rec)
+
+    def line(label: str, words: Any) -> List[str]:
+        return [f"{mark[0]}{label}:{mark[1]} {words}"] if words else []
+    head = (_OPEN_QUESTION if asks else _OPEN_PROMPT).format(session=w["session"]) if state == OPEN else _HEADS[state]
+    out = [f"{mark[0]}{head}{mark[1]}", ""]
+    if state != OPEN:
+        out += line("Session", w["session"])
+    if asks:
+        out += line("Question", w["question"])
+        if state == OPEN:
+            if w.get("context"):
+                out += [f"{mark[0]}Context:{mark[1]}"] + [f"• {c}" for c in w["context"]]
+            for o in w["options"]:
+                out += line(o["label"], o["description"])       # what a button has no room for; else the button says it
+            out += line("Picked", _labels(rec)) + line("Asked by", w["agent"] and BY_AGENT) + [OWN_WORDS]
+            return "\n".join(out)
+        if state == "answered":
+            out += line("Answer", _shown(rec.get("reply"), 400)[0] if rec.get("reply") else _labels(rec))
+    else:
+        # A record made before the lines were counted holds its command on one line: shown as short, with no count.
+        out += line("Tool", w["tool"]) + line("Does", w["what"]) + line("Command", _cut(w["command"], COMMAND_MAX))
+        n = int(w.get("lines") or 0)
+        out += line("Whole command", n and f"{n} line{'s' if n != 1 else ''}")
+    return "\n".join(out + line("Asked by", w["agent"] and BY_AGENT))
 
 
 def text_of(rec: Dict[str, Any]) -> str:
-    """The message as it stands now."""
-    if is_question(rec):
-        return _question_text(rec, ("", ""))
-    w = rec["words"]
-    held = bool(w.get("held"))          # a record made before this field is one that was on screen
-    head = (HELD if held and rec["state"] == OPEN else _HEADS[rec["state"]]).format(
-        session=w["session"], agent=" (asked by one of its agents)" if w["agent"] else "")
-    lines = [head, f"{w['tool']}: {w['what'] or w['command']}"]
-    if w["what"] and w["command"]:
-        lines.append(f"Command: {w['command']}")
-    if rec["state"] == OPEN and not w["whole"] and not held:
-        lines.append(WHOLE)
-    return "\n".join(lines)
+    """The message in plain words, for a channel with no formatting."""
+    return _laid(rec, ("", ""))
 
 
-def as_edit(rec: Dict[str, Any]) -> str:
-    """The same words for an edit of the message: its first line bold, which also makes Telegram show every other
+def as_card(rec: Dict[str, Any]) -> str:
+    """The same words in a card's marks: the first line and the labels bold, which also makes Telegram show every other
     character as it is written (a * or a _ in a command is not formatting)."""
     from ..telegram import BOLD
-    if is_question(rec):
-        return _question_text(rec, BOLD)
-    head, _, rest = text_of(rec).partition("\n")
-    return f"{BOLD[0]}{head}{BOLD[1]}\n{rest}"
+    return _laid(rec, BOLD)
 
 
 def buttons(pid: str, rec: Optional[Dict[str, Any]] = None) -> List[List[Dict[str, str]]]:
@@ -268,7 +309,8 @@ async def _ask(manager: Any, pid: str, payload: Dict[str, Any]) -> Dict[str, Any
     rows[pid] = rec
     _save(manager.store, rows)
     _seen[pid] = time.monotonic()
-    await manager.send_to_approver(text_of(rec), kind="approval", exact=True, channel="telegram", unprompted=True,
+    sent = as_card(rec)
+    await manager.send_to_approver(sent, kind="approval", exact=True, channel="telegram", unprompted=True,
                                    buttons=buttons(pid, rec))
     from . import stalebuttons
     rows_sent = stalebuttons.rows_matching(manager, f'"callback_data": "{PREFIX}{pid}:', _ours(pid))
@@ -278,15 +320,11 @@ async def _ask(manager: Any, pid: str, payload: Dict[str, Any]) -> Dict[str, Any
     now = get(manager.store, pid) or rec
     if now["state"] != OPEN:
         await _settle(manager, pid, now)                         # answered there while the text was on its way
-    elif is_question(rec):
-        # Sent plain, then set in bold here: a bold first line on the way out is held to the header rule for what the
-        # assistant writes, and these are the session's words. This also puts back any word changed on the way.
-        await stalebuttons.settle(manager, rows_sent[0], drop=lambda b: False, text=as_edit(rec), html=False, force=True)
-    elif rows_sent[0].get("text") != text_of(rec):
-        # Some rule for what the assistant writes changed a word. This is not its writing: he says yes to exactly
-        # what the machine would run, so the message is put back to that, buttons and all.
+    elif rows_sent[0].get("text") != sent:
+        # Some rule for what the assistant writes changed a word. This is not its writing: what he says yes to is what
+        # the machine would run, so the message is put back to that, buttons and all.
         logger.warning("[permission] the text was changed on its way out; put back as it was")
-        await stalebuttons.settle(manager, rows_sent[0], drop=lambda b: False, text=as_edit(rec), html=False, force=True)
+        await stalebuttons.settle(manager, rows_sent[0], drop=lambda b: False, text=as_card(rec), html=False, force=True)
     logger.info("[permission] a session's prompt was sent to the owner with its buttons")
     return {"ok": True, "state": now["state"]}
 
@@ -312,16 +350,16 @@ async def _settle(manager: Any, pid: str, rec: Dict[str, Any], t: Optional[Dict[
     if t is not None:
         row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
         await stalebuttons.settle(manager, row, chat_id=t["chat_id"], message_id=t["message_id"],
-                                  drop=lambda b: True, text=as_edit(rec), html=False, force=True)
+                                  drop=lambda b: True, text=as_card(rec), html=False, force=True)
         return
     if rec.get("message"):                                       # a tap has already taken its buttons off
         chat, message = rec["message"]
         row = manager.store.outbox_by_provider_id(f"tg:{chat}:{message}")
         await stalebuttons.settle(manager, row, chat_id=chat, message_id=message,
-                                  drop=lambda b: True, text=as_edit(rec), html=False, force=True)
+                                  drop=lambda b: True, text=as_card(rec), html=False, force=True)
         return
     for row in stalebuttons.rows_matching(manager, f'"callback_data": "{PREFIX}{pid}:', _ours(pid)):
-        await stalebuttons.settle(manager, row, drop=lambda b: True, text=as_edit(rec), html=False, force=True)
+        await stalebuttons.settle(manager, row, drop=lambda b: True, text=as_card(rec), html=False, force=True)
 
 
 # -- his side -----------------------------------------------------------------------------------------
@@ -352,14 +390,14 @@ async def _choose(manager: Any, pid: str, rec: Dict[str, Any], word: str, t: Dic
             from . import stalebuttons
             row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
             await stalebuttons.settle(manager, row, chat_id=t["chat_id"], message_id=t["message_id"],
-                                      drop=lambda b: False, text=as_edit(moved), html=False, force=True)
+                                      drop=lambda b: False, text=as_card(moved), html=False, force=True)
             await say()
             return {"result": "picked"}
         picked = [n]
     moved = _move(manager.store, pid, "answered", picked=picked, message=[str(t["chat_id"]), str(t["message_id"])])
     logger.info("[permission] the owner answered a question")
     await _settle(manager, pid, moved, t)
-    await say()
+    await say("" if _alive(pid) else KEPT)
     return {"result": "answered"}
 
 
@@ -390,9 +428,6 @@ async def reply(manager: Any, u: Dict[str, Any]) -> bool:
     rec = get(manager.store, pid) if pid else None
     if rec is None or rec["state"] != OPEN or not is_question(rec):
         return False
-    if not _alive(pid):
-        await manager.send_to_approver(UNREACHABLE, exact=True, channel="telegram", unprompted=True)
-        return True
     moved = _move(manager.store, pid, "answered", picked=[], reply=text[:REPLY_MAX], message=[owner, mid])
     logger.info("[permission] the owner answered a question in his own words")
     await _settle(manager, pid, moved)
@@ -424,7 +459,7 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await _settle(manager, pid, rec, t)
         await say("Already answered.")
         return {"result": "already", "state": rec["state"]}
-    if not _alive(pid):
+    if not _alive(pid) and not is_question(rec):
         # Nobody is there to act on it. Not kept for later: a yes given now is never applied at some other time.
         await say(UNREACHABLE)
         return {"result": "unreachable"}

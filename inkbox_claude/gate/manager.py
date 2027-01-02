@@ -5680,6 +5680,7 @@ class GateSessionManager:
                 # A card with nothing to approve (a result): the same check (gate/cardspec.py).
                 from . import cardspec
                 text = cardspec.checked(self, concerns, text, None, files, where=where, kind="result")[0]
+                plain_text = _tgcard.visible(text)      # iMessage has no marks: the same lines, plain
         chats = ownerroute.targets(self)
         if where == "telegram" and "telegram" in chats:
             # GATE_OWNER_NOTICES=0 keeps the "how someone else's request went" notices out of
