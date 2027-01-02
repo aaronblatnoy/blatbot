@@ -541,9 +541,9 @@ def _event(req: Any, args: Dict[str, Any], d: Dict[str, Any], tool: str) -> Dict
                 ([f"When: {known}"] if known else [])}
     if does == "answer":
         word = next((f.partition(": ")[2] for f in d.get("fields") or [] if str(f).startswith("answer: ")), "answer")
-        items = [f"Event: {title or 'the invite'}", f"Your answer: {word}"]
-        return {"heading": WOULD["change"], "lines": [], "items": items + ([f"From: {_one(d['person'])}"] if d.get("person")
-                                                                           else [])}
+        from . import mailquote
+        return {"heading": WOULD["change"], "lines": [],
+                "items": [f"Event: {mailquote.invite_title(title) or 'the invite'}", f"Your answer: {word}"]}
     when = askcard._span(args.get("start_time") or args.get("startTime") or args.get("start"),
                          args.get("end_time") or args.get("endTime") or args.get("end")) or known
     meet = next((f.partition(": ")[2] for f in d.get("fields") or [] if str(f).startswith("Meet: ")), "")

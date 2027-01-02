@@ -586,6 +586,9 @@ ORIGINALS: Dict[str, Dict[str, Any]] = {
                    "words": "Instructions"},
     "pull request": {"thing": "pull request", "headers": ("Repository", "Pull request", "By", "Date"),
                      "must": ("Pull request",), "words": "Description"},
+    # A calendar's invite email is the event it invites to, never the calendar's own email around it.
+    "invite": {"thing": "invite", "headers": ("Event", "When", "Join", "Organizer", "Guests", "Note"),
+               "must": ("Event",), "words": "Description"},
     "event": {"thing": "event", "headers": ("Event", "When", "Where", "With"), "must": ("Event",),
               "words": "Description"},
     "alert": {"thing": "alert", "headers": ("System", "What failed", "When"), "must": ("System", "What failed"),
@@ -596,7 +599,7 @@ ORIGINALS: Dict[str, Dict[str, Any]] = {
     "item": {"thing": "item", "headers": ("Source", "From", "Date"), "must": ("Source",), "words": "Description"},
 }
 # The original's words are not required for these (an alert or an event may be only its header lines).
-WORDS_OPTIONAL = ("event", "alert", "deadline", "task")
+WORDS_OPTIONAL = ("event", "invite", "alert", "deadline", "task")
 # What the work produced, headed by what the assistant would do with it on his yes (writekinds.WOULD): its header
 # lines, which it must have, the label its content goes under ("" when each content line is its own labelled line:
 # a change's "Title: Captain → Commodore", a file's "File: <name>"), and whether content is required.
@@ -722,7 +725,7 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
     """The original of a suggested task as its card shows it: {"kind", "lines": [(name, value)] its own header lines
     (ORIGINALS, only those with a value), "body": its own words, "link"}, from what code read of it (`att`), the
     item and the facts the decision was given (`fact`). None when there are no words of it at all."""
-    from . import askcard, emailcard, originals
+    from . import askcard, emailcard, mailquote, originals
     item, att, fact = dict(item or {}), dict(att or {}), dict(fact or {})
     kind = original_kind(source, item, att, thing)
     msg = att.get("email") if isinstance(att.get("email"), dict) else None
@@ -748,7 +751,11 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
         body = str(att.get("note") or "") or ("" if kind == "task" else title)
     system = _system_of(source)
     v: Dict[str, str] = {}
-    if kind == "email" and msg is not None:
+    facts = mailquote.invite_lines(emailcard.body_text(msg.get("body"), newest_only=False)[0]) if kind == "email" and msg is not None else []
+    if facts:
+        kind, body = "invite", ""
+        v = {"Event": mailquote.invite_title(msg.get("subject") or title), **dict(facts)}
+    elif kind == "email" and msg is not None:
         v = {n: val for n, val in emailcard.header_lines(msg)}
         if not v.get("Date") and when:
             v["Date"] = emailcard.date_line(when)
