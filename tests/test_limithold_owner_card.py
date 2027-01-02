@@ -76,7 +76,7 @@ def test_tonights_incident_a_group_request_held_for_hours_goes_to_one_card_not_t
     assert kw.get("kind") == "approval" and "ask" not in kw
     shown = telegram.visible(text)
     assert shown.startswith("Held during the usage limit — Dana Lee\n")
-    assert "Dana Lee · Ops Crew" in shown and shown.count(cardtemplates.TRIGGER_MARK) == 2
+    assert "Dana Lee · Ops Crew" in shown and shown.count("\n• Dana Lee · ") == 2
     assert "venue list" in shown and "budget sheet" in shown
     assert callbacks(kw["buttons"]) == [f"limit:one:run:{first.id}", f"limit:one:drop:{first.id}",
                                         f"limit:one:run:{second.id}", f"limit:one:drop:{second.id}"]
@@ -242,12 +242,12 @@ def test_run_and_drop_on_the_card_decide_one_request_each(tmp_path, monkeypatch)
     assert limithold.on_card(m.store.get_request(b.id)), "the other still waits"
     text, buttons = fake.edits[-1]
     assert callbacks(buttons) == [f"limit:one:run:{b.id}", f"limit:one:drop:{b.id}"]
-    assert "1. ▶ " in telegram.visible(text)
+    assert "1: ▶ " in telegram.visible(text)
 
     assert asyncio.run(limithold.tap(m, tap(f"limit:one:drop:{b.id}")))["result"] == "dropped"
     assert m.store.get_request(b.id).state == "rejected" and m.ran == [a.id]
     text, buttons = fake.edits[-1]
-    assert buttons == [] and "2. ✕ " in telegram.visible(text)
+    assert buttons == [] and "2: ✕ " in telegram.visible(text)
 
     # A second tap on a decided item runs nothing.
     assert asyncio.run(limithold.tap(m, tap(f"limit:one:run:{b.id}")))["result"] == "gone"

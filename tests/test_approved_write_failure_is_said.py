@@ -162,8 +162,8 @@ def test_a_merge_refused_for_a_conflict_is_said_once_in_that_chat_with_what_and_
     assert len(said) == 1, [r["text"] for r in said]
     text = telegram.visible(said[0]["text"])
     assert text.startswith(failedwrite.header({"tool": codework.MERGE_TOOL}))
-    assert "Tried: Merge the PR adding Dana Lee to the member list in club-org/tail-api" in text
-    assert ("Why: the change conflicts with what is now on the default branch, so it cannot be merged as it is"
+    assert "Tried: Merge “adding Dana Lee to the member list” in club-org/tail-api" in text
+    assert ("Blocked: The change conflicts with what is now on the default branch, so it cannot be merged as it is"
             in text)
     assert PR in text
     assert "--auto" not in text and "mcp__" not in text and "#9" not in text      # never the raw error
@@ -324,7 +324,7 @@ def test_a_failed_approved_write_of_another_kind_is_told_the_same_way(tmp_path):
     text = telegram.visible(said[0]["text"])
     assert text.startswith(failedwrite.header({"tool": CAL}))
     assert "Tried: " in text
-    assert "Why: the calendar refused the event: the room is already booked at that time" in text
+    assert "Blocked: The calendar refused the event: the room is already booked at that time" in text
     assert buttons_of(said[0]) == []                  # no next step to offer here
     assert floor_lines(m) == []
 

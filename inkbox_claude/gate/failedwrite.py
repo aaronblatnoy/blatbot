@@ -93,7 +93,7 @@ def tried(req: Any, call: Dict[str, Any], store: Any = None) -> str:
     if _merge(call):
         slug = str(args.get("repo") or "")
         summary = " ".join(str(args.get("summary") or "").split()).rstrip(".")
-        return " ".join(x for x in ("Merge the PR", summary, f"in {slug}" if slug else "") if x)
+        return " ".join(x for x in ("Merge", f"“{summary}”" if summary else "the PR", f"in {slug}" if slug else "") if x)
     try:
         from . import heldcall
         lines = heldcall.describe(str(call.get("tool") or ""), args, store, req).get("lines") or []
@@ -142,7 +142,7 @@ def text(req: Any, call: Dict[str, Any], status: Dict[str, Any], store: Any = No
     from . import ownertext
     facts = [("Tried", tried(req, call, store)), ("Why", reason(call, status))]
     link = str(((call or {}).get("args") or {}).get("pr") or "") if _merge(call) else ""
-    return ownertext.compose("failed", header(call), facts=facts, body=link)
+    return ownertext.compose("failed", header(call), facts=facts + [("Link", link)])
 
 
 async def say(manager: Any, req: Any, call: Dict[str, Any], status: Dict[str, Any]) -> bool:

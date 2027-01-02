@@ -275,7 +275,7 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
              words="each held request: what was asked, then one ↩ line of who · where · when asked",
              buttons=("{verb}", "Drop"), note="one row of Run n / Drop n per request, n its place on the card"),
     # --- a run that stopped early (gate/steplimit.py) ---------------------------------------------
-    Template("step limit", ("Keep going on {work} — {why}", "Keep going on {work}"),
+    Template("step limit", ("“{work}” stopped early — {why}", "“{work}” stopped early"),
              {"work": "the request's name", "why": "30 steps used / same step repeated"}, "Keep going",
              words="none", buttons=("{verb}", "Stop here")),
 )}

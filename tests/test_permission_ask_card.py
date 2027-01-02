@@ -33,7 +33,7 @@ GENERIC = {"Run", "Allow", "Edit", "Skip", "Always allow", "Go", "Answer", "Send
 
 def test_a_stored_permission_ask_is_its_question_with_its_own_answers(tmp_path, monkeypatch):
     got = cardcases.permission_question(tmp_path, monkeypatch)
-    assert got["telegram"] == QUESTION
+    assert got["telegram"] == "Your answer is needed\n\nQuestion: " + QUESTION
     assert got["buttons"] == OWN_OPTIONS
     assert "Is this done" not in got["telegram"]           # never the request's name in place of the question
     view = got["console"]
@@ -60,7 +60,7 @@ def test_its_answer_buttons_answer_the_run_with_that_answer(tmp_path, monkeypatc
 
 def test_a_permission_ask_without_answers_is_answered_yes_or_no(tmp_path, monkeypatch):
     got = cardcases.permission_question_bare(tmp_path, monkeypatch)
-    assert got["telegram"] == QUESTION
+    assert got["telegram"] == "Your answer is needed\n\nQuestion: " + QUESTION
     assert got["buttons"] == ["Yes", "No"]
     assert got["console"]["answers"] == ["Yes", "No"]
 
@@ -74,7 +74,7 @@ def test_a_permission_ask_on_someone_elses_request_still_shows_the_question(tmp_
 def test_the_read_only_render_shows_the_question_and_its_answers(tmp_path, monkeypatch):
     got = cardcases.permission_question(tmp_path, monkeypatch)
     out = asyncio.run(askcard.dry_render(got["manager"], got["req"].id))
-    assert out["telegram"] == QUESTION
+    assert out["telegram"] == "Your answer is needed\n\nQuestion: " + QUESTION
     assert [b["text"] for row in out["buttons"] for b in row] == OWN_OPTIONS
     assert QUESTION in out["imessage"]
 

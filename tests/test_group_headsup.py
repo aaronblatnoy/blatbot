@@ -89,7 +89,7 @@ async def test_a_trusted_persons_group_request_texts_robin_at_once_with_the_feed
     _, text, meta = mine[0]
     assert telegram.visible(text) == (
         "Luke asked for something in Cobalt HQ Team Chat\n\nWho: Luke Ashworth\n"
-        "Asked: build a Donors tab in Dugout under My desk, next to Mandates and Precedents\nNow: Working on it")
+        "Asked: build a Donors tab in Dugout under My desk, next to Mandates and Precedents")
     assert meta.get("telegram_silent") is not True
     assert meta["headsup_for"] == m.store.get_request(1).id
     # Plain words only: no ids, no run or task numbers, none of its own prompt, no refusal.
@@ -107,7 +107,7 @@ async def test_a_reply_to_blatbot_counts_as_a_request_made_to_it(tmp_path, monke
     route_calendar(m)
     await say(m, "please send the deck to the team", group_meta(addressed=False, reply=True))
     mine = to_owner(channel)
-    assert len(mine) == 1 and "Asked: please send the deck to the team\nNow: Working on it" in telegram.visible(mine[0][1])
+    assert len(mine) == 1 and "Asked: please send the deck to the team" in telegram.visible(mine[0][1])
     await m.close_all()
 
 

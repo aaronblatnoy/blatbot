@@ -221,7 +221,7 @@ def test_a_result_card_is_its_bottom_line_then_labelled_lines_then_a_text_he_nee
               "result": "The script is ready for Sunday.\nDue: Sunday at nine\n\nDana has not seen it yet.", "write_up": script}
     text = readycard.result_text(s.m.store.get_request(req.id), result)
     words = telegram.visible(text)
-    assert "Result: The script is ready for Sunday.\nDue: Sunday at nine\n\nAlso: Dana has not seen it yet.\n\nWrite-up\n" in words
+    assert "Found: The script is ready for Sunday.\nDue: Sunday at nine\nNote: Dana has not seen it yet.\n\nWrite-up\n" in words
     assert words.rstrip().endswith(script.strip()) and "Read the note" not in words
     assert cardspec.validate("result", text, []) == []
 

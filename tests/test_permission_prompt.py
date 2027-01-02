@@ -378,9 +378,8 @@ def test_a_question_says_who_asks_then_the_question_then_a_line_each_he_needs(en
     formatted poorly". The context as a list, and as an older hook writes it, inside the question."""
     assert quiz(env, options=YES_NO, **over)["ok"]
     text, kw = env.texts[0]
-    assert text == (f"{B0}Garden plans asks{B1}\n\n{B0}Question:{B1} Should the shed be green?\n{B0}Context:{B1}\n"
-                    "\u2022 The hedge is cut.\n\u2022 The paint shop closes at five.\n"
-                    "Reply to this message to answer in your own words")
+    assert text == (f"{B0}Garden plans asks{B1}\n\n{B0}Question:{B1} Should the shed be green?\n\n{B0}Context:{B1}\n"
+                    "\u2022 The hedge is cut.\n\u2022 The paint shop closes at five.")
     assert permprompt.text_of(permprompt.get(env.store, PID)) == telegram_words(text)
     assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes"], ["No"]]
     assert env.tg.edits == [], "it goes as it should read: nothing is put right after"
@@ -391,8 +390,7 @@ def test_a_choice_is_listed_only_when_its_button_does_not_say_it_all(env):
     quiz(env)
     text, kw = env.texts[0]
     assert telegram_words(text) == ("Garden plans asks\n\nQuestion: Which color should the shed be?\n"
-                                    "Green: matches the hedge\nBlue: matches the door\n"
-                                    "Reply to this message to answer in your own words")
+                                    "Green: matches the hedge\nBlue: matches the door")
     assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Green"], ["Blue"]]
     assert polled(env) == {"ok": True, "state": "open"}
 
@@ -426,7 +424,7 @@ def test_several_choices_are_picked_and_then_done(env):
     assert [b["text"] for r in env.texts[0][1]["buttons"] for b in r] == ["Green", "Blue", "Done"]
     assert press(env, "d")["result"] == "nothing"
     assert press(env, "1")["result"] == "picked" and press(env, "0")["result"] == "picked"
-    assert "\nPicked: Green, Blue\n" in telegram_words(env.tg.edits[-1].text)
+    assert telegram_words(env.tg.edits[-1].text).endswith("\nPicked: Green, Blue")
     assert len(env.tg.edits[-1].buttons) == 3 and polled(env)["state"] == "open"
     press(env, "1")
     assert press(env, "d") == {"result": "answered"}

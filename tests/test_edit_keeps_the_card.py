@@ -263,7 +263,7 @@ def test_a_change_to_another_email_is_not_prepared_and_the_notice_says_why_with_
     shown = telegram.visible(text)
     assert "↩ " in shown and " · email · " in shown              # the source line keeps its separators
     assert said.split(". ")[1] in shown                            # the reason: the run's own words
-    assert "Why:" in shown                                         # labelled, never bare
+    assert "Blocked:" in shown                                         # labelled, never bare
     assert kw["exact"] is True                                     # sent as laid out, its marks kept
     buttons = [b["text"] for row in kw["buttons"] for b in row]
     assert len(buttons) == 2 and buttons[1] == "Not now" and kw["extra_meta"]["reply_action"]

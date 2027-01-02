@@ -349,8 +349,8 @@ def test_when_the_direct_draft_fails_twice_he_gets_the_plain_notice_and_no_sugge
     call = manager.send_to_approver.call_args
     assert not call.kwargs.get("ask")                                  # not a card for any request
     text = _shown(call.args[0])
-    assert text.startswith("Reply to Sam Ortiz about") and "could not be drafted" in text.split("\n")[0]
-    assert cardspec.ORIGINAL_MESSAGE in text and WORDS in text and "Could not be drafted:" in text
+    assert text.startswith("Reply to Sam Ortiz") and "could not be drafted" in text.split("\n")[0]
+    assert cardspec.ORIGINAL_MESSAGE in text and WORDS in text and "Blocked:" in text
     assert call.kwargs["buttons"][0][0]["callback_data"] == "offer:o0"
     assert call.kwargs["extra_meta"]["reply_action"] == replynotice.again_action("Sam Ortiz")
     assert sg._rows(manager.store, "SELECT id FROM suggestions") == []

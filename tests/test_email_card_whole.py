@@ -217,7 +217,7 @@ def test_drafts_words_after_edit_make_that_cards_draft_and_rerun_nothing(owner, 
     assert fresh.state == 'drafted' and 'card_edit_at' not in fresh.status, said(s)
     assert not fresh.status['prepare'].get('revised')
     assert said(s)[-1].startswith('I put it in your Example email drafts')
-    assert owner.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
+    assert owner.calls['edits'][-1][2].endswith('Status: In your drafts, not sent')
 
 
 def test_other_words_after_edit_are_still_an_edit(owner, monkeypatch):

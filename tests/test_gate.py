@@ -2221,7 +2221,7 @@ def test_telegram_is_just_another_surface_for_permissions(tmp_path, monkeypatch)
     asyncio.run(m.get("tg:999").handle_inbound("book me a slot", "telegram", telegram_meta("999")))
     req = m.store.get_request(1)
     assert req is not None and req.state == "pending", "a stranger on Telegram must wait for Robin"
-    assert any("needs your yes" in str(row) for row in sent), sent
+    assert any("Someone wrote to" in str(row) and "book me a slot" in str(row) for row in sent), sent
 
     # The owner, on the same surface, runs immediately: the id is his.
     m2, sent2 = make_manager(tmp_path / "b")
@@ -2649,7 +2649,7 @@ def test_approval_text_plain_single_and_numbered_multiple(tmp_path):
     req = _pretty_request(m)
     text = m.format_request(req)
     # Since 2026-12-04: who, their words, what would happen; since 2026-12-07 the "#N" line too.
-    assert text == ("Sarah Kim\n\nI would do what they ask and answer them."
+    assert text == ("Sarah Kim\n\nNext: Do what they ask and answer them."
                     + "\n\n" + ownertext.DETAIL + "\u201chey can we push the meeting to 4\u201d")
     assert not any(token in text for token in ("---", "Tools:", "[", "marlow_calendar", req.sender, "Where"))
     _pretty_request(m)

@@ -329,7 +329,7 @@ def test_a_result_with_no_outgoing_write_is_one_card_with_no_buttons(manager):
     assert manager.send_to_approver.await_count == 1
     call = manager.send_to_approver.call_args
     text = telegram.visible(call.args[0])
-    assert text.split('\n')[0] == result['header'] and result['result'] in text
+    assert text.split('\n')[0] == result['header'] and all(f'\u2022 {x}' in text for x in result['result'].split('. ', 1))
     assert text.index('↩ Dana Lee') < text.index('What I did\n1. Read your last') < text.index('Dana runs vendor')
     assert 'ask' not in call.kwargs and 'buttons' not in call.kwargs
     assert manager.store.get_request(req.id).state == 'done'
@@ -582,7 +582,7 @@ def test_a_long_result_is_whole_over_several_messages(manager, monkeypatch, tmp_
     whole = '\n\n'.join(parts)
     assert all(f'Part {n}.' in whole for n in range(1, 16) if n != 10) and 'EUR 100,000' in whole and '<b>' not in whole and '<br>' not in whole
     assert all(not c.kwargs.get('files') for c in calls) and not list(tmp_path.rglob('*.txt'))
-    assert 'need no filing.\nAfter Oct 1 the rule changes.' in whole
+    assert 'need no filing.' in whole and 'After Oct 1 the rule changes.' in whole
 
 
 def test_a_short_result_is_still_shown_whole_with_no_extra_file(manager, monkeypatch, tmp_path):
@@ -596,7 +596,7 @@ def test_a_short_result_is_still_shown_whole_with_no_extra_file(manager, monkeyp
     assert problems == [] and manager.store.note_prepared_result(req.id, got)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
     text = telegram.visible(manager.send_to_approver.call_args.args[0])
-    assert 'Dana runs vendor reviews. Ask about the rating scale.' in text and '<b>' not in text
+    assert '\u2022 Dana runs vendor reviews.\n\u2022 Ask about the rating scale.' in text and '<b>' not in text
     assert '…' not in text and manager.send_to_approver.await_count == 1
     assert not list(tmp_path.rglob('*.txt'))
 

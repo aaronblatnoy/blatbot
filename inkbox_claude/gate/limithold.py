@@ -581,9 +581,9 @@ def _mark(req: Any) -> str:
 
 
 def card_text(manager: Any, reqs: List[Any]) -> str:
-    """The card: the "held" template's headline, then each request as what was asked and one ↩ line of who ·
-    where · when asked, numbered so each row of Run / Drop names its item."""
-    from . import askcard, cardtemplates, ownertext
+    """The card: the "held" template's headline, then each request as what was asked and one line of who ·
+    where · when asked under it, labelled with the number its row of Run / Drop names."""
+    from . import askcard, cardtemplates, outline
     people = list(dict.fromkeys(_who(manager, r) for r in reqs if r is not None and getattr(r, "created_at", 0)))
     headline = cardtemplates.fill("held", {"people": [", ".join(people)] if people else None})
     parts = [askcard._b(headline)]
@@ -594,8 +594,7 @@ def card_text(manager: Any, reqs: List[Any]) -> str:
         mark = _mark(fresh)
         line = " · ".join(x for x in (_who(manager, req), _where(manager, req),
                                       askcard.short_when(frm.get("when") or getattr(req, "created_at", 0) or 0)) if x)
-        head = f"{n}. {mark + ' ' if mark else ''}{what}"
-        parts.append(head + "\n" + ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {line}"))
+        parts.append(f"{askcard._b(f'{n}:')} {mark + ' ' if mark else ''}{what}" + (f"\n{outline.BULLET}{line}" if line else ""))
     return "\n\n".join(parts)
 
 

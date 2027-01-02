@@ -537,7 +537,7 @@ def test_an_older_email_offer_whose_direct_draft_fails_gets_the_notice_never_sil
     assert out["result"] == "not drafted"
     new = channel.sent[before:]
     assert len(new) == 1 and not new[0][3].get("ask_request_id")
-    assert "Reply to Dana Reyes about Did Maya Ortiz lead the harbor survey? could not be drafted" in \
+    assert "Reply to Dana Reyes could not be drafted" in \
         telegram.visible(new[0][1])
     # Once: a second tap tries nothing again and sends no second notice.
     asyncio.run(askcard.tap(m, tap))

@@ -65,7 +65,7 @@ def read_back(m, sent, req):
     src = asyncio.run(askcard._card_source(m, fresh))
     imessage = askcard.render_card(src["text"], fresh.id, "imessage", edit=src["held"], always=src["always"],
                                    answer=src["answer"], options=src["options"] or None, req=fresh, manager=m)[0]
-    return {"telegram": telegram.visible(text), "buttons": buttons, "imessage": imessage,
+    return {"telegram": telegram.visible(text), "raw": text, "buttons": buttons, "imessage": imessage,
             "opened": telegram.visible(meta.get("card_more") or ""), "console": view, "req": fresh}
 
 
