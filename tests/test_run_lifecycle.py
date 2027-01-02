@@ -71,11 +71,18 @@ def test_live_timeout_progress_and_final_delivery(tmp_path, monkeypatch):
         m.executor.run = run
         await m.execute(req)
         assert m.store.get_request(req.id).state == "running"
-        await asyncio.sleep(.09)
-        lines = [x[1] for x in sent]
+        for _ in range(500):            # until the second progress line, however busy the machine
+            lines = [x[1] for x in sent]
+            if len([x for x in lines if x.startswith("Still on")]) >= 2:
+                break
+            await asyncio.sleep(.01)
         assert len([x for x in lines if x.startswith("Still on")]) >= 2
         finished.set()
-        await asyncio.sleep(.07)
+        for _ in range(500):
+            if m.store.get_request(req.id).state == "done":
+                break
+            await asyncio.sleep(.01)
+        await asyncio.sleep(.03)         # longer than a progress line's wait: none may follow the result
         assert m.store.get_request(req.id).state == "done"
         count = len(sent)
         await asyncio.sleep(.05)

@@ -92,7 +92,8 @@ def test_a_console_comment_answers_the_question_a_telegram_disapprove_asked(env,
     assert reviews(env) == [("disapprove", "smaller header", "console")]
 
 
-def test_approve_on_a_box_proof_ticks_it_and_says_how_it_went(env, queued):
+def test_approve_on_a_box_proof_ticks_it_and_says_how_it_went(env, queued, monkeypatch):
+    monkeypatch.setattr(proofreview, "TAP_WAIT_S", 0.05)       # the tick never ends here: it waits its turn
     send_proof(env)
     item = the_item(env)
     env.message_id = item["message_id"]

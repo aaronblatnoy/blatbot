@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 
-from inkbox_claude.gate import permhook
+from inkbox_claude.gate import dmfloor, permhook
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 
 from test_gate import approver_meta, make_manager, stranger_meta
@@ -28,6 +28,9 @@ def _approved_stranger_request(m, sent):
     m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="book chat"))
     asyncio.run(m.get("c1").handle_inbound("can we do tue 6pm?", "email", stranger_meta()))
     rid = m.store.pending()[0].id
+    # The floor's own "got it" to the person who asked is another rule (tests/test_dm_floor.py): here it has
+    # already spoken, so what is left to see is the answer and nothing else.
+    dmfloor.told(rid)
     sent.clear()
     m.router.next = RouterOutput(reply=ANSWER, request=None)
     m.router.next_note = RouterOutput(reply=ANSWER, request=None)

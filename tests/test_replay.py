@@ -288,7 +288,11 @@ class ParkingExecutor:
 def restore_patches(monkeypatch):
     """What instrument() and install_query() replace, put back after the test."""
     import claude_agent_sdk as sdk
-    from inkbox_claude.gate import executor, proofreview, runstatus
+    from inkbox_claude.gate import executor, outside, profilehold, proofreview, runstatus, understand
+    monkeypatch.setattr(outside, "check", outside.check)
+    monkeypatch.setattr(profilehold, "shared_list", profilehold.shared_list)
+    monkeypatch.setattr(profilehold, "shared_call", profilehold.shared_call)
+    monkeypatch.setattr(understand, "observers", list(understand.observers))
     monkeypatch.setattr(sdk, "query", sdk.query)
     monkeypatch.setattr(executor, "query", executor.query)
     monkeypatch.setattr(sentcontext, "read_for_session", sentcontext.read_for_session)

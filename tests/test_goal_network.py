@@ -9,6 +9,7 @@ import json
 import pytest
 
 from inkbox_claude.gate import goalbeat, goaldrive, goalplan, goals
+import source_scan
 from tests.test_goal_drive import carry, ev, inbox, press, runs_of  # noqa: F401
 from tests.test_goal_projects import audit_goal, report
 from tests.test_goalbeat import manager  # noqa: F401
@@ -142,11 +143,10 @@ def test_every_place_that_starts_goal_work_passes_the_one_gate():
     root = pathlib.Path(goalwork.__file__).resolve().parents[1]
     makers = []
     for path in root.rglob('*.py'):
-        text = path.read_text()
-        tree = ast.parse(text)
+        text, tree = source_scan.parsed(path)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                src = ast.get_source_segment(text, node) or ''
+                src = source_scan.segment(text, node)
                 if '"goal_event": {' in src or 'item["activity"] = ' in src:
                     makers.append(f'{path.name}::{node.name}')
     assert sorted(makers) == ['goalbeat.py::start_run', 'goalwork.py::start_event'], makers

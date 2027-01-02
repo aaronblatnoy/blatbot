@@ -10,6 +10,7 @@ import pytest
 
 from inkbox_claude.gate import agentmux, askcard, codework, deployfail, devwork, ownertext, proof
 from inkbox_claude.gate.manager import GateSessionManager
+import source_scan
 from test_prepare import manager  # noqa: F401 - the shared manager
 
 PR = 'https://github.com/made-up/orchard/pull/9'
@@ -137,7 +138,7 @@ def test_no_code_writes_a_terminal_line_for_him():
     from pathlib import Path
     import ast
     for path in Path(codework.__file__).parent.glob('*.py'):
-        tree = ast.parse(path.read_text())
+        _, tree = source_scan.parsed(path)
         docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef,
                 ast.AsyncFunctionDef)) and n.body and isinstance(n.body[0], ast.Expr)}
         for n in ast.walk(tree):

@@ -66,7 +66,12 @@ def test_group_scopes_drop_unasked_send_channels():
 
 
 async def _propose_group_followup(m, monkeypatch, now):
+    class At(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(now, tz)
     monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(schedprop, "datetime", At)        # the card's "today" is the same day
     await _propose_via_manager(
         m, title="Follow up with Desmond for his email", prompt=PROMPT, said=TAG + SAID,
         cadence_kind="every", cadence={"minutes": 30}, scopes=["imessage_send", "telegram_read"],

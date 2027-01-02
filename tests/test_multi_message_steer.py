@@ -211,6 +211,7 @@ def test_combined_answer_is_delivered_once(setup):
 
 def test_telegram_debounce_merges_before_run(setup, monkeypatch):
     m, _ = setup
+    monkeypatch.setattr(type(m), 'BURST_WAIT_S', 0.5)     # the wait itself is under test; the suite turns it off
     m.approver_telegram_id = '777'
     meta = {'sender': 'telegram:777', 'telegram_user_id': '777', 'telegram_chat_id': '777'}
     async def go():

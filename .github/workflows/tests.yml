@@ -6,8 +6,8 @@ on:
   pull_request:
 
 jobs:
-  # Offline unit suite — inkbox is mocked in the tests, so install only what
-  # they import. Runs on every push/PR, drafts included.
+  # Offline unit suite, on every push/PR, drafts included: the locked
+  # dependencies and the dev group, one pytest worker per core.
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -18,17 +18,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
-          python-version: ${{ matrix.python-version }}
+          version: "latest"
 
-      - name: Install test deps
-        run: tests/ci/retry_install.sh pip install pytest aiohttp segno claude-agent-sdk
+      - name: Install the locked dependencies
+        run: tests/ci/retry_install.sh uv sync --locked --python ${{ matrix.python-version }}
 
       # tests/contract runs in its own job against the LATEST host, not here.
       # tests/live is collected but self-skips without the live API keys.
       - name: Test
-        run: pytest -q --ignore=tests/contract
+        run: uv run --no-sync pytest -q -n auto --ignore=tests/contract
 
   # Contract suite — the bridge's view of the host interface, checked against
   # the latest published claude-agent-sdk + Claude Code CLI so upstream drift

@@ -21,8 +21,11 @@ before this file existed.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -39,6 +42,29 @@ os.environ["GATE_INSTANCE_DIR"] = str(FIXTURES / "instance")
 os.environ["BLATBOT_VAULT_DIR"] = str(FIXTURES / "vault")
 for _name in ("OWNER_FIRST_NAME", "ASSISTANT_NAME", "GATE_SCOPES_FILE", "INSTANCE_PROFILE"):
     os.environ.pop(_name, None)
+
+# Folders a test process writes to are its own, so runs side by side (pytest-xdist's workers, or two suites on one
+# machine) never meet in one. A worker inherits its parent's environment: a folder named there is the parent's, so a
+# worker always takes a new one. Removed when the process ends.
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
+
+
+def _throwaway(prefix: str) -> str:
+    folder = tempfile.mkdtemp(prefix=f"blatbot-test-{prefix}-")
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
+def _own_folder(name: str, prefix: str, under: str = "") -> None:
+    if _WORKER or not os.environ.get(name):
+        os.environ[name] = _throwaway(prefix) + under
+
+
+# The home folder too: whatever a module keeps or reads under ~ by default (state, media, sessions, ledgers) is the
+# empty folder's, never the account's. The private term list tests/test_no_personal_details.py looks for is the
+# machine's own, so it is named before the home folder changes.
+os.environ.setdefault("BLATBOT_PERSONAL_TERMS", os.path.expanduser("~/.config/blatbot/personal-terms.txt"))
+os.environ["HOME"] = _throwaway("home")
 
 # The suite's older tests pin the behaviour from before the second approval for
 # messages to other people; with GATE_HOLD_SENDS_TO_OTHERS off that behaviour must be
@@ -68,15 +94,16 @@ os.environ.setdefault("GATE_FYI_INBOUND", "1")
 os.environ.setdefault("NOTIFY_ALL", "1")
 # The file store (inkbox_claude/filestore.py) is on by default; in the suite it writes only to a
 # throwaway folder, never the real ~/.inkbox-claude/files.
-import tempfile as _tempfile  # noqa: E402
-os.environ.setdefault("FILE_STORE_DIR", _tempfile.mkdtemp(prefix="blatbot-test-files-"))
+_own_folder("FILE_STORE_DIR", "files")
 # Connections the owner adds (gate/connections.py): a throwaway registry and env file, never the real ones.
-_conn_tmp = _tempfile.mkdtemp(prefix="blatbot-test-connections-")
-os.environ.setdefault("CONNECTIONS_HOME", _conn_tmp + "/connections")
-os.environ.setdefault("CONNECTIONS_ENV_FILE", _conn_tmp + "/.env")
+_own_folder("CONNECTIONS_HOME", "connections", "/connections")
+_own_folder("CONNECTIONS_ENV_FILE", "connections-env", "/.env")
 # Coding sessions keep what is under way on disk, for a restart to pick up: never in the real folder, where a running
 # service would pick a test's session up.
-os.environ.setdefault("GATE_DEV_DIR", _tempfile.mkdtemp(prefix="blatbot-test-dev-"))
+_own_folder("GATE_DEV_DIR", "dev")
+# A message waits a second for the rest of a burst before its turn starts (gate/inbox.py). A test that is about that
+# wait sets its own; every other test starts the turn at once.
+os.environ.setdefault("INBOX_SETTLE_SECONDS", "0")
 
 # A handful of tests build a LEGACY sqlite file by hand (raw sqlite3.connect +
 # executescript with the pre-people-model trust/people/synced_people tables,
@@ -269,6 +296,14 @@ _memory_origin_bridge()
 
 
 @_pytest.fixture(autouse=True)
+def _no_wait_for_the_rest_of_a_burst(monkeypatch):
+    """A request of the owner's from a private Telegram chat waits a moment for the rest of what he is typing
+    (manager.BURST_WAIT_S). Tests about that wait put it back; every other one would only sit through it."""
+    from inkbox_claude.gate.manager import GateSessionManager
+    monkeypatch.setattr(GateSessionManager, "BURST_WAIT_S", 0.0)
+
+
+@_pytest.fixture(autouse=True)
 def _no_real_session_relay(monkeypatch):
     """No test ever passes a message into a real Claude Code session: the review relay (gate/reviewsend.py) is
     replaced by one that reaches nothing, so an item is left to the machine's job as before. A test of the relay
@@ -304,14 +339,32 @@ def real_tool_table(monkeypatch):
     toolclass.invalidate()
 
 
-@_pytest.fixture(autouse=True)
-def _no_stops_left_from_another_test():
-    """A stop is remembered in memory by request number (gate/runguard.py). Each test's store numbers its requests
-    from one again, so a stop left by one test, in memory or in that test's store, would silence another test's request of the same number
-    (2026-12-24: a card test got no card after the stop tests ran)."""
-    from inkbox_claude.gate import runguard
-    runguard.reset()
-    runguard.set_store_check(None)      # nor another test's store asked whether this request was stopped
-    yield
+def _forget_the_last_test():
+    """What the gateway remembers in memory for one running service, by request number or for the one store it has:
+    each test makes its own store, whose requests are numbered from one again, so what an earlier test left would
+    answer for this test's request of the same number, and its settings would be read from that test's store. Which
+    test ran before must not matter: with workers side by side it is a different one each time.
+
+    - gate/runguard.py: which requests were stopped, and the store asked about it (2026-12-24: a card test got no
+      card after the stop tests ran).
+    - gate/dmfloor.py: which requests the floor already spoke for, and whose answers are owed.
+    - gate/settings.py and gate/toolclass.py: the store the settings and the tool table are read from, and what was
+      last read from it.
+    - gate/limithold.py: the manager the usage limit is reported to."""
+    from inkbox_claude.gate import dmfloor, limithold, runguard, settings, toolclass
     runguard.reset()
     runguard.set_store_check(None)
+    dmfloor.reset()
+    settings.bind(None)
+    settings._cache.clear()
+    settings.invalidate()
+    toolclass.bind(None)
+    limithold._manager = None
+    limithold._telling.clear()
+
+
+@_pytest.fixture(autouse=True)
+def _nothing_left_from_another_test():
+    _forget_the_last_test()
+    yield
+    _forget_the_last_test()

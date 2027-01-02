@@ -61,6 +61,10 @@ def test_a_coding_launch_without_tmux_cannot_happen(monkeypatch, tmp_path):
     async def cleanup(mirror, wt):
         cleaned.append(wt)
     monkeypatch.setattr(devwork, "_cleanup", cleanup)
+
+    async def no_wait(seconds):
+        return None
+    monkeypatch.setattr(devwork, "_pause", no_wait)
     started = _no_processes(monkeypatch)
 
     for mode in ("pr", "merge"):
