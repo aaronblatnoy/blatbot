@@ -319,7 +319,7 @@ def test_draft_on_a_card_that_can_send_saves_the_draft_and_sends_nothing(held_re
     m.caller.perform.assert_not_awaited()
     assert sendpress.presses(m.store, req.id) == []
     assert m.store.get_request(req.id).state == 'drafted'
-    assert m.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
+    assert m.calls['edits'][-1][2].endswith('Status: In your drafts, not sent')
 
 
 # ---------------------------------------------------------------------------------------------

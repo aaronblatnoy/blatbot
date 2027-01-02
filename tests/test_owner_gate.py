@@ -93,7 +93,11 @@ BREAKS = {
     "header says": f"{B0}Venue{B1}\n\n{B0}Found:{B1} The hall is booked for Friday.",
     "nothing bare": f"{B0}The hall is booked for Friday{B1}\n\nIt holds eighty people.",
     "no numbered steps": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Found:{B1}\n1. Called the hall\n2. Read the list",
-    "no long prose": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Found:{B1} {LONG}",
+    "no direction": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Found:{B1} It holds eighty.\n{B0}Note:{B1} "
+                    "Tap the button below to change it",
+    "no path": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Found:{B1} It is in /srv/plans/spring/hall.txt now.",
+    "one name": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Result:{B1} It holds eighty people.",
+    "one order": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Next:{B1} Ask Dana\n{B0}Found:{B1} It holds eighty.",
     "no rewritten link": f"{B0}The hall is booked for Friday{B1}\n\n{B0}Link:{B1} "
                          "https://urldefense.com/v3/__https://example.com/hall__;!!abc$",
 }
@@ -106,10 +110,89 @@ def test_each_rule_refuses_a_breaking_message_and_the_one_laid_out_again_passes(
     assert any(gate.RULES[name].split("{")[0] in p for p in broken), broken
     text, _, _ = send(s, bad, kind="notice", exact=True)
     assert text != bad and cardspec.validate("notice", text, []) == [], text
-    if name != "no rewritten link":
+    if name not in ("no rewritten link", "no direction", "no path", "one name"):
         left = [w for w in words(bad) if not w.isdigit()]
         assert set(left) <= set(words(text)), "no word is lost"
     assert gate.COUNTS["laid out again"] == 1
+
+
+def test_what_is_longer_than_two_lines_is_behind_more_whole(s):
+    """At rest no value runs over two lines of a phone and no list over five; More opens all of it, and folds it back."""
+    many = "\n".join(f"- chair {n} is in the hall" for n in range(9))
+    text, buttons, meta = send(s, f"The hall is booked for Friday.\n\n{LONG}\n\nLeft to do:\n{many}", kind="notice")
+    assert buttons == ["More"] and cardspec.validate("notice", text, []) == []
+    full = meta["reply_full"]
+    assert meta["reply_rest"] == text and set(words(LONG + many)) <= set(words(full))
+    assert all(len(telegram.visible(ln)) <= gate.VALUE_MAX + 20 for ln in text.split("\n"))
+    assert "chair 4" in text and "chair 5" not in text and "chair 8" in full
+
+
+def test_more_opens_a_folded_notice_in_place_and_less_folds_it_back(s, monkeypatch):
+    from inkbox_claude.gate import replystyle
+    chairs = "\n".join(f"- chair {n} is in the hall" for n in range(9))
+    text, _, meta = send(s, f"The hall is booked for Friday.\n\n{chairs}", kind="notice")
+    s.m.store.set_outbox_state(s.row()["id"], "sent", provider_message_id="tg:42:77")
+    s.m.approver_telegram_id = "42"
+    tap = {"id": "1", "from_id": "42", "chat_id": "42", "chat_type": "private", "message_id": "77"}
+    for data, shown, label in ((replystyle.MORE_DATA, meta["reply_full"], "Less"), (replystyle.LESS_DATA, text, "More")):
+        run(replystyle.tap(s.m, {**tap, "data": data}))
+        edit = s.tg.edits[-1]
+        assert telegram.visible(edit.text) == telegram.visible(shown) and telegram.is_card(edit.text)
+        assert [b["text"] for r in edit.buttons for b in r] == [label]
+
+
+def test_a_reply_over_its_buttons_keeps_its_own_shape(s):
+    said = "There are two halls.\n\nHalls with power:\n\nNorth: the bigger one\n- it has a kitchen\n\nWhich one do you want, north or south?"
+    text, buttons, _ = send(s, said, kind="reply", buttons=[[{"text": "North", "callback_data": "offer:o0"}]])
+    assert telegram.visible(text).replace("\u2022 ", "- ") == said and text.startswith(B0 + "There are two halls")
+
+
+def test_a_heading_over_other_labels_is_kept(s):
+    text, _, _ = send(s, "The halls were checked on Friday.\n\nHalls with power:\n\nNorth: the bigger one\n\nSouth: the cheaper one",
+                      kind="notice")
+    assert "\nHalls with power:\n" in telegram.visible(text)
+
+
+def test_a_bottom_line_has_two_items_under_it_at_rest(s):
+    found = "The hall is free.\n\n- It holds eighty people.\n- It has two ovens.\n- It has a side door.\n- It is warm."
+    text, buttons, meta = send(s, f"The hall was checked on Friday.\n\n{found}", kind="notice")
+    assert telegram.visible(text).endswith("Found: The hall is free.\n\u2022 It holds eighty people.\n\u2022 It has two ovens.")
+    assert buttons == ["More"] and "It is warm." in meta["reply_full"]
+
+
+def test_a_direction_becomes_the_button_it_describes(s):
+    text, buttons, meta = send(s, 'The plan could not finish.\n\nThe hall did not answer.\n\nSay "run now" to try again.',
+                               kind="schedule")
+    assert buttons == ["Run now"] and "say" not in words(text) and meta["reply_options"] == ["run now"]
+
+
+@pytest.mark.parametrize("line", ["Tap the button below", "Reply to this message to answer", 'Say "run now" when it is fixed',
+                                  "Tap Send to go on", "You can reply in your own words", "Choose one of these", "Reply yes or no",
+                                  "Click on the link below", "Press Yes to start it"])
+def test_wording_on_how_to_work_the_message_is_a_direction(line):
+    assert gate.is_direction(line)
+
+
+@pytest.mark.parametrize("line", ["Reply to Dana by Friday", "Press release is out", "Send Dana the list", "Click rates fell",
+                                  "Answer Sam about the hall", "Write to the caterer", "Choose the hall by Friday",
+                                  "Tap water is off until nine", "Say nothing to Sam yet", "Select committee meets at two"])
+def test_what_he_has_to_do_himself_is_never_taken_for_one(s, line):
+    assert not gate.is_direction(line)
+    text, _, _ = send(s, f"The hall is booked for Friday.\n\nNext: {line}", kind="notice")
+    assert line in telegram.visible(text)
+
+
+def test_a_message_that_needs_his_decision_never_goes_without_a_button(s):
+    assert gate.rule("a decision has buttons") in cardspec.validate("step limit", GOOD, [])
+    _, buttons, _ = send(s, GOOD, kind="proactive", card_kind="step limit", exact=True)
+    assert buttons == [gate.ANY_ANSWER]
+
+
+def test_a_card_with_one_bare_line_keeps_its_own_layout():
+    card = f"{B0}Reply to Dana{B1}\n\n{B0}When:{B1} Friday\n\nThe hall is shut.\n\nTap Send to go on."
+    assert len(gate.card_problems(card)) == 2
+    assert telegram.visible(gate.card_tidied(card)) == "Reply to Dana\n\nWhen: Friday\n\nNote: The hall is shut."
+    assert gate.card_problems(gate.card_tidied(card)) == []
 
 
 def test_an_identifier_never_goes(s):
@@ -126,6 +209,19 @@ def test_somebodys_own_words_are_kept_as_written_however_long(s):
     text, _, _ = send(s, gate.message("The hall is booked for Friday", [("Found", "It holds eighty people.")],
                                       original=orig), kind="proactive", card_kind="result", exact=True)
     assert body in telegram.visible(text) and gate.COUNTS["as built"] == 1
+
+
+@pytest.mark.parametrize("original", [
+    f"{B0}Original message{B1}\n{B0}Dana Lee, Fri 1/2 5:40 PM:{B1} is the hall free?\n\nand the kitchen?",
+    f"{B0}Original email{B1}\n{B0}From:{B1} Dana Lee\n{B0}Subject:{B1} Hall\n\n{B0}Message:{B1}\nIs the hall free?\n\nDana"])
+def test_what_stands_under_an_original_is_checked_whatever_its_label(s, original):
+    """The card that answers several things one message asked labels each part with that thing, in any words."""
+    parts = "\n\n".join(f"{B0}{name}:{B1} It is free.\n" + "\n".join(f"\u2022 fact {n}" for n in range(6))
+                        for name in ("Check the hall", "Ask about the kitchen"))
+    text, buttons, meta = send(s, f"{B0}What came of the 2 things Dana asked{B1}\n\n{original}\n\n{parts}", kind="proactive",
+                               card_kind="result", exact=True)
+    assert original in text and buttons == ["More"]
+    assert telegram.visible(text).count("\u2022 fact") == 4 and meta["reply_full"].count("\u2022 fact") == 12
 
 
 def test_a_link_keeps_its_address_when_its_line_is_laid_out_again(s):

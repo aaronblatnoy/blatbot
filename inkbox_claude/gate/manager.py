@@ -6275,8 +6275,7 @@ class GateSessionManager:
 
     def fyi_text(self, session: GateSession, body: str) -> str:
         """The copy the owner gets of a message someone else sent: who wrote, where, the
-        message itself, and that nothing is needed from him (an ask, if one is needed,
-        comes separately). Never the run's routing note or a raw sender id."""
+        message itself (an ask, if one is needed, comes separately). Never the run's routing note or a raw sender id."""
         meta = session.reply_meta or {}
         group, tagged_from, message = ownertext.split_group_tag(body)
         group = group or str(meta.get("group_title") or "")
@@ -6285,11 +6284,7 @@ class GateSessionManager:
         return ownertext.compose(
             "fyi", f"{who} wrote to {_ASSISTANT}",
             facts=[("Where", ownertext.where(session.mode, group)), ("Subject", subject)],
-            body=ownertext.quote(message, limit=0),
-            tail=("Nothing needed from you. I answer in the group only when it is meant for me."
-                  if group or meta.get("conversation_kind") == "group" else
-                  "Nothing needed from you. I am answering it, and anything that needs your yes "
-                  "comes as its own text."))
+            body=ownertext.quote(message, limit=0))
 
     async def notify_inbound(self, session: GateSession, body: str) -> None:
         if not bool(_settings.get("GATE_FYI_INBOUND")):
@@ -6409,13 +6404,13 @@ class GateSessionManager:
         # What the work is, never the access it runs with: a list of what a run may read is not what it would do
         # (2026-12-24: a card listed every system its run may read as if that were the work).
         # The access is on the opened card (askcard.access_used).
-        would = ("" if not req.scopes else "I would do what you asked" if self._ask_who(req) == "You" else
-                 "I would do what they ask and answer them")
+        would = ("" if not req.scopes else "Next: Do what you asked" if self._ask_who(req) == "You" else
+                 "Next: Do what they ask and answer them")
         outside = [s for s in ((req.status or {}).get("outside_roles") or []) if s]
         if outside:
             # Held only because the work needs what this person may not use: that, in one line.
             who = self._ask_who(req)
-            would = f"Needs {schedprop.short_labels(outside)}, which {'they' if who == 'You' else who} may not use"
+            would = f"Needs: {schedprop.short_labels(outside)}, which {'they' if who == 'You' else who} may not use"
         if (req.status or {}).get("owner_deferral"):
             from . import ownerdeferral
             would = ownerdeferral.would(req) or would

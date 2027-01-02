@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from inkbox_claude import telegram, tgformat
-from inkbox_claude.gate import (arrive, askcard, cardrules, cardspec, emailcard, originals, prepare, readycard, replydraft,
+from inkbox_claude.gate import (arrive, askcard, cardrules, cardspec, emailcard, originals, prepare, readycard, referent, replydraft,
                                 settings, suggestions as sg)
 from inkbox_claude.gate import ownergate, scopes as scopes_mod
 import source_scan
@@ -328,7 +328,8 @@ def test_after_send_the_response_is_labelled_reply_sent():
     after = cardspec.settled(text, "sent", "Sent to Riley Park.")
     assert f"{B0}{cardspec.SENT}{B1}" in after and cardspec.REPLY_HEADING not in telegram.visible(after)
     assert cardspec.validate("email settled", after, None, []) == []
-    saved = cardspec.settled(text, cardspec.outcome_of("In your drafts. Not sent."), "In your drafts. Not sent.")
+    saved = cardspec.settled(text, cardspec.outcome_of(referent.DRAFTED_LINE), referent.DRAFTED_LINE)
+    assert cardspec.outcome_of("In your drafts. Not sent.") == "saved", "a card settled before the line had a label"
     assert cardspec.SAVED in telegram.visible(saved)
 
 

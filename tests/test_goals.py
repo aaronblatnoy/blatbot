@@ -82,7 +82,7 @@ def test_stated_goal_from_owner_message_is_active_with_one_line_and_undo(manager
     assert g and g['status'] == 'active' and g['set_by'] == 'stated' and g['kind'] == 'standing'
     line = manager.send_to_approver.call_args.args[0]
     assert telegram.visible(line).startswith("A new goal was added for you\n\nGoal: The club newsletter goes out every Friday.")
-    assert telegram.visible(line).endswith('Undo: drop that goal') and '#' not in line
+    assert 'Undo' not in telegram.visible(line) and '#' not in line
     assert manager.send_to_approver.call_args.kwargs['unprompted'] is True
     # Only the message itself was given to the model, as data.
     assert 'newsletter' in ask.calls[0][1]

@@ -128,7 +128,7 @@ def test_an_ask_that_needs_something_of_the_owners_is_held_with_one_line(setup):
     req, = m.store.pending()
     assert req.status["outside_roles"] == ["calendar"]
     card, = cards(t)
-    assert re.search(r"Needs .*calendar.*, which Dana Ruiz may not use", card[1], re.I)
+    assert re.search(r"Needs: .*calendar.*, which Dana Ruiz may not use", card[1], re.I)
 
 
 @pytest.mark.parametrize("words,needs_owner", [

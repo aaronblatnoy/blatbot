@@ -1393,8 +1393,13 @@ def compose_notice(items: List[Dict[str, Any]]) -> str:
     if not head:
         # Changes alone: laid out from their own words, the first of them the header when it reads as one.
         return ownergate.relay("\n\n".join(other), "goal")
-    return ownergate.message(head, rows + [("Also", other if len(other) > 1 else "".join(other)),
-                                           ("Undo", "drop that goal")])
+    return ownergate.message(head, rows + [("Also", other if len(other) > 1 else "".join(other))])
+
+
+def undo_button(items: List[Dict[str, Any]]) -> Tuple[Any, Dict[str, Any]]:
+    """(the button that takes an adopted goal back, the meta its tap is read from): what he could type, said for him."""
+    from . import ownergate
+    return ownergate.phrase_buttons(["drop that goal"] if any(i.get("adopted") for i in items) else [])
 
 
 async def flush_notices(manager: Any) -> None:
@@ -1402,8 +1407,9 @@ async def flush_notices(manager: Any) -> None:
                if not (p.get("goal") and is_dropped(manager.store, p["goal"]))]
     if not pending:
         return
+    undo, meta = undo_button(pending)
     await manager.send_to_approver(compose_notice(pending), kind="proactive", unprompted=True, topic="goals",
-                                   card_kind="goal")
+                                   card_kind="goal", buttons=undo or None, extra_meta=meta or None)
 
 
 # -- the owner's words about goals ------------------------------------------------------------

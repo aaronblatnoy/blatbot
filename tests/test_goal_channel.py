@@ -121,10 +121,11 @@ async def test_each_message_end_to_end(tmp_path, monkeypatch, case, expect):
     assert (g is not None) is expect
     assert len(goals.listing(m.store)) == (1 if expect else 0)
     if expect:
-        (target, said, mode, _), = channel.sent
+        (target, said, mode, meta), = channel.sent
         assert (target, mode) == (TG, "telegram")
         said = telegram.visible(said)
-        assert said.startswith("A new goal was added for you\n\nGoal: ") and said.endswith("\nUndo: drop that goal")
+        assert said.startswith("A new goal was added for you\n\nGoal: ") and "Undo" not in said
+        assert [b["text"] for r in meta["telegram_buttons"] for b in r] == ["Drop that goal"]
         assert "#" not in said and "STATUS" not in said
         assert g["done_when"] == {}                          # its own request is never its check
     else:
@@ -224,7 +225,7 @@ async def test_several_goal_changes_within_minutes_are_one_message(tmp_path, mon
     (target, said, mode, _), = channel.sent
     said = telegram.visible(said)
     assert mode == "telegram" and said.startswith("3 new goals were added for you\n\nGoals:\n\u2022 ")
-    assert said.count("\n\u2022 ") == 3 and said.count("Undo") == 1 and said.endswith("Undo: drop that goal")
+    assert said.count("\n\u2022 ") == 3 and "Undo" not in said
     await m.close_all()
 
 
@@ -261,8 +262,8 @@ async def test_a_code_change_outcome_for_a_group_request_is_an_update_in_whole_s
         ownerroute.end_turn(token)
     (target, said, mode, _), = channel.sent
     assert (target, mode) == (TG, "telegram")
-    reason = said[:-len(PR3)].rstrip()
-    assert said.endswith(PR3) and reason.endswith(".")      # whole sentences, then the PR
+    reason = telegram.visible(said)[:-len("Link: " + PR3)].rstrip()
+    assert telegram.visible(said).endswith("\n\nLink: " + PR3) and reason.endswith(".")      # whole sentences, then the PR
     assert "Granting access needs a database row added outside the repo" in reason
     await m.close_all()
 

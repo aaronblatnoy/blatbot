@@ -34,10 +34,13 @@ as text only when it has something to say that its button does not. A command is
     <bold> Garden plans asks </bold>                  <bold> Garden plans needs a yes </bold>
 
     Question: Should the shed be green?               Tool: Bash
-    Context:                                          Does: Print one word
-    • The hedge is cut.                               Command: echo pineapple
-    Reply to this message to answer in                Whole command: 12 lines
-    your own words                                    Asked by: one of its agents
+                                                      Does: Print one word
+    Context:                                          Command: echo pineapple
+    • The hedge is cut.                               Whole command: 12 lines
+                                                      Asked by: one of its agents
+
+Nothing says how to answer: the buttons are the controls, and his reply to a question counts as one. A question or a
+choice's meaning longer than two lines is cut, with the whole of it behind More (gate/ownergate.py folded).
 
 Once settled, the first line says how it ended and the session has a line of its own ("Session: Garden plans").
 
@@ -82,7 +85,6 @@ OPTIONS_MAX, LABEL_MAX, DESCRIPTION_MAX, QUESTION_MAX, REPLY_MAX = 8, 60, 300, 7
 DONE = "Done"
 UNREACHABLE = "The session can't be reached right now, so nothing was answered."
 KEPT = "Kept. The session gets it when its machine is back."
-OWN_WORDS = "Reply to this message to answer in your own words"
 BY_AGENT = "one of its agents"
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -198,11 +200,11 @@ def _laid(rec: Dict[str, Any], mark: tuple) -> str:
         out += line("Question", w["question"])
         if state == OPEN:
             if w.get("context"):
-                out += [f"{mark[0]}Context:{mark[1]}"] + [f"• {c}" for c in w["context"]]
+                out += ["", f"{mark[0]}Context:{mark[1]}"] + [f"• {c}" for c in w["context"]] + [""]
             for o in w["options"]:
                 out += line(o["label"], o["description"])       # what a button has no room for; else the button says it
-            out += line("Picked", _labels(rec)) + line("Asked by", w["agent"] and BY_AGENT) + [OWN_WORDS]
-            return "\n".join(out)
+            out += line("Picked", _labels(rec)) + line("Asked by", w["agent"] and BY_AGENT)
+            return "\n".join(out).strip()
         if state == "answered":
             out += line("Answer", _shown(rec.get("reply"), 400)[0] if rec.get("reply") else _labels(rec))
     else:
@@ -299,7 +301,7 @@ async def handle(manager: Any, payload: Any) -> Dict[str, Any]:
 
 
 async def _ask(manager: Any, pid: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    from . import ownerroute
+    from . import ownergate, ownerroute
     rows = _load(manager.store)
     if pid in rows:
         return {"ok": True, "state": rows[pid]["state"]}         # asked again after a lost answer: never a second text
@@ -321,7 +323,7 @@ async def _ask(manager: Any, pid: str, payload: Dict[str, Any]) -> Dict[str, Any
     now = get(manager.store, pid) or rec
     if now["state"] != OPEN:
         await _settle(manager, pid, now)                         # answered there while the text was on its way
-    elif rows_sent[0].get("text") != sent:
+    elif rows_sent[0].get("text") not in (sent, ownergate.folded(sent)):
         # Some rule for what the assistant writes changed a word. This is not its writing: what he says yes to is what
         # the machine would run, so the message is put back to that, buttons and all.
         logger.warning("[permission] the text was changed on its way out; put back as it was")

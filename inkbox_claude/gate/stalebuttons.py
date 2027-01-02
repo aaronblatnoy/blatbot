@@ -107,9 +107,15 @@ def _apply(manager: Any, row: Dict[str, Any], drop: Callable[[Dict[str, Any]], b
     if changed or text is not None:
         meta["telegram_buttons"] = strip(old, drop)
         if text is not None:
-            # The words were replaced: nothing is folded behind More any more.
+            # The words were replaced: nothing of the old ones is folded behind More any more. What is too long in
+            # the new ones is, as it was when the message went out (gate/ownergate.py).
             for key in ("reply_full", "reply_rest", "reply_open"):
                 meta.pop(key, None)
+            from . import ownergate
+            shown = ownergate.folded(text) if ownergate.folds(str(meta.get("_card_kind") or "")) else text
+            if shown != text:
+                meta.update(reply_full=text, reply_rest=shown)
+                text = shown
         _persist(manager, row, meta, text)
     return meta, (text if text is not None else stored_text), changed
 
@@ -148,7 +154,8 @@ async def settle(manager: Any, row: Optional[Dict[str, Any]], *, chat_id: Any = 
             meta, stored_text, changed = _apply(manager, row, drop, text)
             if not (changed or force or text is not None) or not message_id:
                 return changed
-            await _push(manager, chat_id, message_id, meta, stored_text, fallback, html, text)
+            await _push(manager, chat_id, message_id, meta, stored_text, fallback, html,
+                        stored_text if text is not None else None)
         return changed
     except Exception as exc:  # noqa: BLE001
         logger.warning("[buttons] could not settle a message's buttons: %s", type(exc).__name__)

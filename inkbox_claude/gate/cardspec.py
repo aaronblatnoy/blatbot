@@ -495,6 +495,9 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
                         if url and _size(whole) > LONG_ORIGINAL else "")
 
     result = guard(str(data.get("result") or "").strip())
+    if result:
+        result = ownergate.result_list(result) or result
+        result = result if where == "telegram" else ownergate.plain_form(result)
     result_part = _bold(RESULT, where) + "\n" + result if result else ""
     reply = response_part()
     quote = original_part()
@@ -1146,7 +1149,7 @@ def outcome_of(line: str) -> str:
     """What a card's outcome line says went out: "sent" for a reply sent, "saved" for a draft saved, else ""."""
     from .referent import DRAFTED_LINE
     s = str(line or "").strip()
-    if s == DRAFTED_LINE:
+    if s in (DRAFTED_LINE, "In your drafts. Not sent."):        # the second: how cards settled before 2027-01-02 say it
         return "saved"
     if s.startswith("Sent to ") or s == "Sent.":
         return "sent"
@@ -1309,6 +1312,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     out.extend(channel_problems(lines, task=task, reply=reply))
     if spec["rules"] and "nothing bare" in spec["rules"] and tg_form(raw, kind, buttons):
         out.extend(ownergate.problems(str(kind), raw, buttons))
+    elif str(kind or "") not in ownergate.KINDS and buttons and tg_form(raw, kind, buttons):
+        out.extend(ownergate.card_problems(raw))
     if reply is not None:
         out.extend(reply_problems(kind, raw, reply))
     if tasks_on(buttons, str(kind or "")) > 1 or any(ln.strip() == ALSO for ln in lines):
@@ -2579,6 +2584,17 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     problems = validate(kind, text, marks, files, done=done, record=record, held=held, unconfirmed=unsure,
                         reply=reply, task=task)
     problems = [p for p in problems if p != TOO_LONG]       # it goes on over several messages (continued)
+    if req is None and kind not in ownergate.KINDS:
+        problems = [p for p in problems if p not in ownergate.card_problems(text)]      # words with no request: sent exact
+    if problems and where == "telegram" and set(problems) == set(ownergate.card_problems(text)) and \
+            kind not in ownergate.KINDS:
+        # Only a line that stands bare, a long value or a direction: that line is put right, and the card is its own.
+        tidy = ownergate.card_tidied(text)
+        left = validate(kind, tidy, marks, files, done=done, record=record, held=held, unconfirmed=unsure, reply=reply,
+                        task=task)
+        if not [p for p in left if p != TOO_LONG]:
+            logger.info("[cards] #%s lines put right: %s", rid, "; ".join(problems))
+            return tidy, buttons, kept_files
     if not problems:
         return text, buttons, kept_files
     never = [p for p in problems if p in (TASK_RULES["to himself"], TASK_RULES["reaction"])]

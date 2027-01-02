@@ -266,7 +266,7 @@ def test_an_ask_says_the_work_never_the_access(tmp_path):
                                  scopes=["inbox_read", "telegram_read"], prompt="p", state="pending",
                                  task_id=m.store.create_task("Lease")["id"])
     face, _, opened = m.format_request(req).partition(askcard.ownertext.DETAIL)
-    assert "I would do what they ask" in face and "any follow ups on the lease?" in opened
+    assert "Do what they ask" in face and "any follow ups on the lease?" in opened
     assert schedprop.short_label("inbox_read") not in face + opened and cardspec.permission_blocks(face.splitlines()) == []
     assert schedprop.short_label("inbox_read") in askcard.access_used(req)        # on the opened card
 

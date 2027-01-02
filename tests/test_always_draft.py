@@ -331,7 +331,7 @@ def test_put_this_in_my_drafts_settles_the_card_with_the_saved_draft(saving):
     assert fresh.state == 'drafted'
     assert fresh.status['drafted']['draft_id'] == 'r-ex-1' and fresh.status['drafted']['message_id'] == 'msg-ex-1'
     assert said(s)[-1].startswith('I put it in your Example email drafts') and said(s)[-1].endswith('Nothing was sent.')
-    assert saving.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
+    assert saving.calls['edits'][-1][2].endswith('Status: In your drafts, not sent')
     saving.caller.perform.assert_not_awaited()
     assert saving.mail_drafts.labels == []
 
@@ -360,8 +360,8 @@ def test_a_held_draft_in_his_own_task_is_made_at_once_and_settled(saving):
     assert saving.send_to_approver.await_count == 1             # no extra line, only the card
     rest, labels, im = face(saving, req, text)
     assert labels == []                                         # no Save draft, nothing to tap
-    assert rest.startswith('Save a draft reply to Rosa Vance\n\n↩ Rosa Vance') and 'Subject: Re: Venue for the offsite' in rest and BODY in rest and rest.endswith('In your drafts. Not sent.')
-    assert BODY in im and im.endswith('In your drafts. Not sent.')
+    assert rest.startswith('Save a draft reply to Rosa Vance\n\n↩ Rosa Vance') and 'Subject: Re: Venue for the offsite' in rest and BODY in rest and rest.endswith('Status: In your drafts, not sent')
+    assert BODY in im and im.endswith('Status: In your drafts, not sent')
     assert req.status['drafted']['verified'] and req.status['drafted']['message_id'] == 'msg-ex-1'
     assert 'draft_copy' not in req.status
     saving._arm_reminder.assert_not_called()
@@ -520,7 +520,7 @@ def test_his_own_paused_draft_call_is_made_and_the_run_goes_on(tmp_path):
     one = cards_for(m, req.id)
     assert len(one) == 1                                         # one card, settled
     rest, labels, im = face(m, fresh, one[0])
-    assert labels == [] and BODY in rest and rest.endswith('In your drafts. Not sent.')
+    assert labels == [] and BODY in rest and rest.endswith('Status: In your drafts, not sent')
     assert not any('I need your yes' in str(c.args[0]) for c in m.send_to_approver.call_args_list)
 
 

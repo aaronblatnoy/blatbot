@@ -154,7 +154,7 @@
   ]
  },
  "access": {
-  "telegram": "Access for Sam Rivera — look up and manage the Lakeside calendar\n\nAccess: Blatbot also needs to look up and manage the Lakeside calendar. To see the meeting times.\n\nQuestion: Let Blatbot look up and manage the Lakeside calendar for this?\n\n↩ Sam Rivera: when is our next club meeting? · Fri 12/12 5:40 PM",
+  "telegram": "Access for Sam Rivera — look up and manage the Lakeside calendar\n\n↩ Sam Rivera · Fri 12/12 5:40 PM\n\nQuestion: Let Blatbot look up and manage the Lakeside calendar for this?\n\nOriginal message\nSam Rivera, Fri 12/12 5:40 PM: when is our next club meeting?\n\nAccess: Blatbot also needs to look up and manage the Lakeside calendar. To see the meeting times.",
   "buttons": [
    "Allow",
    "Always allow",
@@ -169,14 +169,14 @@
   ]
  },
  "yes-or-no question": {
-  "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+  "telegram": "Your answer is needed\n\nQuestion: Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
   "buttons": [
    "Yes, the shop",
    "Not now"
   ]
  },
  "yes-or-no question without answers": {
-  "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+  "telegram": "Your answer is needed\n\nQuestion: Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
   "buttons": [
    "Yes",
    "No"
@@ -191,7 +191,7 @@
   ]
  },
  "someone else's request": {
-  "telegram": "Answer Sam Rivera — Add the hike photos\n\nI would do what they ask and answer them.\n\n↩ Sam Rivera: can you add the hike photos to the shared folder? · Fri 12/12 5:40 PM",
+  "telegram": "Answer Sam Rivera — Add the hike photos\n\n↩ Sam Rivera · Fri 12/12 5:40 PM\n\nOriginal message\nSam Rivera, Fri 12/12 5:40 PM: can you add the hike photos to the shared folder?\n\nNext: Do what they ask and answer them.",
   "buttons": [
    "Run",
    "Skip",
@@ -205,21 +205,21 @@
   ]
  },
  "request from someone in a group": {
-  "telegram": "Answer Sam Rivera — Share the trail map\n\nI would do what they ask and answer them.\n\n↩ Sam Rivera in Weekend Hikers: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+  "telegram": "Answer Sam Rivera — Share the trail map\n\n↩ Sam Rivera · Weekend Hikers · Fri 12/12 5:40 PM\n\nOriginal message\nSam Rivera, Fri 12/12 5:40 PM: can you share the trail map with the group?\n\nNext: Do what they ask and answer them.",
   "buttons": [
    "Answer",
    "Skip"
   ]
  },
  "request from someone in a group, a fragment": {
-  "telegram": "Answer Sam Rivera in Weekend Hikers\n\nI would do what they ask and answer them.\n\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+  "telegram": "Answer Sam Rivera in Weekend Hikers\n\n↩ Sam Rivera · Fri 12/12 5:40 PM\n\nOriginal message\nSam Rivera, Fri 12/12 5:40 PM: can you share the trail map with the group?\n\nNext: Do what they ask and answer them.",
   "buttons": [
    "Answer",
    "Skip"
   ]
  },
  "roles question from someone in a group": {
-  "telegram": "Share roles with Sam Rivera in Weekend Hikers\n\nI would tell them their roles, what they can ask me to do, and what needs your OK.\n\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+  "telegram": "Share roles with Sam Rivera in Weekend Hikers\n\n↩ Sam Rivera · Fri 12/12 5:40 PM\n\nOriginal message\nSam Rivera, Fri 12/12 5:40 PM: can you share the trail map with the group?\n\nNext: Tell them their roles, what they can ask me to do, and what needs your OK.",
   "buttons": [
    "Share",
    "Skip"

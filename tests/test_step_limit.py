@@ -73,8 +73,8 @@ def test_the_card_is_a_headline_and_two_buttons():
     t = cardtemplates.TEMPLATES["step limit"]
     assert t.verb == "Keep going" and t.buttons == ("{verb}", "Stop here")
     req = SimpleNamespace(id=9, summary="Find the quarterly deck", original_message="")
-    assert steplimit.headline(req, steplimit.TURNS) == f"Keep going on Find the quarterly deck — {steplimit.MAX_TURNS} steps used"
-    assert steplimit.headline(req, steplimit.LOOP) == "Keep going on Find the quarterly deck — same step repeated"
+    assert steplimit.headline(req, steplimit.TURNS) == f"“Find the quarterly deck” stopped early — {steplimit.MAX_TURNS} steps used"
+    assert steplimit.headline(req, steplimit.LOOP) == "“Find the quarterly deck” stopped early — same step repeated"
     assert [[b["text"] for b in r] for r in steplimit.buttons(9)] == [["Keep going", "Stop here"]]
     assert [b["callback_data"] for b in steplimit.buttons(9)[0]] == ["follow:9:keep", "follow:9:stop"]
 
@@ -154,7 +154,7 @@ def test_a_run_out_of_steps_asks_once_and_keep_going_resumes_its_session(tmp_pat
     async def go():
         await m.execute(m.store.get_request(req.id))
         chat, text, mode, meta = _card(m, sent)
-        assert telegram.visible(text).strip("“”") == f"Keep going on Find the quarterly deck — {steplimit.MAX_TURNS} steps used"
+        assert telegram.visible(text) == f"“Find the quarterly deck” stopped early\n\nBlocked: {steplimit.MAX_TURNS} steps used"
         assert [b["callback_data"] for r in meta["telegram_buttons"] for b in r] == [
             f"follow:{req.id}:keep", f"follow:{req.id}:stop"]
         assert m.store.get_request(req.id).state == "waiting"
@@ -179,7 +179,7 @@ def test_stop_here_ends_the_request_and_runs_nothing(tmp_path, monkeypatch):
     async def go():
         await m.execute(m.store.get_request(req.id))
         _, text, _, _ = _card(m, sent)
-        assert "same step repeated" in telegram.visible(text)
+        assert "Blocked: Same step repeated" in telegram.visible(text)
         assert (await followbuttons.tap(m, _tap(m, monkeypatch, req, "stop")))["result"] == "handled"
         await until_quiet()
     asyncio.run(go())

@@ -230,7 +230,7 @@ def test_nothing_inside_their_access_is_one_card_with_always_allow(team, monkeyp
     assert mode == "telegram"
     assert buttons(meta) == ["Run", "Always allow", "Skip"]
     words = re.sub(r"[-]", "", text)
-    assert f"Needs {schedprop.short_labels([DRIVE])}, which {MEMBER} may not use" in words
+    assert f"Needs: {schedprop.short_labels([DRIVE])}, which {MEMBER} may not use" in words
     assert "I would" not in words and schedprop.short_labels([HUB]) not in words   # only what is outside
     # Always allow: the action once, and the drive read saved as the member's own access.
     assert [b["text"] for row in deliver(t, req) for b in row if b["text"] != "More"] == ["Run", "Always allow", "Skip"]

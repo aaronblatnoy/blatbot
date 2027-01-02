@@ -127,7 +127,7 @@ def compose(person: str, chat: str, ask: str) -> str:
     from . import ownergate
     first = who.split()[0]
     return ownergate.message(f"{first} asked for something in {where}",
-                             [("Who", who), ("Asked", ask), ("Now", "Working on it")])
+                             [("Who", who), ("Asked", ask)])
 
 
 async def tell(manager: Any, session: Any, req: Any, body: str) -> None:

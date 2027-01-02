@@ -47,7 +47,9 @@ def test_each_kind_is_its_template_whole_and_the_same_on_every_surface(kind, tmp
     assert [x for x in shown if x != "More"] == [x for x in got["buttons"] if x != "More"]
     # iMessage (no buttons) gets the card whole under the same headline.
     from inkbox_claude import telegram
-    assert telegram.visible(got["imessage"]).split("\n", 1)[0].strip("“”") == head
+    first = telegram.visible(got["imessage"]).split("\n", 1)[0].strip("“”")
+    # (a question too long to be a header is under "Question" on Telegram, and alone there, where there are no buttons)
+    assert first == head or head == "Your answer is needed" and f"Question: {first}" in got["telegram"]
 
 
 @pytest.mark.parametrize("kind", ["email", "calendar: add", "page console read", "request from someone in a group"])
@@ -199,7 +201,7 @@ def test_a_request_from_someone_in_a_group_names_who_and_what(tmp_path, monkeypa
     lines = got["telegram"].split("\n")
     assert lines[0] == "Answer Sam Rivera — Share the trail map"
     assert got["buttons"] == ["Answer", "Skip"]
-    assert any(ln.startswith("↩ Sam Rivera in Weekend Hikers: ") for ln in lines)
+    assert any(ln.startswith("↩ Sam Rivera · Weekend Hikers · ") for ln in lines)
     thin = cardcases.deferral_thin(tmp_path / "thin", monkeypatch)
     assert thin["telegram"].split("\n", 1)[0] == "Answer Sam Rivera in Weekend Hikers"
     for face in (got["telegram"], thin["telegram"]):

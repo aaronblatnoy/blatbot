@@ -398,7 +398,8 @@ Best,
 Sam
 
 Result
-Dana runs vendor reviews. Ask about the rating scale, the owners and the due date."""
+• Dana runs vendor reviews.
+• Ask about the rating scale, the owners and the due date."""
 
 
 def test_golden_result_card():

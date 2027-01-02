@@ -118,7 +118,7 @@ def test_put_that_email_in_my_drafts_drafts_the_card_under_it_not_an_older_ask(o
     assert line.startswith(f'I put it in your Example email drafts: the reply on “{HELD["subject"]}”')
     assert 'to dale@example.com' in line and 'cc 6 more' in line and '\n' not in line
     assert OLDER['subject'] not in line
-    assert owner.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
+    assert owner.calls['edits'][-1][2].endswith('Status: In your drafts, not sent')
 
 
 def test_after_drafting_a_yes_or_a_late_tap_never_sends_it(owner):

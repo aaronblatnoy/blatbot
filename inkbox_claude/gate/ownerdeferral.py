@@ -63,7 +63,7 @@ def would(req) -> str:
     trigger line, buttons) is laid out by askcard like any other ask; nothing here reaches him raw."""
     d = (req.status or {}).get('owner_deferral') or {}
     if d.get('permissions'):
-        return 'I would tell them their roles, what they can ask me to do, and what needs your OK.'
+        return 'Next: Tell them their roles, what they can ask me to do, and what needs your OK.'
     return ''
 
 

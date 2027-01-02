@@ -68,7 +68,7 @@ def test_card_never_shows_the_wrapper_or_reply_markers(tmp_path):
 def test_card_says_what_would_be_done_to_him_never_third_person(tmp_path):
     m, s, req, (_, text, _, meta), _ = _open(tmp_path)
     shown = _visible(text)
-    assert 'I would ' in shown
+    assert 'Next: ' in shown
     assert 'If allowed' not in shown
     assert OWNER_FIRST not in shown
     assert 'permission' not in shown.lower()
@@ -79,7 +79,7 @@ def test_trigger_is_the_asker_in_the_group_not_you(tmp_path):
     shown = _visible(text)
     trig = [ln for ln in shown.splitlines() if ln.startswith('↩')]
     assert len(trig) == 1
-    assert trig[0].startswith(f'↩ {ASKER}') and 'That was for' in trig[0]
+    assert trig[0].startswith(f'↩ {ASKER}') and f'{ASKER}, ' in shown and ': That was for' in shown
     assert 'You' not in trig[0]
 
 
@@ -125,7 +125,7 @@ def test_buttons_keep_answer_and_skip_with_more(tmp_path):
 def test_permissions_card_shares_in_the_bots_voice(tmp_path):
     m, s, req, (_, text, _, meta), _ = _open(tmp_path, permissions=True)
     shown = _visible(text)
-    assert 'I would ' in shown and 'your OK' in shown
+    assert 'Next: ' in shown and 'your OK' in shown
     assert OWNER_FIRST not in shown
     assert [b['text'] for row in meta['telegram_buttons'] for b in row][:2] == ['Share', 'Skip']
 

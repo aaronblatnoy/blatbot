@@ -281,7 +281,7 @@ def prompt_section(reqs: List[Any]) -> str:
 # --- drafts ----------------------------------------------------------------------------------
 
 DRAFT_TOOLS = {"send_gmail_message": "draft_gmail_message"}
-DRAFTED_LINE = "In your drafts. Not sent."      # the outcome on a card settled as drafted
+DRAFTED_LINE = "Status: In your drafts, not sent"      # the outcome on a card settled as drafted
 _EMPTY = (None, "", [], {})
 FIELDS_WAIT_S = 15.0         # how long the connection is given to say what its draft tool takes
 # A field of an email in plain words, for the one line that says a draft cannot keep it. A field with no words

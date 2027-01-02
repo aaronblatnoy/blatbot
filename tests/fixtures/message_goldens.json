@@ -1,0 +1,198 @@
+{
+ "result": {
+  "text": "**The corner stall is free in April**\n\n↩ Sam Rivera · Telegram · Fri 12/12 5:40 PM\n\n**Original message**\n**Sam Rivera, Fri 12/12 5:40 PM:** Is the corner stall free in April? We need power for two lights.\n\n**Found:** The corner stall is free on all four Saturdays in April.\n**Power:** two sockets, enough for two lights.\n**Cost:** $40 a day, paid the week before.\n**Next:** Tell Sam it is free.",
+  "buttons": []
+ },
+ "update": {
+  "text": "**The stall plan changed on Friday**\n\n**Found:** Sam moved the lights to the north side.\n• The corner stall still has power.\n• Dana has the new plan.",
+  "buttons": []
+ },
+ "answer": {
+  "text": "The hall is free on Friday. Should I book it?",
+  "buttons": [
+   [
+    "Yes",
+    "No"
+   ]
+  ]
+ },
+ "notice": {
+  "text": "**The stall plan could not be opened**\n\n**Blocked:** The link Sam sent has expired.",
+  "buttons": []
+ },
+ "status": {
+  "text": "**Sam has the corner stall on April 4**\n\n**Asked:** hold the corner stall",
+  "buttons": []
+ },
+ "message copy": {
+  "text": "**Sam Rivera wrote to Blatbot**\n\n**Where:** text\n**Message:** “Is the corner stall free in April?”",
+  "buttons": []
+ },
+ "heads-up": {
+  "text": "**Sam asked for something in Spring market**\n\n**Who:** Sam Rivera\n**Asked:** who has the key to the hall",
+  "buttons": []
+ },
+ "told": {
+  "text": "**Sam Rivera asked you to bring the long table**\n\n↩ Sam Rivera · Telegram · Fri 12/12 5:40 PM\n\n**Original message**\n**Sam Rivera, Fri 12/12 5:40 PM:** Can you ask Robin to bring the long table on Saturday? Nine is fine.\n\n**Needs you:** Bring the long table on Saturday\n**When:** Sat Dec 13, 9:00 AM",
+  "buttons": []
+ },
+ "news": {
+  "text": "**2 new things are worth knowing**\n\n**Sam Rivera:** The market opens at nine. An hour earlier than last year\n**Dana Whitfield:** The hall has new lights",
+  "buttons": []
+ },
+ "not done": {
+  "text": "**Email about Spring market stall: could not be done**\n\n↩ Sam Rivera · email · Fri 12/12 5:40 PM\n\n**Original email**\n**From:** Sam Rivera <sam@example.com>\n**To:** Robin Vale <robin@example.com>\n**Date:** Fri, Dec 12, 5:40 PM\n**Subject:** Spring market stall\n\n**Message:**\nHi Robin,\n\nCan you hold the corner stall for us? We need power for two lights.\n\nSam\n\n**Blocked:** The plan has no stall numbers. Sam did not say which day.",
+  "buttons": []
+ },
+ "write failed": {
+  "text": "**The merge you approved did not go through**\n\n**Tried:** Merge “Add the stall numbers” in stall-plan\n**Blocked:** The change conflicts with what is now on the default branch, so it cannot be merged as it is\n**Link:** https://example.com/pull/4",
+  "buttons": [
+   [
+    "Update and merge",
+    "Skip"
+   ]
+  ]
+ },
+ "build": {
+  "text": "**Stall numbers on the plan didn't reach a PR**\n\n**Blocked:** The tests did not pass.",
+  "buttons": [
+   [
+    "Try again"
+   ]
+  ]
+ },
+ "sent": {
+  "text": "**Your message to Sam Rivera went out**\n\n**To:** Sam Rivera\n**On:** Telegram\n**Message:** The corner stall is yours.",
+  "buttons": [
+   [
+    "Stop sending these"
+   ]
+  ]
+ },
+ "change ask": {
+  "text": "**Sam Rivera wants to change Spring market stalls**\n\n**Message:** Put the lights on the north side",
+  "buttons": [
+   [
+    "Apply",
+    "Skip"
+   ]
+  ]
+ },
+ "step limit": {
+  "text": "**“Hold the corner stall” stopped early**\n\n**Blocked:** 30 steps used",
+  "buttons": [
+   [
+    "Keep going",
+    "Stop here"
+   ]
+  ]
+ },
+ "limit": {
+  "text": "**Held till Fri 3:10pm — usage limit**",
+  "buttons": [
+   [
+    "Apply credits",
+    "Run now",
+    "Drop"
+   ]
+  ]
+ },
+ "held list": {
+  "text": "**Held during the usage limit — You**\n\n**1:** ▶ Book the hall for Friday\n• You · Telegram · Fri 12/12 5:40 PM\n\n**2:** ▶ Send Dana the list\n• You · Telegram · Fri 12/12 5:40 PM",
+  "buttons": [
+   [
+    "Run 1",
+    "Drop 1"
+   ],
+   [
+    "Run 2",
+    "Drop 2"
+   ]
+  ]
+ },
+ "goal": {
+  "text": "**A new goal was added for you**\n\n**Goal:** Open the spring market by April 4\n**Note:** The hall is booked",
+  "buttons": [
+   [
+    "Drop that goal"
+   ]
+  ]
+ },
+ "due": {
+  "text": "**Due soon: Essay two**\n\n**Course:** Field Biology\n**Due:** 11:59 PM",
+  "buttons": []
+ },
+ "meeting": {
+  "text": "**Stall plan review at 5:50 PM**\n\n**Link:** https://meet.google.com/abc-defg-hij",
+  "buttons": [
+   [
+    "Join Meet"
+   ]
+  ]
+ },
+ "schedule": {
+  "text": "**Garden weather could not finish**\n\n**Blocked:** It could not find a forecast for Saturday.",
+  "buttons": [
+   [
+    "Run now"
+   ]
+  ]
+ },
+ "follow-up": {
+  "text": "**Sam has not answered about the corner stall**\n\n**Found:** I wrote on Tuesday and nothing has come back.",
+  "buttons": []
+ },
+ "question": {
+  "text": "**Which hall should Sam have?**\n\n**Context:** The north hall has power. The south hall is bigger.",
+  "buttons": [
+   [
+    "North hall",
+    "South hall"
+   ]
+  ]
+ },
+ "access": {
+  "text": "**Access for Sam Rivera to the market calendar**\n\n**Access:** Look up the market calendar, to see the free days in April\n**Question:** Let the assistant look it up for this?",
+  "buttons": [
+   [
+    "Allow",
+    "Skip"
+   ]
+  ]
+ },
+ "start": {
+  "text": "**Draw the stall plan**\n\n**Work:** A page with every stall and its number",
+  "buttons": [
+   [
+    "Start"
+   ]
+  ]
+ },
+ "session prompt": {
+  "text": "**Garden plans needs a yes**\n\n**Tool:** Bash\n**Does:** Count the beds in the plan\n**Command:** grep -c bed plan.txt\n**Whole command:** 2 lines\n**Asked by:** one of its agents",
+  "buttons": [
+   [
+    "Yes",
+    "No"
+   ]
+  ]
+ },
+ "session question": {
+  "text": "**Garden plans asks**\n\n**Question:** Which color should the shed be?\n\n**Context:**\n• The paint shop closes at five.\n• Dana likes both.\n\n**Green:** Matches the hedge\n**Blue:** Matches the door",
+  "buttons": [
+   [
+    "Green"
+   ],
+   [
+    "Blue"
+   ],
+   [
+    "Leave it"
+   ]
+  ]
+ },
+ "proof": {
+  "text": "The stall plan with its numbers",
+  "buttons": []
+ }
+}

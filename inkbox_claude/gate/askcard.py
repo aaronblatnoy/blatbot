@@ -3107,6 +3107,11 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     text, its opened card, the messages under it or its buttons (gate/cardids.py)."""
     out = guarded(_render_card(text, rid, where, edit=edit, always=always, answer=answer, options=options, req=req,
                                manager=manager, more_follow=more_follow), req, "card")
+    if where == "telegram":
+        from . import cardspec, ownergate
+        kind = cardspec.kind_of(req) if req is not None else ""
+        out = (ownergate.card_finished(out[0], kind), out[1], ownergate.card_finished(out[2], kind, opened=True),
+               *out[3:])
     if more_follow:
         from . import cardids
         more_follow[:] = [cardids.guard(x, req, where="card") if isinstance(x, str) else x for x in more_follow]

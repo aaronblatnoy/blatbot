@@ -30,7 +30,8 @@ from . import channels, ownertext
 logger = logging.getLogger(__name__)
 
 HEAD = "Reply to {who} about {what} could not be drafted"    # readycard.NOT_DRAFTED
-WHY_LINE = "Could not be drafted: {why}"
+WHY_LINE = "Blocked: {why}"
+SHORT_HEAD = "Reply to {who} could not be drafted"
 AGAIN = "Draft the reply to {who} again"
 
 
@@ -40,6 +41,9 @@ def text(*, who: str, what: str, source: str, original: Optional[Dict[str, Any]]
     from . import askcard, cardspec, cardtemplates
     who = ownertext.one_line(who or "the sender", 80)
     head = HEAD.format(who=who, what=ownertext.one_line(what or "the message", 80))
+    from . import cardrules
+    if cardrules.header_problem(head, short_ok=True) or len(head.split()) > cardrules.HEADER_MAX_WORDS:
+        head = SHORT_HEAD.format(who=who)           # what it is about is in the original under it
     bold = askcard._b if where == "telegram" else (lambda x: x)
     ital = askcard._i if where == "telegram" else (lambda x: x)
     parts = [bold(head)]
