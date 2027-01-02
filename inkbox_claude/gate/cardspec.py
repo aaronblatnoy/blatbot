@@ -802,6 +802,28 @@ def chat_original(ch: Optional[channels.Channel], messages: Sequence[Dict[str, A
             "body": "\n".join(t for _w, _a, t in said), "link": str(link_ or "")}
 
 
+def original_block(orig: Optional[Dict[str, Any]], where: str = "telegram") -> str:
+    """An original (original_of) as the block every card shows: its heading, its own header lines, then its words
+    under their label; what was said in a chat as one labelled line a message. "" when there is none."""
+    from . import cardrules, ownertext
+    if not isinstance(orig, dict):
+        return ""
+
+    def one(text: Any) -> str:
+        return ownertext.one_line(cardrules.plain_value(text))
+    spec = ORIGINALS.get(str(orig.get("kind") or "item")) or ORIGINALS["item"]
+    if spec.get("talk"):
+        said = [_bold(f"{one(', '.join(x for x in (who, when) if x))}:", where) + " " + str(text or "")
+                for who, when, text in orig.get("talk") or []]
+        return "\n".join([_bold(original_heading(orig), where)] + said) if said else ""
+    body = str(orig.get("body") or "").strip()
+    head_lines = [_bold(f"{n}:", where) + " " + one(v) for n, v in orig.get("lines") or [] if str(v or "").strip()]
+    words = labelled(spec["words"], body, where)
+    if not head_lines and not words:
+        return ""
+    return "\n".join([_bold(ORIGINAL_OPENING + spec["thing"], where)] + head_lines) + ("\n\n" + words if words else "")
+
+
 def _too_long(line: Any) -> str:
     """The label of a labelled line whose text is long free text that nobody receives, else ""."""
     label, _, words = str(line or "").partition(": ")

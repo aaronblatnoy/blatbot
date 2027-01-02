@@ -68,11 +68,36 @@ REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["header", "source", "pla
                                   "description": "File names attached (may be empty)"}}}}}
 
 
+# What a result's words are: the bottom line first, then only what is new to him, and once what stopped the work.
+RESULT_RULE = (
+    "The result itself, plain text. First, in one or two sentences, the bottom line for him: what is true now, or "
+    "what he has to do and by when. Then only what you found that the original does not already tell him, as short "
+    "lines that each start with a label and a colon (Found:, Due:, Needs you:, Next:). What stopped the work is ONE "
+    "line starting \"Blocked:\" with what would unblock it. Never where you looked, what you did not check, what "
+    "you did not do, or your steps. A write-up or a plan he needs in full keeps its own length under the bottom line.")
+_NOT_DONE_RE = re.compile(
+    r"(?i)\b(?:could not|couldn[\u2019']t|cannot|can[\u2019']t|(?:was|were|is|are) blocked|no way to|"
+    r"(?:have|has|had) not (?:checked|replied|opened|looked|been)|did not (?:check|open|look|find)|"
+    r"(?:was|were) not (?:looked up|checked|installed|set)|found no|no tool)\b")
+
+
+def result_problems(result: str) -> List[str]:
+    """What breaks RESULT_RULE in a result's words: saying more than once what was not done or not found."""
+    out: List[str] = []
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", str(result or "")) if _NOT_DONE_RE.search(s)]
+    if len(sentences) > 1:
+        out.append(f"result says {len(sentences)} times what was not done, not checked or not found: keep ONE line "
+                   "starting \"Blocked:\" that says what stops the work and what would unblock it, and otherwise only "
+                   "what you found that the original does not already tell him")
+    return out
+
+
 DELIVER_RESULT_DESCRIPTION = (
     f"DELIVER A RESULT to {_OWNER_FIRST} when the work done first for an item that arrived on its own is for him "
     "alone and nothing goes out to anyone (a write-up, a lookup, a prep). He gets it as one card: header, source, "
-    "what you did, then the result. A lookup always calls deliver_result with what was found, where you looked "
-    "and what could not be reached, even when nothing was found. Make no write for it. Then end with "
+    "then the result. A lookup always calls deliver_result, even when nothing was found: then the result is one "
+    "line saying so and one line starting \"Blocked:\" with what stops it and what would unblock it. Make no write "
+    "for it. Then end with "
     "nothing_to_send. A reply to an email whose "
     "mailbox allows no draft or send from here is delivered here too: give `reply` (to, cc, subject, body) exactly as "
     "it would go out, and its body as the result.")
@@ -81,7 +106,7 @@ DELIVER_RESULT_SCHEMA = {"type": "object", "required": ["header", "source", "pla
     "source": {"type": "string", "description": "What prompted it: who, which channel, when, in one line"},
     "plan": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5,
              "description": "2 to 5 steps saying what you did, each starting with a verb, at most 110 characters"},
-    "result": {"type": "string", "description": "The result itself, complete, plain text"},
+    "result": {"type": "string", "description": RESULT_RULE},
     "reply": {"type": "object", "description": "Only for a reply its mailbox allows no draft or send of: the reply "
                                                "exactly as it would go out",
               "properties": {"to": {"type": "array", "items": {"type": "string"}},
@@ -181,6 +206,8 @@ def result_inputs(args: Dict[str, Any], request: Any) -> tuple:
                                                          if isinstance(reply, dict) else "")
     if not result:
         problems.append("result is missing: give the result itself, complete")
+    elif reply is None:
+        problems.extend(result_problems(result))
     if problems:
         return None, problems
     out = {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
