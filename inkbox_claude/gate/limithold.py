@@ -350,7 +350,7 @@ async def _tell_once(manager: Any, status: Dict[str, Any], reset: Optional[str] 
     from . import stalebuttons
     await stalebuttons.settle_limit_notices(manager)      # only the newest notice offers Run now / Drop
     # About everything the limit holds, not the one request that met it first: said on its own, in his own chat.
-    await manager.send_to_approver(text, kind="notice", buttons=buttons(), unprompted=True)
+    await manager.send_to_approver(text, kind="notice", buttons=buttons(), unprompted=True, card_kind="limit")
     return text
 
 
@@ -630,7 +630,7 @@ async def send_card(manager: Any, reqs: List[Any]) -> int:
     if not listed:
         return 0
     text = card_text(manager, listed)
-    await manager.send_to_approver(text, kind="approval", exact=True, buttons=card_buttons(listed),
+    await manager.send_to_approver(text, kind="approval", exact=True, buttons=card_buttons(listed), card_kind="held list",
                                    extra_meta={CARD_IDS: [int(r.id) for r in listed]})
     logger.info("[gate] %d held request(s) put on the owner's card", len(listed))
     return len(listed)

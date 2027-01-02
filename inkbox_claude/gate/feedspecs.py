@@ -772,7 +772,7 @@ async def telegram(now: float) -> list:
             if m.get("out") is False and not m.get("bot") and now - CHAT_WINDOW < at <= now:
                 it = feeds.item(f"{cid}:{m['id']}",
                                 f"{m.get('sender_name') or 'someone'}: {m.get('text') or m.get('media') or ''}",
-                                datetime.fromtimestamp(at, timezone.utc).isoformat())
+                                datetime.fromtimestamp(at, timezone.utc).isoformat(), said=m.get("text") or "")
                 it["detail"] = str(chat.get("title") or "") + ("\n" + "\n".join(context[-5:]) if context else "")
                 if outs:
                     it["owner_last_at"] = max(outs)

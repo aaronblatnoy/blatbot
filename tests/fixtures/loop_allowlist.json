@@ -37,11 +37,11 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._edit_owner_message -> .telegram.edit_message": {
-      "body": "bcac950f4a58a48f0390e9df6c76289b760236ffe87c3c371a53e2666fb4f54e",
+      "body": "e04f778db0be4e77353e9ceb8c8411e6cd1b8fee061fdfad396f15a2dda0f09c",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "15871b1e4c7f3d9c9804952d7a8f4580f52732b0cd0cb3d790ffe26785ed4d3d",
+      "body": "11411512177b0740a72ef978dad9be9ba12c1770e616edd51fea6c15d8d89df7",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
@@ -437,7 +437,7 @@
       "count": 1
     },
     "inkbox_claude/gate/ownerdelivery.py::tap -> session.handle_inbound": {
-      "body": "ad1009f67b36c88ba8ae4d5b1bf778f1f23a46dd9ae675999e3d48248fd74026",
+      "body": "7de9a6c932666604ab1671763dc5bf11f217e87e398c6b2b59323ba5d1f67b8b",
       "count": 1
     },
     "inkbox_claude/gate/replay/worker.py::play -> session.handle_inbound": {

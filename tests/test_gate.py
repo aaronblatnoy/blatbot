@@ -1195,21 +1195,26 @@ def test_message_during_a_run_that_cannot_take_it_is_not_claimed_as_added(tmp_pa
 
 
 def test_steer_never_widens_the_runs_scopes(tmp_path):
-    """A message that asks for a capability the run was not given is not injected."""
+    """A message that asks for a capability the run was not given is handed to it as words only: its scopes stay as
+    they were, and it is told to say so when it needs a tool it was not given."""
     m, sent = make_manager(tmp_path)
     m.executor = HoldingExecutor()
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="Acceptance rate",
                                  request=RouterRequest(prompt="compute it", scopes=["lakeside_drive_read"], summary="Acceptance rate"))
+    before = []
+
     async def go():
         s = m.get("robin")
         await s.handle_inbound("what's my acceptance rate as a reviewer?", "imessage", approver_meta())
         await m.executor.started.wait()
+        before.append(list(m.store.get_request(1).scopes))
         await s.handle_inbound("also send an email with the numbers to bob", "imessage", approver_meta())
         m.executor.release.set()
         await until_quiet()
     asyncio.run(go())
-    assert getattr(m.executor, "steers", []) == []
-    assert "Got it, adding that." not in [t for _, t, *_ in sent]
+    assert m.store.get_request(1).scopes == before[0]
+    assert all("if it needs a tool you were not given, say so" in " ".join(text.split())
+               for _rid, text in getattr(m.executor, "steers", []))
 
 
 def test_executor_feeds_a_steer_into_the_same_session_then_closes():
@@ -2113,8 +2118,9 @@ def test_a_run_stopped_for_want_of_a_scope_gets_it_once(tmp_path):
 
 def test_a_run_that_calls_no_tool_is_not_done(tmp_path):
     """A request exists because a tool was needed. "Already answered, no action needed",
-    with nothing looked up, is the failure that reads most like a success."""
+    with nothing looked up, is the failure that reads most like a success (on a task that has an earlier answer)."""
     m, sent = make_manager(tmp_path)
+    m._task_has_an_earlier_request = lambda req: True
     p = _jev_first(m, choice="new")
     p.action, p.scopes = True, ["brightspace_read"]
     tries = []
@@ -2967,6 +2973,7 @@ def test_an_ask_answered_without_a_tool_is_still_insisted_on(tmp_path):
     """The information exemption is narrow: an ask for work still has to do the work."""
     m, sent = make_manager(tmp_path)
     m._is_owner_request = lambda req: True
+    m._task_has_an_earlier_request = lambda req: True
     m.executor.result = {"ok": True, "summary": "Already done.", "tool_calls": [], "raw": "Already done."}
     task = m.store.create_task("Rows", [])
     req = m.store.create_request(chat_id="robin", sender="+15550100001", sender_name="Robin", mode="imessage",

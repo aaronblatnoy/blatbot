@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from inkbox_claude import telegram
 from inkbox_claude.gate import codework, goalbeat, goals, ownerroute, ownertext, settings
 from inkbox_claude.gate.manager import OWNER_THREAD
 import source_scan
@@ -122,7 +123,8 @@ async def test_each_message_end_to_end(tmp_path, monkeypatch, case, expect):
     if expect:
         (target, said, mode, _), = channel.sent
         assert (target, mode) == (TG, "telegram")
-        assert said.startswith("I'm keeping this as a goal: ") and said.endswith("\nUndo: drop that goal.")
+        said = telegram.visible(said)
+        assert said.startswith("A new goal was added for you\n\nGoal: ") and said.endswith("\nUndo: drop that goal")
         assert "#" not in said and "STATUS" not in said
         assert g["done_when"] == {}                          # its own request is never its check
     else:
@@ -205,8 +207,8 @@ async def test_goal_messages_go_to_updates_even_inside_his_imessage_turn(tmp_pat
     finally:
         ownerroute.end_turn(token)
     assert where(channel) == [(TG, "telegram")] * 3
-    met_line = channel.sent[1][1]
-    assert met_line.startswith("The rules library stays current") and "STATUS" not in met_line and "#1" not in met_line
+    met_line = telegram.visible(channel.sent[1][1])
+    assert met_line.startswith("Your goals have changed\n\nGoals: The rules library stays current") and "STATUS" not in met_line and "#1" not in met_line
     await m.close_all()
 
 
@@ -220,8 +222,9 @@ async def test_several_goal_changes_within_minutes_are_one_message(tmp_path, mon
     assert channel.sent == []
     await asyncio.sleep(0.2)
     (target, said, mode, _), = channel.sent
-    assert mode == "telegram" and said.startswith("I'm keeping these as goals:\n\n- ")
-    assert said.count("\n- ") == 3 and said.count("Undo") == 1 and said.endswith("Undo: drop that goal.")
+    said = telegram.visible(said)
+    assert mode == "telegram" and said.startswith("3 new goals were added for you\n\nGoals:\n\u2022 ")
+    assert said.count("\n\u2022 ") == 3 and said.count("Undo") == 1 and said.endswith("Undo: drop that goal")
     await m.close_all()
 
 

@@ -168,7 +168,7 @@ async def say(manager: Any, req: Any, call: Dict[str, Any], status: Dict[str, An
         logger.warning("[failed write] #%s the approved %s failed; telling him", req.id,
                        str(call.get("kind") or call.get("tool") or "call"))
         # A reply to what he approved, on the chat it concerns, with a sound; laid out here, so sent as built.
-        await manager.send_to_approver(message, kind="reply", exact=True, about=fresh, buttons=rows or None,
+        await manager.send_to_approver(message, kind="reply", exact=True, about=fresh, buttons=rows or None, card_kind="write failed",
                                        quiet=False, extra_meta={"failure_request_id": int(req.id)})
         return True
     except Exception:  # noqa: BLE001 - the request's own record still says it failed

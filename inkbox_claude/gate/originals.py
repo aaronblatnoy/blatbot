@@ -401,7 +401,7 @@ def chat_original(source: str, item: Dict[str, Any]) -> Dict[str, Any]:
     from . import prepare
     msgs = [m for m in (item.get("messages") or []) if isinstance(m, dict)]
     if not msgs:
-        said = prepare.item_words(item, source)
+        said = str(item.get("said") or "").strip() or prepare.item_words(item, source)
         who = prepare.item_who(item, source)
         if not said:
             return missing("chat", "the message carries no words")

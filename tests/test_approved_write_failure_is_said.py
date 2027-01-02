@@ -160,7 +160,7 @@ def test_a_merge_refused_for_a_conflict_is_said_once_in_that_chat_with_what_and_
     assert host.merges == 1 and m.store.get_request(req.id).state == "failed"
     said = to_owner_after(m, mark)
     assert len(said) == 1, [r["text"] for r in said]
-    text = said[0]["text"]
+    text = telegram.visible(said[0]["text"])
     assert text.startswith(failedwrite.header({"tool": codework.MERGE_TOOL}))
     assert "Tried: Merge the PR adding Dana Lee to the member list in club-org/tail-api" in text
     assert ("Why: the change conflicts with what is now on the default branch, so it cannot be merged as it is"
@@ -228,7 +228,7 @@ def test_update_and_merge_is_its_own_approved_inbox_event_and_merges_when_the_br
     assert fresh.state == "done"
     assert (fresh.status or {}).get(ignoretask.APPROVAL, {}).get("choice") == cardanswer.CODE_UPDATE
     said = [r["text"] for r in to_owner_after(m, after)]
-    assert any(t.startswith("Bringing the branch up to date in club-org/tail-api") for t in said)
+    assert any("Bringing the branch up to date in club-org/tail-api" in telegram.visible(t) for t in said)
     assert any(t == f"Merged {PR}" for t in said)
     assert not any(r["meta"].get("ask_request_id") == req.id for r in to_owner_after(m, after))   # no new card
 
@@ -321,7 +321,7 @@ def test_a_failed_approved_write_of_another_kind_is_told_the_same_way(tmp_path):
     assert m.store.get_request(req.id).state == "failed"
     said = to_owner_after(m, mark)
     assert len(said) == 1, [r["text"] for r in said]
-    text = said[0]["text"]
+    text = telegram.visible(said[0]["text"])
     assert text.startswith(failedwrite.header({"tool": CAL}))
     assert "Tried: " in text
     assert "Why: the calendar refused the event: the room is already booked at that time" in text

@@ -1382,18 +1382,19 @@ async def tell(manager: Any, line: str, *, adopted: bool = False, goal_id: Optio
 
 def compose_notice(items: List[Dict[str, Any]]) -> str:
     """The one message for a batch: adoptions first, with one short undo, then the other changes."""
+    from . import ownergate
     adopted = [i["line"] for i in items if i.get("adopted")]
     other = [i["line"] for i in items if not i.get("adopted")]
-    parts: List[str] = []
-    if len(adopted) == 1:
-        parts.append(f"I'm keeping this as a goal: {adopted[0]}")
-    elif adopted:
-        parts.append("I'm keeping these as goals:\n" + "\n".join(f"- {a}" for a in adopted))
-    parts.extend(other)
-    text = "\n".join(parts)
     if adopted:
-        text += "\nUndo: drop that goal."
-    return text
+        head = "A new goal was added for you" if len(adopted) == 1 else f"{len(adopted)} new goals were added for you"
+    else:
+        head = ""
+    rows: List[Any] = [("Goal" if len(adopted) == 1 else "Goals", adopted[0] if len(adopted) == 1 else adopted)]
+    if not head:
+        # Changes alone: laid out from their own words, the first of them the header when it reads as one.
+        return ownergate.relay("\n\n".join(other), "goal")
+    return ownergate.message(head, rows + [("Also", other if len(other) > 1 else "".join(other)),
+                                           ("Undo", "drop that goal")])
 
 
 async def flush_notices(manager: Any) -> None:
@@ -1401,7 +1402,8 @@ async def flush_notices(manager: Any) -> None:
                if not (p.get("goal") and is_dropped(manager.store, p["goal"]))]
     if not pending:
         return
-    await manager.send_to_approver(compose_notice(pending), kind="proactive", unprompted=True, topic="goals")
+    await manager.send_to_approver(compose_notice(pending), kind="proactive", unprompted=True, topic="goals",
+                                   card_kind="goal")
 
 
 # -- the owner's words about goals ------------------------------------------------------------

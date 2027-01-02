@@ -51,7 +51,8 @@ def test_answer_to_a_non_owner_is_held_with_the_exact_text(tmp_path):
     m, sent = make_manager(tmp_path)
     rid = _approved_stranger_request(m, sent)
     assert m.store.get_request(rid).state == "done"
-    assert not [x for x in sent if x[2] == "email"], "nothing reached the stranger"
+    # A line that their message was received may go out on its own; what was written for them never does.
+    assert not [x for x in sent if x[2] == "email" and ANSWER in x[1]], "the answer did not reach the stranger"
     held = _held(m)
     assert len(held) == 1
     h = held[0].status["held_message"]

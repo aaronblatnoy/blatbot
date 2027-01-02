@@ -22,7 +22,7 @@ import pytest
 from inkbox_claude import telegram, tgformat
 from inkbox_claude.gate import (arrive, askcard, cardrules, cardspec, emailcard, originals, prepare, readycard, replydraft,
                                 settings, suggestions as sg)
-from inkbox_claude.gate import scopes as scopes_mod
+from inkbox_claude.gate import ownergate, scopes as scopes_mod
 import source_scan
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import _manager, _recorded, _world  # noqa: F401
@@ -473,7 +473,9 @@ def test_every_card_kind_is_registered_with_the_rules_every_card_keeps():
         # A suggested task's steps are never on its card at rest (they stay in its record).
         assert steps["required"] is (kind in ("email own", "email own result", "email result"))
     assert cardspec.REPLY_HEADING == "I would reply"
-    assert cardspec.validate("access", "", [], []) == ["no header", "no button"]
+    assert {"no header", "no button"} <= set(cardspec.validate("access", "", [], []))
+    for kind in ownergate.KINDS:            # every other message to him: the same rules, and those all messages keep
+        assert set(ownergate.UNIVERSAL) | {"header", "no identifier"} <= set(cardspec.SPECS[kind]["rules"])
     assert {"no header", "no button"} <= set(cardspec.validate("held", "", [], []))
     for kind in ("access", "held"):
         assert "a quoted block" in cardspec.validate(kind, telegram.QUOTE_START + "x" + telegram.QUOTE_END,

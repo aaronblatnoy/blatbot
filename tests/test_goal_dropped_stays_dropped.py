@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude.console import routes
+from inkbox_claude.gate import ownergate
 from inkbox_claude.gate import (askcard, deps, goalbeat, goaldrive, goalmemory, goalplan, goals, goalwork, runguard,
                                 suggestions)
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD
@@ -342,7 +343,7 @@ def test_a_notice_about_it_still_waiting_to_go_out_is_never_sent(m, monkeypatch)
     drop(m, g)
     asyncio.run(goals.flush_notices(m))
     assert m.send_to_approver.await_count == 1
-    assert m.send_to_approver.await_args.args[0] == 'The fair is off track.'
+    assert m.send_to_approver.await_args.args[0] == ownergate.message('The fair is off track')
 
 
 # -- a stopped run that ends late, in the manager -------------------------------------------------------------

@@ -40,6 +40,8 @@ class ScriptedQuery:
         self.captured_options: Any = None
 
     async def __call__(self, prompt, options):
+        if hasattr(prompt, "__anext__"):            # a run that takes words while it goes: its first message
+            prompt = (await prompt.__anext__())["message"]["content"]
         self.captured_prompt = prompt
         self.captured_options = options
         for turn in self.turns:

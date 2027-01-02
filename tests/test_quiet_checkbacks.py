@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from inkbox_claude import telegram
 from inkbox_claude.gate import executor, notify, outcomes, wording
 from test_gate import make_manager
 
@@ -255,7 +256,8 @@ def test_coursework_due_within_36_hours_is_told_once_by_code(tmp_path):
     assert asyncio.run(feeds.tell_due_soon(m, "coursework", items, now)) == 1
     assert len(sent) == 1
     text = sent[0][1]
-    assert text.startswith("Due soon") and "Quiz 20" in text and "Statistics" in text and "\nDue " in text
+    text = telegram.visible(text)
+    assert text.startswith("Due soon: Quiz 20\n") and "Quiz 20" in text and "Statistics" in text and "\nDue: " in text
     # The next poll, and a restart, tell nothing again; another source is never told.
     assert asyncio.run(feeds.tell_due_soon(m, "coursework", items, now + 300)) == 0
     assert asyncio.run(feeds.tell_due_soon(m, "mail", items, now)) == 0

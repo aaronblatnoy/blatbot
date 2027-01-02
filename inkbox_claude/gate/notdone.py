@@ -53,6 +53,8 @@ def reason_lines(req: Any, why: str = "") -> List[str]:
     said = editanswer.closing_words(readycard.prepared(req))
     if said:
         parts = [p.strip() for p in _SENTENCE_RE.split(said) if p.strip()]
+        if len(parts) > 1 and parts[-1].endswith(("…", "...")):
+            parts.pop()         # kept cut short: it ends at a whole sentence
         return parts[:REASON_MAX]
     lines = blockedwrites.not_prepared_lines(req)
     if lines:
@@ -75,6 +77,16 @@ def next_step(req: Any) -> str:
     return what[:1].upper() + what[1:] if what else ""
 
 
+def original_part(req: Any, where: str = "telegram") -> str:
+    """What was asked, in its own words under its own heading, when code read it ("" otherwise)."""
+    from . import readycard
+    try:
+        return readycard.original_text(req, where)
+    except Exception as exc:  # noqa: BLE001 - the reason still goes
+        logger.warning("[ready] #%s its original could not be laid out (%s)", getattr(req, "id", 0), type(exc).__name__)
+        return ""
+
+
 def text(req: Any, why: str = "", *, where: str = "telegram") -> str:
     from . import askcard, cardtemplates, readycard
     bold = askcard._b if where == "telegram" else (lambda x: x)
@@ -86,13 +98,18 @@ def text(req: Any, why: str = "", *, where: str = "telegram") -> str:
         parts.append((ownertext.TRIGGER + ital(line)) if where == "telegram" else line)
     # Labelled, as every piece of a card is (gate/cardspec.py labelled): why it was not done.
     from . import cardspec
+    original = original_part(req, where)
+    if original:
+        parts.append(original)
     parts.append(cardspec.labelled(WHY, "\n".join(reason_lines(req, why)), "telegram" if where == "telegram" else "plain"))
     return "\n\n".join(p for p in parts if p)
 
 
 async def send(manager: Any, req: Any, why: str = "", *, origin: Optional[Dict[str, Any]] = None) -> bool:
     """Send the notice once, exactly as laid out (its separators and marks kept). False when it could not go."""
-    from . import replystyle
+    from . import replystyle, resultjoin
+    if await resultjoin.hold(manager, req, "not done", why=reason_line(req, why)):
+        return True             # one of several things one message asked: said once, on that message's one card
     action = next_step(req)
     meta: Dict[str, Any] = {"origin": dict(origin or {}), "not_done": int(getattr(req, "id", 0) or 0)}
     buttons = None
@@ -101,7 +118,7 @@ async def send(manager: Any, req: Any, why: str = "", *, origin: Optional[Dict[s
         buttons = replystyle.offer_rows(action, "offer:o0")
     try:
         await manager.send_to_approver(text(req, why), kind="proactive", channel="telegram", exact=True,
-                                       buttons=buttons, extra_meta=meta)
+                                       card_kind="not done", buttons=buttons, extra_meta=meta)
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s the not-done notice could not be sent (%s)", getattr(req, "id", 0),

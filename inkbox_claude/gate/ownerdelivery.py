@@ -136,7 +136,9 @@ async def tap(manager, tap):
         session = manager.get(f"tg:{owner}")
         await session.handle_inbound(action, "telegram", {
             "sender": f"telegram:{owner}", "telegram_user_id": owner,
-            "telegram_chat_id": owner, "conversation_kind": "direct"})
+            "telegram_chat_id": owner, "conversation_kind": "direct",
+            # The answer to a question is a reply to that very message, whatever was said since (gate/ownergate.py).
+            **({"reply_to_message_id": str(tap["message_id"])} if meta.get("reply_question") else {})})
         return {"result": "started"}
     if data == "offer:go":
         req, created = manager.store.create_request_once(

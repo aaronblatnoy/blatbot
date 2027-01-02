@@ -11,7 +11,7 @@ import re
 import pytest
 
 from inkbox_claude.telegram import BOLD
-from inkbox_claude.gate import localproof, ownerroute, permprompt
+from inkbox_claude.gate import cardspec, localproof, ownerroute, permprompt
 from tests.test_stale_buttons import Telegram, owner_manager, put, stored, tap
 
 B0, B1 = BOLD
@@ -58,7 +58,7 @@ def test_the_text_names_the_session_and_the_command_and_carries_yes_and_no(env):
                     f"{B0}Command:{B1} echo pineapple")
     assert permprompt.text_of(permprompt.get(env.store, PID)) == telegram_words(text), "the plain form is the same lines"
     assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes", "No"]]
-    assert kw["exact"] and kw["channel"] == "telegram"
+    assert kw["exact"] and kw["channel"] == "telegram" and kw["card_kind"] == "session prompt"
     assert poll(env) == "open"
 
 
@@ -384,6 +384,7 @@ def test_a_question_says_who_asks_then_the_question_then_a_line_each_he_needs(en
     assert permprompt.text_of(permprompt.get(env.store, PID)) == telegram_words(text)
     assert [[b["text"] for b in r] for r in kw["buttons"]] == [["Yes"], ["No"]]
     assert env.tg.edits == [], "it goes as it should read: nothing is put right after"
+    assert kw["card_kind"] == "session question" and cardspec.validate(kw["card_kind"], text, kw["buttons"]) == []
 
 
 def test_a_choice_is_listed_only_when_its_button_does_not_say_it_all(env):

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from inkbox_claude import telegram
 from inkbox_claude.gate import goals, settings
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD
 from inkbox_claude.gate.store import Store
@@ -80,8 +81,8 @@ def test_stated_goal_from_owner_message_is_active_with_one_line_and_undo(manager
     g = asyncio.run(goals.consider_stated(manager, req, model=ask))
     assert g and g['status'] == 'active' and g['set_by'] == 'stated' and g['kind'] == 'standing'
     line = manager.send_to_approver.call_args.args[0]
-    assert line.startswith("I'm keeping this as a goal: The club newsletter goes out every Friday.")
-    assert line.endswith('Undo: drop that goal.') and '#' not in line
+    assert telegram.visible(line).startswith("A new goal was added for you\n\nGoal: The club newsletter goes out every Friday.")
+    assert telegram.visible(line).endswith('Undo: drop that goal') and '#' not in line
     assert manager.send_to_approver.call_args.kwargs['unprompted'] is True
     # Only the message itself was given to the model, as data.
     assert 'newsletter' in ask.calls[0][1]

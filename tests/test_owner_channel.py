@@ -317,7 +317,7 @@ async def test_a_telegram_notice_is_in_the_record_the_next_turn_reads(tmp_path, 
     await m.send_to_approver("Reed replied about the CRM export.", kind="proactive")
     hist = m.store.history(OWNER_THREAD)
     assert [(h["kind"], h["mode"], h["text"]) for h in hist] == [
-        ("outbound", "telegram", "Reed replied about the CRM export.")]
+        ("outbound", "telegram", "Reed replied about the CRM export")], "its words, without the marks it was sent with"
     assert m.store.history(TG) == []
     # His iMessage turn reads that record (session.record_id), so the notice is in its view.
     s = m.get("robin")
@@ -427,7 +427,8 @@ async def test_a_later_result_replaces_its_progress_note_in_place(tmp_path, monk
     monkeypatch.setattr(telegram, "edit_message", edit_message)
     await m.send_to_approver("Still working for Riley, all good", kind="notice", update_key="result:7")
     await m.send_to_approver("Finished late for Riley", kind="late_result", update_key="result:7")
-    assert len(channel.sent) == 1 and edits == [(OWNER_TG, "101", "Finished late for Riley")]
+    assert len(channel.sent) == 1 and [(c, i, telegram.visible(t)) for c, i, t in edits] == [
+        (OWNER_TG, "101", "Finished late for Riley")]
     assert [h["text"] for h in m.store.history(OWNER_THREAD)] == [
         "Still working for Riley, all good", "Finished late for Riley"]
     # Something said in between: the result is a new message, not an edit far up the chat.

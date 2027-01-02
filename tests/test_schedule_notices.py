@@ -148,9 +148,9 @@ async def test_blocked_run_pauses_clears_next_run_and_gives_the_exact_notice(tmp
     notice = sent[-1][1]
     assert notice == (
         'Team chat digest could not run\n\n'
-        'It could not find a team chat in any reachable iMessage, SMS, or Telegram source, so no summary '
+        'Result: It could not find a team chat in any reachable iMessage, SMS, or Telegram source, so no summary '
         'could be produced today. I won\'t retry on my own.\n\n'
-        'Say "let it read your Telegram chats" and I will run it now, or "stop it".'
+        'Note: Say "let it read your Telegram chats" and I will run it now, or "stop it".'
     )
 
     # A later tick must not refire it on its own -- it stays paused with no
@@ -281,8 +281,8 @@ async def test_paused_after_three_notice_whole_string(tmp_path):
         await asyncio.sleep(0)
         activated = m.store.get_schedule(schedule.id)
     assert sent[-1][1] == ('Price watch is paused\n\n'
-                           'Three runs in a row could not finish. The page timed out.\n\n'
-                           'Say "run now" when it is fixed.')
+                           'Result: Three runs in a row could not finish. The page timed out.\n\n'
+                           'Note: Say "run now" when it is fixed.')
 
 
 # ---------------------------------------------------------------------------

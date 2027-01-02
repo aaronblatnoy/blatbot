@@ -235,6 +235,12 @@ OTHER_KINDS = {
 for _kind, _buttons in OTHER_KINDS.items():
     SPECS[_kind] = {"sections": (), "buttons": _buttons,
                     "rules": _EVERY_CARD + (("at least one button",) if _buttons != "none" else ())}
+# Every other message to him, each a declared kind with the rules all of them keep (gate/ownergate.py).
+from . import ownergate  # noqa: E402 - one table of the kinds of message, defined once
+
+for _kind, _what in ownergate.KINDS.items():
+    SPECS[_kind] = {"sections": ownergate.SECTIONS, "buttons": "at least one button" if _what.get("buttons") else "none",
+                    "rules": _EVERY_CARD + ownergate.UNIVERSAL + (("at least one button",) if _what.get("buttons") else ())}
 EMAIL_KINDS = tuple(k for k in SPECS if k.startswith("email "))
 
 # An answer that shows emails (not a card: the run's own words, then each email it shows, laid out by the same code
@@ -1232,6 +1238,11 @@ def permission_blocks(lines: Sequence[str]) -> List[Tuple[int, int]]:
     return out
 
 
+def tg_form(raw: str, kind: str, buttons: Any) -> bool:
+    """The form with marks, whose headings and labels can be read: what goes out on Telegram."""
+    return buttons is not None or _tg().is_card(raw)
+
+
 def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False,
              record: Optional[Dict[str, Any]] = None, held: Optional[Sequence[Dict[str, Any]]] = None,
              unconfirmed: bool = False, reply: Optional[Dict[str, Any]] = None,
@@ -1296,6 +1307,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     if _size(raw) > _tg().CARD_FIT:
         out.append(TOO_LONG)
     out.extend(channel_problems(lines, task=task, reply=reply))
+    if spec["rules"] and "nothing bare" in spec["rules"] and tg_form(raw, kind, buttons):
+        out.extend(ownergate.problems(str(kind), raw, buttons))
     if reply is not None:
         out.extend(reply_problems(kind, raw, reply))
     if tasks_on(buttons, str(kind or "")) > 1 or any(ln.strip() == ALSO for ln in lines):
@@ -2530,6 +2543,16 @@ def derived_only(req: Any, buttons: Any, manager: Any = None) -> Any:
                    ", ".join(taken))
     return kept
 
+def as_sent(req: Any, text: str, buttons: Any) -> str:
+    """The words of a card the console shows, as the check sends them: a kind laid out again from its own words
+    (gate/ownergate.py) reads the same there as on Telegram."""
+    kind = kind_of(req)
+    if kind not in ownergate.KINDS or str(getattr(req, "state", "") or "") not in (
+            "pending", "suggested", "goal_asked", "asked", "goal_proposed"):
+        return text
+    return text if not validate(kind, text, buttons or []) else ownergate.relay(text, kind, buttons=buttons)
+
+
 def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optional[List[str]] = None, *,
             where: str = "telegram", kind: str = "") -> Tuple[str, Any, List[str]]:
     """THE check every card passes before it is sent: (the card to send, its buttons, its files). A card that keeps
@@ -2565,6 +2588,9 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
         raise CardRefused(rid, never)
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
     again = _rebuild(manager, req, kind, where) if req is not None else None
+    if again is None and kind in ownergate.KINDS and where == "telegram":
+        # A kind of message with no record of its own to build from: laid out again from its own words, every one kept.
+        again = (ownergate.relay(text, kind, buttons=buttons), buttons)
     if again is None and not is_email_kind(kind) and reply is None:
         # No builder for this kind yet: the parts every card refuses are taken out of it.
         again = (_plain_parts(text), buttons if where == "telegram" else None)

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from inkbox_claude import telegram
 from inkbox_claude.gate import meetlinks, settings
 from inkbox_claude.gate.manager import GateSessionManager
 from inkbox_claude.gate.store import Store
@@ -172,7 +173,7 @@ def test_fires_once_five_minutes_before(env):
     assert len(sends(env)) == 1
     call = sends(env)[0]
     text = call.args[0]
-    assert text == f'Weekly sync at 10:00 AM\n{ZOOM}'
+    assert telegram.visible(text) == f'Weekly sync at 10:00 AM\n\nLink: {ZOOM}'
     assert call.kwargs['buttons'] == [[{'text': 'Join Zoom', 'url': ZOOM}]]
     assert call.kwargs['exact'] is True
     sent_at = env.clock['now']
@@ -200,7 +201,7 @@ def test_a_moved_meeting_is_reminded_at_its_new_time(env):
     assert sends(env) == []
     run_until(env, T + 3600)
     assert len(sends(env)) == 1
-    assert sends(env)[0].args[0].startswith('Weekly sync at 11:00 AM')
+    assert telegram.visible(sends(env)[0].args[0]).startswith('Weekly sync at 11:00 AM')
 
 
 def test_a_meeting_moved_earlier_into_the_lead_is_sent_at_once(env):
@@ -209,7 +210,7 @@ def test_a_meeting_moved_earlier_into_the_lead_is_sent_at_once(env):
     env.cal.put(ev(location=ZOOM, start=T - 3 * 60))   # now starts in three minutes
     run_until(env, env.clock['now'] + meetlinks.REFRESH_S)
     assert len(sends(env)) == 1
-    assert sends(env)[0].args[0].startswith('Weekly sync at 9:57 AM')
+    assert telegram.visible(sends(env)[0].args[0]).startswith('Weekly sync at 9:57 AM')
 
 
 def test_a_cancelled_meeting_is_not_sent(env):
@@ -327,7 +328,7 @@ def test_dry_run_counts_and_renders_without_sending(env):
     found = asyncio.run(ml.upcoming(days=1))
     assert [m.event_id for m in found] == ['evt1', 'e2']
     text, buttons = meetlinks.render(found[0], 'telegram', found[0].start - 300)
-    assert text == f'Weekly sync at 10:00 AM\n{ZOOM}' and buttons[0][0]['url'] == ZOOM
+    assert telegram.visible(text) == f'Weekly sync at 10:00 AM\n\nLink: {ZOOM}' and buttons[0][0]['url'] == ZOOM
     assert sends(env) == []
 
 

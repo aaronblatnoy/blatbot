@@ -120,7 +120,7 @@ def prepared_rows(m, like='%'):
 
 
 def told(m):
-    return [c.args[0] for c in m.send_to_approver.call_args_list if str(c.args[0]).startswith('Due soon')]
+    return [c.args[0] for c in m.send_to_approver.call_args_list if telegram.visible(str(c.args[0])).startswith('Due soon')]
 
 
 def run_assignment(m, req, files, *, ready=READY_A):
@@ -262,7 +262,7 @@ def test_an_assignment_that_cannot_be_prepared_gets_the_notice_with_why(manager,
     assert prepared_rows(manager) == []
     manager.execute.assert_not_awaited()
     out = told(manager)
-    assert len(out) == 1 and out[0].endswith('Not prepared by me: ' + why)
+    assert len(out) == 1 and telegram.visible(out[0]).endswith('Not prepared by me: ' + why)
     poll(manager, [item], now + 600)
     assert len(told(manager)) == 1                  # once
 
@@ -277,7 +277,7 @@ def test_a_run_that_stops_without_the_submission_is_told_with_its_reason(manager
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id),
                                {'ok': True, 'raw': 'Read the course site.\nNot prepared: no directions on the site.'}))
     out = told(manager)
-    assert len(out) == 1 and out[0].endswith('Not prepared by me: No directions on the site.')
+    assert len(out) == 1 and telegram.visible(out[0]).endswith('Not prepared by me: No directions on the site.')
     row = schoolwork.row(manager.store, schoolwork.ident(item))
     assert row['state'] == schoolwork.FAILED
     assert not [c for c in manager.send_to_approver.call_args_list if c.kwargs.get('ask')]   # no card
@@ -330,7 +330,7 @@ def test_a_missing_file_never_goes_out_on_a_card(manager, monkeypatch, tmp_path)
     row = schoolwork.row(manager.store, schoolwork.ident(item))
     assert row['state'] == schoolwork.FAILED and 'missing' in row['detail']['reason']
     out = told(manager)
-    assert len(out) == 1 and 'Not prepared by me: Its file was missing, empty or unreadable.' in out[0]
+    assert len(out) == 1 and 'Not prepared by me: Its file was missing, empty or unreadable.' in telegram.visible(out[0])
 
 
 # ---------------------------------------------------------------------------------------------

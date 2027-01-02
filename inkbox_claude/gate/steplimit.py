@@ -148,7 +148,8 @@ async def hold(manager: Any, req: Any, status: Dict[str, Any], session: Any = No
         except Exception:  # noqa: BLE001
             pass
     logger.info("[steplimit] #%s stopped early (%s); asking Keep going / Stop here", req.id, reason)
-    await manager.send_to_approver(headline(req, reason), kind="approval", buttons=buttons(req.id), about=req)
+    await manager.send_to_approver(headline(req, reason), kind="approval", buttons=buttons(req.id), about=req,
+                                   card_kind="step limit")
 
 
 async def decide(manager: Any, req: Any, action: str) -> bool:

@@ -304,7 +304,11 @@ def _u16(text: str) -> int:
 def entities(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     """(plain text, Telegram entities) for a reply written with <b>, <i> and <blockquote>.
     Any other "<" stays as written. An unclosed tag closes at the end; a stray closing tag
-    is dropped. HTML escapes (&amp; &lt; &gt;) are read as the characters they stand for."""
+    is dropped. HTML escapes (&amp; &lt; &gt;) are read as the characters they stand for. A message laid out with a
+    card's marks (a photo's caption) is read the same way; a link there is its words and its address."""
+    from .. import telegram
+    if telegram.is_card(text):
+        text = telegram.to_html(telegram._LINK_RE.sub(lambda m: f"{m.group(2)} ({m.group(1)})", str(text)))
     out: List[str] = []
     ents: List[Dict[str, Any]] = []
     open_at: Dict[str, List[int]] = {}

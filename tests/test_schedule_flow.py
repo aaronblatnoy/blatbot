@@ -285,7 +285,7 @@ async def test_three_consecutive_incomplete_runs_pause_it(tmp_path):
         current = m.store.get_schedule(schedule.id)
 
     assert current.state == "paused"
-    assert "is paused\n\nThree runs in a row could not finish." in sent[-1][1]
+    assert "is paused\n\nResult: Three runs in a row could not finish." in sent[-1][1]
 
 
 @pytest.mark.asyncio

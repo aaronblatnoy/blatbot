@@ -1104,6 +1104,8 @@ def mark_of(d: Dict[str, Any], origin: Optional[Dict[str, Any]]) -> Dict[str, An
         out["response"] = d["response"]
     if d.get("replaces_card"):
         out["replaces"] = int(d["replaces_card"])
+    if len(d.get(asks.PARTS) or []) > 1:
+        out["parts"] = list(d[asks.PARTS])          # every task made from this one message (gate/resultjoin.py)
     if v.get("action_dropped"):
         out["work_not_done"] = str(v.get("action_why") or "it cannot be done from here")
         out["asked"] = str(v["action_dropped"])     # what it asks for (the suggestion record's asked)
@@ -1164,15 +1166,58 @@ async def remind(manager: Any, source: str, d: Dict[str, Any], *, origin: Option
             return "reminder", REMIND_SET
         except Exception as exc:  # noqa: BLE001 - never lost: told now instead
             logger.warning("[arrive] %s: its reminder could not be set (%s); told now", d["ref"], type(exc).__name__)
-    head = f"{who} asked you to {what[:1].lower() + what[1:]}"
-    when_said = f"\n\nWhen: {due.astimezone(suggestions.TZ).strftime('%a %b %-d, %-I:%M %p')}" if due is not None else ""
+    when_said = due.astimezone(suggestions.TZ).strftime('%a %b %-d, %-I:%M %p') if due is not None else ""
     try:
-        await manager.send_to_approver(f"{head}.{when_said}", kind="proactive", channel="telegram",
+        await manager.send_to_approver(told_text(source, d, who, what, when_said), kind="proactive", channel="telegram",
+                                       card_kind="told", exact=True,
                                        extra_meta={"origin": dict(origin or {}), "feed_source": source})
     except Exception as exc:  # noqa: BLE001
         logger.warning("[arrive] %s: the reminder could not be sent (%s)", d["ref"], exc)
         return "failed", "the reminder could not be sent"
     return "reminder", REMINDED.format(who=who)
+
+
+def told_text(source: str, d: Dict[str, Any], who: str, what: str, when: str = "") -> str:
+    """What somebody asked him to do or to know, laid out like every card: who asked, where and when, their own words
+    under their heading, then the thing itself and its time."""
+    from . import askcard, cardrules, cardspec, channels, originals, ownergate
+    item = d["item"]
+    words = (what[:1].lower() + what[1:]).split()
+    room = max(3, cardrules.HEADER_MAX_WORDS - 3 - len(who.split()))
+    if len(words) > room:
+        words = words[:room]
+        while len(words) > 2 and words[-1].casefold().strip(".,;:'’") in cardrules._DANGLING | {"his", "her", "its", "they"}:
+            words.pop()
+    head = f"{who} asked you to {' '.join(words).rstrip('.,;:')}"
+    original = place = ""
+    try:
+        ch = channels.of(source, item)
+        place = ch.word if ch is not None else ""
+        att = originals.chat_original(source, item) if source in prepare.CHAT_SOURCES else None
+        orig = cardspec.original_of(source, item, att, d.get("facts"))
+        original = cardspec.original_block(orig, "telegram")
+        place = (att or {}).get("place") or place
+    except Exception as exc:  # noqa: BLE001 - what was asked still goes, without its original
+        logger.warning("[arrive] %s: its original could not be laid out (%s)", d.get("ref"), type(exc).__name__)
+    line = " · ".join(x for x in (who, str(place or ""), askcard.short_when(item.get("when")) if item.get("when") else "")
+                      if x)
+    return ownergate.message(head, [("To do", what[:1].upper() + what[1:]), ("When", when)], source=line,
+                             original=original)
+
+
+def info_text(infos: List[Dict[str, Any]]) -> str:
+    """Arriving items worth knowing: one labelled line each, who it is from, then what it says."""
+    from . import ownergate
+    rows: List[Tuple[str, Any]] = []
+    for d in infos[:INFO_MAX]:
+        f = d["facts"]
+        who = ownertext.one_line(str(f.get("from") or f.get("source") or "New"), 50).rstrip(":")
+        what = f.get("subject") or ownertext.one_line(f.get("says") or "", 120)
+        note = ownertext.one_line(str(d.get("why") or ""), 200)
+        rows.append((who, ". ".join(x.rstrip(".") for x in (str(what), note) if x)))
+    head = f"{rows[0][0]} sent something worth knowing" if len(rows) == 1 else \
+        f"{len(rows)} new things are worth knowing"
+    return ownergate.message(head, rows)
 
 
 def _info_line(d: Dict[str, Any]) -> str:
@@ -1493,12 +1538,18 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             if card:
                 out["cards"].append(card)
 
+    from . import resultjoin
+    for parts in {tuple(d.get(asks.PARTS) or ()) for d in split}:
+        if len(parts) > 1:
+            await resultjoin.settle(manager, list(parts))       # one that never became a run keeps nobody waiting
+
     if infos:
         lines = [_info_line(d) for d in infos][:INFO_MAX]
         text = "\n".join(lines)
         if notify.allowed("feeds"):
             try:
-                await manager.send_to_approver(text, kind="proactive", topic="feeds", channel="telegram",
+                await manager.send_to_approver(info_text(infos), kind="proactive", topic="feeds", channel="telegram",
+                                               card_kind="news", exact=True,
                                                extra_meta={"origin": dict(origin or {}), "feed_source": source})
                 outcome = "info"
             except Exception as exc:  # noqa: BLE001
