@@ -12,6 +12,7 @@ from inkbox_claude.gate import consolechat, workstreams
 from inkbox_claude.gate.manager import CONSOLE_CHAT, GateSession, OWNER_THREAD
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from tests.test_gate import make_manager
+from tests.quiet import until_quiet
 
 META = {"sender": CONSOLE_CHAT, "_console_owner": True}
 
@@ -19,7 +20,7 @@ META = {"sender": CONSOLE_CHAT, "_console_owner": True}
 def turn(m, text, meta=None):
     async def go():
         await m.get(CONSOLE_CHAT).handle_inbound(text, "console", dict(meta or META))
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
 
 

@@ -18,6 +18,7 @@ from inkbox_claude.gate import ownertext
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from inkbox_claude.gate.scopes import SCOPES, tools_for
 from inkbox_claude.gate.store import Request, Store, sha256
+from tests.quiet import until_quiet
 
 APPROVER_CONV = "conv-robin"
 
@@ -151,7 +152,7 @@ def test_robin_yes_runs_exact_prompt_and_reports(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("yes", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.ran == [rid]
     assert m.store.get_request(rid).state == "done"
@@ -171,7 +172,7 @@ def test_robin_no_rejects_and_router_may_reply(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound(f"#{rid} no", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(rid).state == "rejected"
     assert m.executor.ran == []
@@ -192,7 +193,7 @@ def test_robin_edit_reshows_then_runs_edited(tmp_path):
                    for x in sent if x[2] == "imessage")
         assert "P2 instead" in m.store.get_request(rid).prompt
         await m.get("robin").handle_inbound(f"#{rid} yes", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(rid).state == "done" and m.executor.ran == [rid]
 
@@ -213,7 +214,7 @@ def test_robin_direct_request_skips_gate(tmp_path):
     m.router.next = RouterOutput(reply="On it.", request=RouterRequest(prompt="P", scopes=["calendar"], summary="s"))
     async def go():
         await m.get("robin").handle_inbound("book it", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.ran and m.store.pending() == []
 
@@ -276,7 +277,7 @@ def test_request_approval_and_result_are_on_the_ledger(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("yes", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     mem = m.store.task_memory("c1", is_approver=False)
     assert "approved" in mem and "done (#%d): book chat -> did it" % rid in mem and "state: done" in mem
@@ -294,7 +295,7 @@ def test_robin_follow_up_hours_later_sees_candidates_ledger(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("book the cand chat", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     mem_robin = m.router.calls[-1]["task_memory"]
     assert "inbound: free wed 3pm" in mem_robin  # candidate thread visible from Robin's thread
@@ -404,7 +405,7 @@ def test_executor_receives_the_persons_ledger(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("yes", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert "Cand Idate" in m.executor.context and f"request (#{rid}): look up" in m.executor.context
 
@@ -452,7 +453,7 @@ def test_phone_robin_trusted_runs_immediately(tmp_path):
 
     async def go():
         await m.get("p1").handle_inbound("email bob for me", "voice", voice_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.ran and not m.store.pending()
 
@@ -623,7 +624,7 @@ def test_street_noise_blip_does_not_interrupt_but_real_speech_does(monkeypatch):
         await rt._openai_to_inkbox_pump(openai_ws=oa, inkbox_ws=ib, state=state,
                                         config=rt.RealtimeConfig(gate_mode=True), meta=meta,
                                         on_agent_consult=consult)
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     cancels = [x for x in oa.sent if x.get("type") == "response.cancel"]
     clears = [x for x in ib.sent if x.get("event") == "clear"]
@@ -946,7 +947,7 @@ def test_jev_scopes_replace_router_scopes_and_executor_gets_them(tmp_path):
                                                        scopes=["calendar"], summary="close form"))
     async def go():
         await m.get("robin").handle_inbound("close the lakeside form", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     r = m.store.get_request(1)
     eligible = {sc for sc in gm.SCOPES if not sc.startswith("vault:") and sc not in gm.NO_AUTOMATIC_SCOPES}
@@ -970,7 +971,7 @@ def test_claude_gets_the_source_not_a_paraphrase(tmp_path):
                                  request=RouterRequest(prompt="DEEPSEEK PARAPHRASE", scopes=["calendar"], summary="move call"))
     async def go():
         await m.get("robin").handle_inbound("push my tuesday 6pm with sam to 7", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     r = m.store.get_request(1)
     assert "DEEPSEEK PARAPHRASE" not in r.prompt
@@ -1065,7 +1066,7 @@ def test_jev_first_new_task_titled_by_router_scopes_fallback_when_undecided(tmp_
     m.router.next = RouterOutput(reply=None, task="new", task_title="Book lunch with Sam Rivera")
     async def go():
         await m.get("robin").handle_inbound("book lunch with sam rivera tomorrow", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     r = m.store.get_request(1)
     assert r.summary == "Book lunch with Sam Rivera"
@@ -1099,7 +1100,7 @@ def test_jev_first_follow_up_inherits_task_scopes(tmp_path):
     m.router.next = RouterOutput(reply="On it.", task=f"T{t['id']}")
     async def go():
         await m.get("robin").handle_inbound("try again.", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     r = m.store.get_request(2)
     assert "lakeside_site_read" in r.scopes and "web" in r.scopes
@@ -1161,7 +1162,7 @@ def test_message_during_a_running_request_does_not_start_a_second_one(tmp_path):
         assert len(m.router.calls) == calls_before                 # no model call for this reply
         m.router.next = RouterOutput(reply="Done: 47%.", task="T1")  # the result phrasing
         m.executor.release.set()
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1).state == "done"
     assert len(m.executor.ran) == 1
@@ -1187,7 +1188,7 @@ def test_message_during_a_run_that_cannot_take_it_is_not_claimed_as_added(tmp_pa
         await m.executor.started.wait()
         await s.handle_inbound("it's in the Fall 2026 responses sheet", "imessage", approver_meta())
         m.executor.release.set()
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     # Nothing was handed to the run, so no "adding that" is claimed.
     assert "Got it, adding that." not in [t for _, t, *_ in sent]
@@ -1205,7 +1206,7 @@ def test_steer_never_widens_the_runs_scopes(tmp_path):
         await m.executor.started.wait()
         await s.handle_inbound("also send an email with the numbers to bob", "imessage", approver_meta())
         m.executor.release.set()
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert getattr(m.executor, "steers", []) == []
     assert "Got it, adding that." not in [t for _, t, *_ in sent]
@@ -1388,7 +1389,7 @@ def test_escalation_to_claude_produces_exactly_one_response(tmp_path):
     m.router.next_note = RouterOutput(reply="There are 40 rows.", task="T1")
     async def go():
         await m.get("robin").handle_inbound("how many rows?", "imessage", approver_meta())
-        await asyncio.sleep(0.15)
+        await until_quiet()
     asyncio.run(go())
     r = m.store.get_request(1)
     assert r.state == "done" and r.status["escalated"] is True and m.jev_agent.ran == 1 and m.executor.ran == [1]
@@ -1412,7 +1413,7 @@ def test_stale_running_request_does_not_block_the_thread(tmp_path):
                                  request=RouterRequest(prompt="do new", scopes=["calendar"], summary="New work"))
     async def go():
         await m.get("robin").handle_inbound("do the new thing", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(old.id + 1) is not None and m.executor.ran == [old.id + 1]
 
@@ -1429,7 +1430,7 @@ def test_reply_alongside_a_request_must_be_an_acknowledgement(tmp_path):
     m.router.next_note = RouterOutput(reply="No number on file, only the email.", task="T1")
     async def go():
         await m.get("robin").handle_inbound("are you able to message his phone number?", "imessage", approver_meta())
-        await asyncio.sleep(0.15)
+        await until_quiet()
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert outbound == ["No number on file, only the email."]        # one answer, from the run
@@ -1465,7 +1466,7 @@ def test_request_turn_gets_one_ack_then_one_answer_both_linked(tmp_path):
     m.router.next_note = RouterOutput(reply="40 rows.", task="T1")
     async def go():
         await m.get("robin").handle_inbound("how many rows?", "imessage", approver_meta())
-        await asyncio.sleep(0.15)
+        await until_quiet()
     asyncio.run(go())
     roles = _roles(m)
     assert [(r[1], r[2]) for r in roles] == [("ack", "On it."), ("answer", "40 rows.")]
@@ -1505,7 +1506,7 @@ def test_escalation_hands_claude_the_agents_findings(tmp_path):
     m.router.next_note = RouterOutput(reply="Found it.", task="T1")
     async def go():
         await m.get("robin").handle_inbound("find x", "imessage", approver_meta())
-        await asyncio.sleep(0.15)
+        await until_quiet()
     asyncio.run(go())
     assert "Found: X (ID: 1ABC)" in m.executor.prior
 
@@ -1534,7 +1535,7 @@ def test_ungrounded_result_reply_is_rewritten_or_replaced(tmp_path):
     m.router.route = route
     async def go():
         await m.get("robin").handle_inbound("who is the SREG president?", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert outbound[-1].startswith("The search lists Cand Idate and Sam Rivera")
@@ -1583,7 +1584,7 @@ def test_result_rewrite_starts_while_first_grounding_judge_is_running(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("who is the SREG president?", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
 
     asyncio.run(go())
 
@@ -1605,7 +1606,7 @@ def test_still_ungrounded_reply_falls_back_to_the_raw_result(tmp_path):
     m.router.next_note = RouterOutput(reply="The president is Jamie Rivera.", task="T1")
     async def go():
         await m.get("robin").handle_inbound("who is the president?", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert outbound[-1].startswith("Found 2 matches for President") and "Cand Idate: Co-President" in outbound[-1]
@@ -1626,7 +1627,7 @@ def test_long_unverified_result_sends_the_rewrite_not_a_dump(tmp_path):
     m.router.next_note = RouterOutput(reply="Open slots Thursday: 11:00, 12:30, 3:00.", task="T1")
     async def go():
         await m.get("robin").handle_inbound("what slots are open thursday?", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     last = [t for _, t, *_ in sent][-1]
     # Twice unsupported: the drafted answer is not passed off as fact, and the tool output is
@@ -1920,7 +1921,7 @@ def test_destructive_call_asks_the_owner_and_runs_only_on_yes(tmp_path):
         assert len(ask) == 1 and "Sam Rivera and Lakeside at HVC (Quant)" in ask[0]
         assert m.store.get_request(1).state == "pending"
         await s.handle_inbound("#1 yes", "imessage", approver_meta())
-        await asyncio.sleep(0.15)
+        await until_quiet()
     asyncio.run(go())
     assert performed == [("mcp__lakeside-drive__manage_event", {"action": "delete", "event_id": "evt_QUANT01"})]
     assert m.store.get_request(1).state == "done"
@@ -1961,7 +1962,7 @@ def test_owner_requests_get_jev_scopes_plus_likely_writes_only(tmp_path):
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="x")
     async def go():
         await m.get("robin").handle_inbound("cancel felix's edu interview", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     scopes = set(m.store.get_request(1).scopes)
     eligible = {sc for sc in gm.SCOPES if not sc.startswith("vault:") and sc not in gm.NO_AUTOMATIC_SCOPES}
@@ -1980,7 +1981,7 @@ def test_a_request_nobody_could_act_on_asks_instead_of_running(tmp_path):
     m.router.next = RouterOutput(reply="What would you like me to check?", task="new", task_title="x")
     async def go():
         await m.get("robin").handle_inbound("blatbot, could you please check", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1) is None
     assert m.router.calls and m.router.calls[0].get("ask") is True
@@ -2103,7 +2104,7 @@ def test_a_run_stopped_for_want_of_a_scope_gets_it_once(tmp_path):
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="x")
     async def go():
         await m.get("robin").handle_inbound("when is deliverable 2 due", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     assert len(runs) == 1, "the owner's run already has everything, so it never hits the wall"
     assert "brightspace_read" in runs[0]
@@ -2128,7 +2129,7 @@ def test_a_run_that_calls_no_tool_is_not_done(tmp_path):
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="x")
     async def go():
         await m.get("robin").handle_inbound("what is due this week", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     assert len(tries) == 2, "it should be told to go and actually look, once"
     assert "returned without using a tool" in tries[1]
@@ -2322,7 +2323,7 @@ def test_a_reply_that_commits_to_the_work_runs_it(tmp_path):
     m.router.next = RouterOutput(reply="On it. I will pull the sheet and rank them.", task="new", task_title="x")
     async def go():
         await m.get("robin").handle_inbound("yes", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1) is not None, "a reply that says it is doing the work must run it"
 
@@ -2338,7 +2339,7 @@ def test_a_clear_request_still_runs(tmp_path):
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="x")
     async def go():
         await m.get("robin").handle_inbound("what is on my calendar tomorrow", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1) is not None
     assert m.router.calls[0].get("ask") is False
@@ -2488,7 +2489,7 @@ def test_owner_exact_tie_in_grey_band_still_leans_to_action(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("check something", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1) is not None
     assert m.executor.ran == [1]
@@ -2519,7 +2520,7 @@ def test_still_ungrounded_reply_to_a_stranger_never_leaks_the_raw_result(tmp_pat
 
     async def go():
         await m.get("robin").handle_inbound("yes", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(rid).state == "failed"
     outbound = [t for _, t, mode, *_ in sent if mode == "email"]
@@ -2570,7 +2571,7 @@ def test_second_usage_limit_failure_on_text_is_held_and_told_once(tmp_path):
 
     async def go():
         await m.get("robin").handle_inbound("what's on my schedule", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert any(wording_mod.is_usage_limit_failure({"error": x[1]}) or "usage limit" in x[1].lower() for x in sent)
 
@@ -2579,7 +2580,7 @@ def test_second_usage_limit_failure_on_text_is_held_and_told_once(tmp_path):
 
     async def go2():
         await m.get("robin").handle_inbound("send the report to Bob", "imessage", approver_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go2())
     told = [x for x in sent if "usage limit" in x[1].lower()]
     assert len(told) == 1, f"one line for the whole window, got {told}"
@@ -2931,7 +2932,7 @@ def test_a_message_for_another_bot_is_never_picked_up_after_a_failed_run(tmp_pat
                                         "text": "@sidekick_bot what is desmond's email?"})
         m.executor.release.set()
         await run
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(req.id).state == "failed"
     assert m.store.get_request(req.id + 1) is None, "an overheard line must not become a Blatbot request"
@@ -3006,7 +3007,7 @@ def test_a_stopped_runs_ask_is_carried_into_the_message_that_stopped_it(tmp_path
         await m.executor.started.wait()
         await s.handle_inbound("see my messages", "imessage", approver_meta())
         m.executor.release.set()
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert m.store.get_request(1).state in ("rejected", "stopped", "cancelled", "failed")
     last = m.router.calls[-1]

@@ -22,23 +22,27 @@ def unchanged(actual, expected):
     assert not added and not stale, f'New or changed boundaries: {added}\nStale exceptions: {stale}'
 
 
+@pytest.mark.slow
 def test_channel_calls_only_from_sender_or_existing_exception(source):
     actual = {k: v for k, v in source['channel'].items() if k.split(' -> ')[0] not in SENDER}
     unchanged(actual, BASELINE['channel'])
 
 
+@pytest.mark.slow
 def test_inbound_dispatch_only_from_inbox_or_existing_exception(source):
     actual = {k: v for k, v in source['inbound'].items()
               if k.split(' -> ')[0] != 'inkbox_claude/gate/inbox.py::Inbox._drain'}
     unchanged(actual, BASELINE['inbound'])
 
 
+@pytest.mark.slow
 def test_old_judgments_have_no_new_callers(source):
     # Conservative: includes group and lifecycle callers, rather than silently declaring
     # their shared methods unreachable from an owner turn.
     unchanged(source['old'], BASELINE['old'])
 
 
+@pytest.mark.slow
 def test_message_deciders_have_no_new_entry_points(source):
     unchanged(source['decisions'], BASELINE['decisions'])
 
@@ -53,6 +57,7 @@ PRESS_HANDLERS = ('inkbox_claude/gate/askcard.py::', 'inkbox_claude/console/api.
 ANSWER_CONSUMER = 'inkbox_claude/gate/cardanswer.py::'
 
 
+@pytest.mark.slow
 def test_card_answers_are_carried_out_only_from_their_inbox_event(source):
     direct = {k: v for k, v in source['carry'].items() if k.startswith(PRESS_HANDLERS)}
     assert not direct, f'A press handler carries out an answer itself instead of writing its event: {direct}'
@@ -133,6 +138,7 @@ def test_outbox_facade_is_not_a_channel_transport():
     assert not scan.rows['channel']
 
 
+@pytest.mark.slow
 def test_sender_exceptions_still_name_existing_functions():
     _, _, functions = inventory()
     assert not SENDER - functions.keys(), f'Stale sender exceptions: {SENDER - functions.keys()}'

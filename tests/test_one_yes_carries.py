@@ -449,6 +449,7 @@ def test_the_start_work_path_never_lets_a_carry_decision_run(monkeypatch, tmp_pa
     assert "steps" not in req.status[carry.KEY] and req.status[carry.KEY]["count"] == 0
 
 
+@pytest.mark.slow
 def test_every_call_of_permhook_decide_handles_carry():
     """A new caller of permhook.decide must run carry.confirm on a "carry" decision, or call
     permhook.decide_unjudged, which refuses it. This fails when one appears that does neither."""

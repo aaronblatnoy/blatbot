@@ -20,6 +20,7 @@ from inkbox_claude.gate import ownertext
 from inkbox_claude.gate.router import RouterOutput
 
 from test_gate import APPROVER_CONV, FakeExecutor, FakeRouter, approver_meta
+from tests.quiet import until_quiet
 
 GROUP_MSG = (
     "[inkbox:group_imessage conversation_id=90321a75-0000-4000-8000-000000000001 from=+15595550100 "
@@ -72,7 +73,7 @@ def provider_id_of(m, req_id):
 
 async def robin(m, text, **extra):
     await m.get("robin").handle_inbound(text, "imessage", {**approver_meta(), **extra})
-    await asyncio.sleep(0.05)
+    await until_quiet()
 
 
 def test_the_ask_is_who_where_their_words_and_one_line(tmp_path):
@@ -224,7 +225,7 @@ def test_on_telegram_a_reply_to_the_ask_answers_it(tmp_path):
         await m.get("tg:777").handle_inbound("yes", "telegram", {
             "sender": "telegram:777", "telegram_user_id": "777", "telegram_chat_id": "777",
             "conversation_kind": "direct", "reply_to_message_id": pid})
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.ran == [req.id] and m.store.get_request(other.id).state == "pending"
 

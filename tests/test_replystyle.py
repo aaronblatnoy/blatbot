@@ -6,6 +6,7 @@ import types
 
 from inkbox_claude import telegram
 from inkbox_claude.gate import executor, outcomes, replystyle
+from tests.quiet import until_quiet
 
 # A long answer of the kind this shapes (names are the test's own).
 BLOB = (
@@ -164,7 +165,7 @@ def test_owner_answer_from_a_claude_run_is_its_own_words_not_the_writer(tmp_path
 
     async def go():
         await m.get("robin").handle_inbound("what about from emails?", "imessage", approver_meta())
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert "WRITER REWRITE" not in outbound

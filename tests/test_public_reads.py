@@ -16,6 +16,7 @@ from inkbox_claude.gate.store import Request
 from test_follow_up_joins import JudgePicker
 from test_gate import FakeExecutor
 from test_group_plain_talk import OWNER_TG, _group_meta, _manager
+from tests.quiet import until_quiet
 
 ASK = "how does the assistant work"
 ANSWER = "Dana, it reads a message, looks up what it needs and answers."
@@ -94,7 +95,7 @@ async def say(m, text, user="4242", name="Dana Ruiz", group=True):
         await asyncio.sleep(0.01)
         if all(r.state not in ("approved", "running") for r in rows(m)):
             break
-    await asyncio.sleep(0.3)        # the run is over; what it found is still on its way to the person who asked
+    await until_quiet()        # the run is over; what it found is still on its way to the person who asked
 
 
 def teammate(m, user="4242", held=("memory_read",)):

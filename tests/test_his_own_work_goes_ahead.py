@@ -60,6 +60,7 @@ def test_writes_he_set_to_ask_still_ask(table, monkeypatch):
     assert ask(name)[0] == "defer"
 
 
+@pytest.mark.slow
 def test_every_tool_the_seeding_calls_a_read_or_a_write_runs_in_his_own_request():
     """Over the whole made-up registry: the class the table would hold is the only thing that can hold a call of his."""
     held = []

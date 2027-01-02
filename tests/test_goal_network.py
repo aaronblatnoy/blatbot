@@ -132,6 +132,7 @@ def test_the_heartbeat_starts_every_ready_step_it_may_not_only_the_next(ev, inbo
 
 # -- the one gate, everywhere goal work starts --------------------------------------------------------------------
 
+@pytest.mark.slow
 def test_every_place_that_starts_goal_work_passes_the_one_gate():
     """A deterministic walk of the source: work on a goal's activity is created in exactly two places (a goal event,
     goalwork.start_event; an activity's prepared run, goalbeat.start_run with activity), each calls goals.may_start

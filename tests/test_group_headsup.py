@@ -18,6 +18,7 @@ from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from tests.test_notify_quiet import SWITCHES
 from inkbox_claude.gate.manager import OWNER_THREAD
 from tests.test_owner_channel import TG, build
+from tests.quiet import until_quiet
 
 GROUP = "tg:-100"
 BOT = "xy_blatbot"
@@ -69,8 +70,7 @@ def to_group(channel):
 
 async def say(m, body, meta):
     await m.get(GROUP).handle_inbound(body, "telegram", meta)
-    for _ in range(20):
-        await asyncio.sleep(0.05)
+    await until_quiet()
 
 
 # --- the one message --------------------------------------------------------------------------------
@@ -140,7 +140,7 @@ async def test_robin_asking_in_a_group_is_not_told_about_his_own_request(tmp_pat
     s = m.get(GROUP)
     meta = group_meta(user="700100")
     await s.handle_inbound(MENTION, "telegram", meta)
-    await asyncio.sleep(0.3)
+    await until_quiet()
     assert [x for x in to_owner(channel) if "headsup_for" in x[2]] == []
     await m.close_all()
 

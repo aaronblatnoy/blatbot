@@ -10,6 +10,7 @@ from inkbox_claude import telegram
 from inkbox_claude.gate import cardtemplates, followbuttons, steplimit
 from tests.test_followup_phrases import _base_manager
 from tests.test_restored_private_chat import _last_message_there
+from tests.quiet import until_quiet
 
 OWNER = "42"
 
@@ -180,7 +181,7 @@ def test_stop_here_ends_the_request_and_runs_nothing(tmp_path, monkeypatch):
         _, text, _, _ = _card(m, sent)
         assert "same step repeated" in telegram.visible(text)
         assert (await followbuttons.tap(m, _tap(m, monkeypatch, req, "stop")))["result"] == "handled"
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert len(m.executor.calls) == 1
     done = m.store.get_request(req.id)

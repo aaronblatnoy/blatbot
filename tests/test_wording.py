@@ -156,6 +156,7 @@ import asyncio
 from inkbox_claude.gate.manager import OWNER_THREAD
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from tests.test_gate import make_manager, voice_meta, approver_meta, ROBIN_PHONE
+from tests.quiet import until_quiet
 
 
 def _phone_manager(tmp_path, *, trust, active):
@@ -178,7 +179,7 @@ def test_failed_voice_request_after_hangup_sends_once_and_stores_once(tmp_path):
 
     async def go():
         await m.get("p1").handle_inbound("deploy the app for me", "voice", voice_meta())
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
 
     result_sends = [row for row in sent if "Coolify connection failed" in row[1]]
@@ -246,7 +247,7 @@ def test_progress_reply_during_a_run(tmp_path):
         await m.executor.started.wait()
         await s.handle_inbound("are you working on it?", "imessage", approver_meta())
         m.executor.release.set()
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert outbound[0] == "On it."

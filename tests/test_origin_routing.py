@@ -24,6 +24,7 @@ from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from tests.test_gate import approver_meta
 from tests.test_group_ask import GROUP, GROUP_ID, OTHER_TG, group_meta, group_request, taps
 from tests.test_owner_channel import IM, OWNER_TG, TG, build
+from tests.quiet import until_quiet
 from tests.test_stay_on_channel import _clean_settings  # noqa: F401 - the same settings reset
 
 OTHER_GROUP = "tg:-100777"
@@ -72,8 +73,7 @@ def works(m, run, summary="Hall hours"):
 
 
 async def settle():
-    for _ in range(40):
-        await asyncio.sleep(0.05)
+    await until_quiet()
 
 
 def requests(m):
@@ -505,12 +505,14 @@ def _tree():
             yield rel, path.read_text()
 
 
+@pytest.mark.slow
 def test_every_sender_is_on_the_list_with_its_origin():
     found = set().union(*(senders(src, rel) for rel, src in _tree()))
     assert not found - set(destination.SOURCES), "a new sender: add it to destination.SOURCES with its origin"
     assert not set(destination.SOURCES) - found, "no longer sends: take it off destination.SOURCES"
 
 
+@pytest.mark.slow
 def test_nothing_reaches_the_outbox_past_the_check():
     found = set().union(*(bypasses(src, rel) for rel, src in _tree()))
     assert not found - PAST_THE_CHECK, "sends past the destination check: use manager.send"

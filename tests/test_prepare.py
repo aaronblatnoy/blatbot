@@ -16,6 +16,7 @@ from inkbox_claude.gate.executor import Executor
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD, is_inbox_command
 from inkbox_claude.gate.store import Store, SCHEMA, SCHEMA_PG
 from tests.arrive_shape import prompt_body, rows_model
+from tests.quiet import until_quiet
 
 READ = 'mcp__example-mail__get_thread'
 WRITE = 'mcp__example-mail__send_email'
@@ -661,7 +662,7 @@ def test_recover_approved_confirm_and_unfinished_read_phase(manager):
 
     async def restart():
         await prepare.recover(manager, req2)
-        await asyncio.sleep(0.01)           # in the background: the start-up never waits for it
+        await until_quiet()           # in the background: the start-up never waits for it
     asyncio.run(restart())
     assert [c.args[0].id for c in manager.execute.await_args_list] == [req2.id]
     assert manager.execute.await_args.kwargs == {'notify': False}

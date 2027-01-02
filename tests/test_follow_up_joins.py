@@ -22,6 +22,7 @@ from inkbox_claude import telegram
 from inkbox_claude.gate import manager as gm, taskpick
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from test_parallel_runs import Picker, wait_for
+from tests.quiet import until_quiet
 
 OWNER_TG = "6755550195"
 GROUP = "-100"
@@ -329,7 +330,7 @@ def test_a_run_that_answers_the_same_ask_closes_the_waiting_one(setup, ok):
         b = requests(m)[-1]
         assert b.id != a.id and b.status.get("settles_waiting") == a.id
         await wait_for(lambda: m.store.get_request(b.id).state in ("done", "failed"))
-        await asyncio.sleep(0.05)
+        await until_quiet()
         waiting = m.store.get_request(a.id)
         if ok:
             assert waiting.state == "done" and waiting.status["outcome"] == f"answered by request {b.id}"

@@ -134,6 +134,7 @@ def test_no_message_to_him_holds_a_terminal_command_or_a_session_name(monkeypatc
     assert ownertext.strip_ids(text) == left
 
 
+@pytest.mark.slow
 def test_no_code_writes_a_terminal_line_for_him():
     from pathlib import Path
     import ast

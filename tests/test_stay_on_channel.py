@@ -27,6 +27,7 @@ from inkbox_claude.gate.manager import OWNER_THREAD
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from tests.test_gate import APPROVER_CONV, approver_meta
 from tests.test_owner_channel import IM, OWNER_TG, TG, build
+from tests.quiet import until_quiet
 
 TG_META = {"telegram_chat_id": OWNER_TG, "telegram_user_id": OWNER_TG, "conversation_kind": "direct",
            "sender": f"telegram:{OWNER_TG}"}
@@ -81,8 +82,7 @@ async def say(m, surface, text):
         await m.get("robin").handle_inbound(text, "imessage", approver_meta())
     else:
         await m.get(TG).handle_inbound(text, "telegram", dict(TG_META))
-    # A fresh Telegram run shows typing for 1.5 s before it starts (manager.execute).
-    await asyncio.sleep(1.8 if surface == "telegram" else 0.15)
+    await until_quiet()
 
 
 def asks(channel, rid):

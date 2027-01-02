@@ -27,6 +27,7 @@ from inkbox_claude import telegram
 from inkbox_claude.gate import followbuttons, schedprop, schedules
 from inkbox_claude.gate.router import RouterOutput, ScheduleCommand, ScheduleProposal
 from tests.test_schedule_flow import make_manager
+from tests.quiet import until_quiet
 
 OWNER = "42"
 TG_META = {"telegram_chat_id": OWNER, "telegram_user_id": OWNER, "sender": f"telegram:{OWNER}",
@@ -76,7 +77,7 @@ async def say(m, words, out=None):
     if out is not None:
         answer_with(m, out)
     await m.get(f"tg:{OWNER}").handle_inbound(words, mode="telegram", meta=dict(TG_META))
-    await asyncio.sleep(0.05)
+    await until_quiet()
 
 
 def asks(title, prompt, kind, cadence, scopes):

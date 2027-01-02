@@ -15,6 +15,7 @@ from test_replay import card as sent_card
 from test_replay import outcome
 from test_replyfiles import (OWNER_TG, TG, _generated, clip, decision, group, make_manager, model,  # noqa: F401
                              owner_session, reply_meta, sent_row)
+from tests.quiet import until_quiet
 
 CAPTION = ("Tide table on the harbor page: the chat window answers which docks have more than 2 m at 9, then sets North, "
            "3 days and Over 2 m itself, and a follow-up moves the window to 5 days.")
@@ -45,7 +46,7 @@ def sent(tmp_path, _generated, model, monkeypatch):  # noqa: F811
     async def go():
         s = owner_session(m)
         await s.handle_inbound(ASK, "telegram", reply_meta(s, f"tg:{OWNER_TG}:530"))
-        await asyncio.sleep(0.2)
+        await until_quiet()
     asyncio.run(go())
     recorder = sandbox.Recorder(owner_target=lambda target, meta: True)
     for target, text, mode, meta in out:

@@ -665,6 +665,7 @@ GATE = Path(__file__).resolve().parents[1] / "inkbox_claude" / "gate"
 LAYOUT = {"render", "block", "header_lines"}          # the email layout primitives (gate/emailcard.py)
 
 
+@pytest.mark.slow
 def test_no_function_other_than_the_builder_produces_an_email_card():
     for name in ("email_card_parts", "email_draft_part"):
         assert not hasattr(askcard, name), name

@@ -1382,11 +1382,12 @@ Standing instructions (tone, signature, house rules) go in `standing.md` next to
 ### Tests
 
 ```bash
-uv run pytest -q -n auto            # everything, one worker per core
-uv run pytest -q tests/test_gate.py # one file while working on it
+uv run pytest -q -n auto                 # everything, one worker per core: before a merge
+uv run pytest -q -n auto -m "not slow"   # the quick set: without the tests that take seconds each
+uv run pytest -q tests/test_gate.py      # one file while working on it
 ```
 
-`uv run` installs the `dev` dependency group (pytest, its asyncio plugin, pytest-xdist) the first time. The suite is offline: made-up people and settings, a throwaway home folder, and no live graph, whatever the shell has set. Each worker has folders of its own, and what the gateway keeps in memory is cleared before every test (`tests/conftest.py`), so a test may not count on another one having run before it. A test waits for what it expects, never for a fixed time; where the code itself waits, shorten that wait in the test. The whole suite uses every core for about a minute, so a remote machine with many of them is a good place for it.
+`uv run` installs the `dev` dependency group (pytest, its asyncio plugin, pytest-xdist) the first time. The suite is offline: made-up people and settings, a throwaway home folder, and no live graph, whatever the shell has set. Each worker has folders of its own, and what the gateway keeps in memory is cleared before every test (`tests/conftest.py`), so a test may not count on another one having run before it. A test waits for what it expects or until the work it started has ended (`until_quiet` in `tests/quiet.py`), never for a fixed time; where the code itself waits, shorten that wait in the test. A test that still takes more than about two seconds is marked `slow`; the plain command runs those too. The whole suite takes one to two minutes on eight cores, so a remote machine is a good place for it; `PYTEST_XDIST_AUTO_NUM_WORKERS` caps the workers on one that has other work to do.
 
 The template-text change is checked against an isolated `origin/blatbot` checkout; see [first-pass validation](docs/template-text-validation.md) and [owner-delivery validation and baseline failures](docs/owner-delivery-validation.md).
 

@@ -21,6 +21,7 @@ from inkbox_claude.gate.inbox import Inbox
 from inkbox_claude.gate.manager import OWNER_THREAD
 from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
 from tests.test_prepare import manager  # noqa: F401
+from tests.quiet import until_quiet
 
 CAL = 'mcp__example-calendar__create_event'
 CAL_ARGS = {'title': 'Venue walkthrough', 'start': '2030-03-07T10:00:00', 'attendees': ['dana.lee@example.com']}
@@ -90,11 +91,7 @@ def fields_of(event):
 
 
 async def settle_tasks():
-    for _ in range(6):
-        await asyncio.sleep(0)
-    pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
-    if pending:
-        await asyncio.wait(pending, timeout=2)
+    await until_quiet()
 
 
 def write_event(m, req, choice, *, option=None, text='', surface='telegram card', at=None):

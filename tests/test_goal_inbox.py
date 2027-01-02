@@ -22,6 +22,7 @@ from inkbox_claude.gate.store import Store
 from tests.test_goal_events import WEEK, acts_of, events_of, started  # noqa: F401
 from tests.test_goal_projects import AUDIT, audit_goal, report, with_done  # noqa: F401
 from tests.test_goalbeat import beat, goal, manager  # noqa: F401
+from tests.quiet import until_quiet
 
 
 @pytest.fixture
@@ -296,7 +297,7 @@ def test_a_step_whose_event_ended_without_starting_it_starts_at_start_up(ev, inb
 
     async def restart():
         await GateSessionManager.recover_interrupted(m)
-        await asyncio.sleep(0.01)
+        await until_quiet(0.3)          # the watch over the one still waiting goes on
     m.execute = execute
     run(restart())
     assert ran == [lost.id]                                           # itself, never failed for the restart

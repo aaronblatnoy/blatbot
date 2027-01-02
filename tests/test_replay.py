@@ -320,6 +320,7 @@ def event(n, chat_id, mode, body, meta):
             "created_at": time.time()}
 
 
+@pytest.mark.slow
 def test_a_stranger_ask_becomes_a_card_and_his_own_ask_a_parked_run(tmp_path, restore_patches):
     recorder = sandbox.Recorder()
     m = make_gate(tmp_path, recorder)

@@ -2,6 +2,8 @@ import asyncio
 import json
 import types
 
+import pytest
+
 from inkbox_claude import gateway as gateway_module
 from inkbox_claude.config import BridgeConfig, VoiceStack
 from inkbox_claude.gateway import InkboxGateway
@@ -10,6 +12,12 @@ from inkbox_claude.hosted_sms_guard import (
     settle_hosted_sms_attempt,
 )
 from inkbox_claude.sessions import CapturedTurnResult, ToolDeliveryResult
+
+
+@pytest.fixture(autouse=True)
+def _web_put_back(monkeypatch):
+    """The stand-in for the web module that _gateway() sets is gone again after each test."""
+    monkeypatch.setattr(gateway_module, "web", gateway_module.web)
 
 
 def _sms_result(

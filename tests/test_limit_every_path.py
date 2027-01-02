@@ -16,6 +16,7 @@ from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import BODY, KEY, MAIL, WORK, _cards, _manager, _recorded, _world  # noqa: F401
 from tests.test_gate import _jev_first, approver_meta, make_manager
+from tests.quiet import until_quiet
 
 TEXT = ("Claude Code returned an error result: You've hit your weekly limit · resets Dec 25, 3am (America/New_York) "
         "(exit code: 1)")
@@ -110,7 +111,7 @@ def test_every_direct_call_records_the_limit_and_he_is_told_once(tmp_path, monke
             with pytest.raises(limithold.UsageLimited) as hit:
                 await calls[call]()
             assert "Dec 25, 3am" in hit.value.reset
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert m.executor.quota_state()["state"] == "exhausted"
     assert len(_notices(channel)) == 1, channel.sent
@@ -223,7 +224,7 @@ def test_many_waiting_items_come_out_on_one_card(tmp_path, monkeypatch):
     async def taps():
         assert await limithold.run_one(m, held[0].id)
         assert limithold.drop_one(m, held[1].id)
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(taps())
     m.execute.assert_called_once()
     assert sg.get(m.store, held[0].id)["status"] == "accepted" and sg.get(m.store, held[1].id)["status"] == "dismissed"
@@ -256,7 +257,7 @@ def test_a_prepared_reply_whose_draft_meets_the_limit_puts_its_item_back(tmp_pat
 
     async def go():
         assert await readycard.draft_card_after(m, req, "the run failed") is None
-        await asyncio.sleep(0.05)
+        await until_quiet()
     asyncio.run(go())
     assert [r["key"] for r in arrive.held_rows(m.store)] == [ref]
     assert m.store.get_request(req.id).state == "done"
@@ -319,7 +320,7 @@ def _exchange(tmp_path, monkeypatch, *, grounded, tool=READ, wrote=False, ok=Tru
 
     async def go():
         await m.get("robin").handle_inbound("see dana's email today", "imessage", approver_meta())
-        await asyncio.sleep(0.3)
+        await until_quiet()
     asyncio.run(go())
     return m, [t for _, t, *_ in sent], calls
 
@@ -362,7 +363,7 @@ def test_a_held_request_is_answered_when_the_limit_lifts(tmp_path, monkeypatch):
 
     async def go():
         await limithold.tick(m)
-        await asyncio.sleep(0.1)
+        await until_quiet()
     asyncio.run(go())
     assert any("Dana sent the plan" in t for t in out), (sent_before, out)
     assert not limithold.held_requests(m.store)

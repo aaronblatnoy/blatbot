@@ -224,6 +224,7 @@ async def test_a_failed_live_read_hands_the_run_the_stored_read(fake_pool, monke
     _lms_catalog(monkeypatch)
     _seed_snapshot(time.time())
     monkeypatch.setenv("GATE_PROFILE_RUN_WAIT_S", "0.1")
+    monkeypatch.setenv("GATE_PROFILE_POLL_S", "0.05")        # looked at again sooner than in 5 s
     profilehold.lend("lms", "blatbot-code-4", seconds=30)
     inst = profilehold.shared_server("lms", LMS, request_id=202)["instance"]
     t = profilehold._types()
